@@ -33,7 +33,6 @@ class Settings(BaseSettings):
     admin_allowed_origins: list[str] = Field(default_factory=list)
     rate_limit_redis_url: SecretStr | None = None
     rate_limiting_enabled: bool = True
-    polling_server_url: str | None = None
     demo_profiles_enabled: bool = False
     max_request_bytes: int = Field(default=1_048_576, ge=1)
     google_client_id: str | None = None

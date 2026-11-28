@@ -1,6 +1,7 @@
 import { ApiError } from './types'
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
+const POLLING_API_BASE_URL = (import.meta.env.VITE_POLL_API_URL as string | undefined)?.replace(/\/$/, '')
 let csrfToken: string | null = null
 export const IDENTITY_VERIFICATION_REQUIRED_EVENT = 'flingra:identity-verification-required'
 export const SESSION_INVALIDATED_EVENT = 'flingra:session-invalidated'
@@ -63,7 +64,7 @@ export async function pollingApiRequest<T>(path: string, init: RequestInit = {})
   if (!API_BASE_URL) {
     throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
   }
-  return request(`${API_BASE_URL}/polling-proxy`, path, init)
+  return request(POLLING_API_BASE_URL || API_BASE_URL, path, init)
 }
 
 export function apiUrl(path: string): string {

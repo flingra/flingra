@@ -31,6 +31,18 @@ for example `["https://dev.flingra.com","https://flingra.com"]`, for origin and
 CSRF validation. Local development should continue using the direct backend
 URL, such as `http://localhost:8000`.
 
+Polling reads can be routed directly from Vercel to the separate Render
+polling backend. `vercel.json` forwards `/poll-api/*` to that service and
+`/api/*` to the main backend. Set these Vercel build environment variables and
+redeploy the frontend:
+
+- `VITE_API_URL=/api`
+- `VITE_POLL_API_URL=/poll-api`
+
+Keep both API paths on the same frontend origin so the session cookie set by
+the main backend is sent to the polling backend through Vercel's rewrite.
+Local development can omit `VITE_POLL_API_URL`; polling then uses the main API.
+
 Onboarding maps use Google Maps. Location search uses OpenStreetMap Nominatim
 with Photon as a fallback and does not require a Google server key. Approximate
 reverse geocoding optionally uses the backend's `FLINGRA_OPENCAGE_API_KEY` and
