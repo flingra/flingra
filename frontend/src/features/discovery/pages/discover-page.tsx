@@ -25,6 +25,7 @@ import {
   Shirt,
   SlidersHorizontal,
   Trophy,
+  UserRound,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -758,28 +759,32 @@ export function DiscoverPage() {
         <div className="absolute left-1/2 top-3 z-[1200] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-4 sm:w-[calc(100%-2rem)]">
           <div
             role="group"
-            aria-label="Search filter"
-            className="mb-2 flex rounded-full border border-ink-100 bg-white/95 p-1 shadow-md backdrop-blur"
+            aria-label="Search mode"
+            className="mb-2 flex w-fit rounded-full border border-ink-100 bg-white/95 p-1 shadow-md backdrop-blur"
           >
             <button
               type="button"
+              aria-label="Search by location"
+              title="Location"
               aria-pressed={searchMode === 'location'}
               onClick={() => changeSearchMode('location')}
-              className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`flex size-9 items-center justify-center rounded-full transition-colors ${
                 searchMode === 'location' ? 'bg-ink-900 text-white' : 'text-ink-600 hover:bg-ink-50'
               }`}
             >
-              Location
+              <MapPin className="size-4" aria-hidden="true" />
             </button>
             <button
               type="button"
+              aria-label="Search by username"
+              title="Username"
               aria-pressed={searchMode === 'people'}
               onClick={() => changeSearchMode('people')}
-              className={`flex-1 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ${
+              className={`flex size-9 items-center justify-center rounded-full transition-colors ${
                 searchMode === 'people' ? 'bg-ink-900 text-white' : 'text-ink-600 hover:bg-ink-50'
               }`}
             >
-              Username
+              <UserRound className="size-4" aria-hidden="true" />
             </button>
           </div>
           <form
