@@ -6,7 +6,7 @@ The older [backend handoff](./backend-handoff.md) describes product behavior and
 
 ## 1. Integration rules
 
-- Base URL is `VITE_API_URL`. `apiRequest` sends `credentials: 'include'`; the API uses HttpOnly session cookies.
+- Production API traffic uses the same-origin `/api` route in `vercel.json`; polling reads use `/api/polling`. The main and polling Render service URLs are hardcoded in the Vercel rewrite and `api/polling.js`, respectively. For local development, `VITE_API_URL` can override the default `http://localhost:8000`. `apiRequest` sends `credentials: 'include'`; the API uses HttpOnly session cookies.
 - JSON request and response fields use **camelCase**. Money request/response values ending in `Naira` are whole naira integers. The backend ledger stores kobo internally.
 - Mutating requests require `X-CSRF-Token`. Obtain it from the `flingra_csrf` cookie or the `X-CSRF-Token` response header; the existing helper `ensureCsrfHeaders()` bootstraps it through `GET /auth/session`. Do not set `Content-Type` on `FormData`.
 - Requests from the browser must use the configured allowed origin. `Idempotency-Key` is additionally mandatory for `POST /payouts`, `POST /calls/credits/purchase`, and `POST /calls`; use a new stable key per user action and reuse it only when retrying that same action.

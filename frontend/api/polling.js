@@ -8,6 +8,7 @@ const POLLABLE_PATHS = [
   /^\/live-streams\/[A-Za-z0-9_-]+\/(?:participants|viewers|messages|join-requests)$/,
   /^\/admin\/live-streams$/,
 ]
+const POLLING_API_URL = 'https://flingra-zeae.onrender.com'
 
 function errorResponse(status, code, message) {
   return Response.json({ error: { code, message } }, { status })
@@ -28,14 +29,9 @@ export default {
       return errorResponse(404, 'POLLING_ROUTE_NOT_FOUND', 'Polling route not found.')
     }
 
-    const pollingApiUrl = process.env.POLLING_API_URL
-    if (!pollingApiUrl) {
-      return errorResponse(503, 'POLLING_SERVICE_NOT_CONFIGURED', 'The polling service is not configured.')
-    }
-
     let upstreamUrl
     try {
-      const baseUrl = new URL(pollingApiUrl)
+      const baseUrl = new URL(POLLING_API_URL)
       if (
         baseUrl.protocol !== 'https:'
         || baseUrl.username
@@ -47,7 +43,7 @@ export default {
         return errorResponse(
           500,
           'POLLING_SERVICE_MISCONFIGURED',
-          'Set POLLING_API_URL to the polling service HTTPS base URL only, without /api or an endpoint path.',
+          'The polling service URL must be an HTTPS base URL without an endpoint path.',
         )
       }
       upstreamUrl = new URL(path, baseUrl)
@@ -55,7 +51,7 @@ export default {
       return errorResponse(
         500,
         'POLLING_SERVICE_MISCONFIGURED',
-        'Set POLLING_API_URL to the polling service HTTPS base URL only, without /api or an endpoint path.',
+        'The polling service URL is invalid.',
       )
     }
 

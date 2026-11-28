@@ -1,7 +1,8 @@
 import { ApiError } from './types'
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
-const POLLING_API_BASE_URL = (import.meta.env.VITE_POLL_API_URL as string | undefined)?.replace(/\/$/, '')
+export const API_BASE_URL = import.meta.env.DEV
+  ? ((import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:8000')
+  : '/api'
 let csrfToken: string | null = null
 export const IDENTITY_VERIFICATION_REQUIRED_EVENT = 'flingra:identity-verification-required'
 export const SESSION_INVALIDATED_EVENT = 'flingra:session-invalidated'
@@ -92,13 +93,10 @@ export async function pollingApiRequest<T>(path: string, init: RequestInit = {})
 }
 
 export function pollingApiUrl(path: string): string {
-  if (!API_BASE_URL) {
-    throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
-  }
-  if (!POLLING_API_BASE_URL) return `${API_BASE_URL}${path}`
+  if (import.meta.env.DEV) return `${API_BASE_URL}${path}`
 
   const endpoint = new URL(path, window.location.origin)
-  const proxyUrl = new URL(POLLING_API_BASE_URL, window.location.origin)
+  const proxyUrl = new URL('/api/polling', window.location.origin)
   proxyUrl.searchParams.set('path', endpoint.pathname)
   endpoint.searchParams.forEach((value, key) => proxyUrl.searchParams.append(key, value))
   return proxyUrl.toString()

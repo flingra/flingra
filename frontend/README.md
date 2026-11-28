@@ -23,31 +23,21 @@ VITE_GOOGLE_MAPS_MAP_ID=your-map-id-here
 
 ## Vercel API routing
 
-`vercel.json` forwards `/api/*` requests to the Render backend. Set
-`VITE_API_URL` to `/api` in the Vercel deployments serving both
-`dev.flingra.com` and `flingra.com`, then redeploy. Keep
+`vercel.json` forwards normal `/api/*` requests to the main Render backend,
+`https://flingra.onrender.com`. No API URL environment variable is needed in
+Vercel. Keep
 `FLINGRA_ALLOWED_ORIGINS` on the backend set to the exact frontend origins,
 for example `["https://dev.flingra.com","https://flingra.com"]`, for origin and
 CSRF validation. Local development should continue using the direct backend
 URL, such as `http://localhost:8000`.
 
 Polling reads can be sent from a Vercel Function directly to the separate
-Render polling backend, without going through the main backend. Set
-`POLLING_API_URL` in the Vercel project's runtime environment to the polling
-service's HTTPS base URL only, for example
-`https://your-polling-service.onrender.com`. Do not include `/api` or an
-endpoint path. Set these Vercel build environment variables and redeploy the
-frontend:
-
-- `VITE_API_URL=/api`
-- `VITE_POLL_API_URL=/api/polling`
-
-Vercel serves `/api/polling` through a serverless function that forwards
-allowlisted polling reads to `POLLING_API_URL` and passes the session cookie
-along. The main backend is not part of those polling requests. Keep
-`VITE_API_URL=/api` so the main backend's session cookie is set on the frontend
-origin and sent to both API paths. Local development can omit
-`VITE_POLL_API_URL`; polling then uses the main API.
+Render polling backend, `https://flingra-zeae.onrender.com`, without going
+through the main backend. The polling service URL is hardcoded in
+`api/polling.js`; the Vercel Function serves `/api/polling`, forwards the
+allowlisted reads, and passes the session cookie along. API routing works
+without Vercel API environment variables. Local development defaults to
+`http://localhost:8000` and can override it with `VITE_API_URL`.
 
 Onboarding maps use Google Maps. Location search uses OpenStreetMap Nominatim
 with Photon as a fallback and does not require a Google server key. Approximate

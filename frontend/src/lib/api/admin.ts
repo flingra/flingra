@@ -1,7 +1,6 @@
 import { ApiError } from './types'
-import { pollingApiUrl } from './client'
+import { API_BASE_URL, pollingApiUrl } from './client'
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
 let csrfToken: string | null = null
 
 export type AdminRole = 'super_admin' | 'admin' | 'reviewer' | 'safety_admin' | 'auditor'
