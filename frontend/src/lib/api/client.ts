@@ -21,13 +21,10 @@ export async function ensureCsrfHeaders(): Promise<HeadersInit> {
   return csrfHeaders()
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
-  if (!API_BASE_URL) {
-    throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
-  }
+async function request<T>(baseUrl: string, path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(`${baseUrl}${path}`, {
     ...init,
     credentials: 'include',
     headers,
@@ -53,6 +50,20 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
 
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
+}
+
+export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
+  }
+  return request(API_BASE_URL, path, init)
+}
+
+export async function pollingApiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
+  }
+  return request(`${API_BASE_URL}/polling-proxy`, path, init)
 }
 
 export function apiUrl(path: string): string {

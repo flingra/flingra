@@ -2,8 +2,9 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi.exceptions import RequestValidationError
+import httpx
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
@@ -36,6 +37,7 @@ from app.routes.livestreams import router as livestreams_router
 from app.realtime import router as realtime_router
 from app.routes.calls import router as calls_router
 from app.routes.videos import router as videos_router
+from app.polling_proxy import router as polling_proxy_router
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -50,6 +52,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        polling_client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(10.0, connect=3.0),
+                follow_redirects=False,
+            )
+            if app_settings.polling_server_url
+            else None
+        )
+        application.state.polling_http_client = polling_client
         application.state.database_schema_ready = None
         try:
             check_database(app_settings)
@@ -82,12 +93,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if polling_client is not None:
+                await polling_client.aclose()
             if redis_client is not None:
                 await redis_client.aclose()
 
     application = FastAPI(title="Flingra API", version="0.1.0", lifespan=lifespan)
     application.state.settings = app_settings
     application.state.media_storage = None
+    application.state.polling_http_client = None
     application.state.rate_limit_redis = (
         Redis.from_url(
             app_settings.rate_limit_redis_url.get_secret_value(),
@@ -127,6 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(safety_router)
     application.include_router(chat_router)
     application.include_router(settings_router)
+    application.include_router(polling_proxy_router)
 
     if app_settings.allowed_origins:
         if "*" in app_settings.allowed_origins:

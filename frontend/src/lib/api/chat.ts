@@ -1,4 +1,4 @@
-import { apiRequest, ensureCsrfHeaders, uploadFile } from './client'
+import { apiRequest, ensureCsrfHeaders, pollingApiRequest, uploadFile } from './client'
 import {
   type ChatAttachment,
   type ChatInterestRequest,
@@ -46,7 +46,7 @@ export async function listThreads(): Promise<ChatThread[]> {
 }
 
 export async function listMessages(threadId: string): Promise<DirectMessage[]> {
-  return apiRequest<DirectMessage[]>(`/chat/threads/${encodeURIComponent(threadId)}/messages`)
+  return pollingApiRequest<DirectMessage[]>(`/chat/threads/${encodeURIComponent(threadId)}/messages`)
 }
 
 export async function uploadChatAttachment(file: File): Promise<ChatAttachment> {

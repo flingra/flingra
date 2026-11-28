@@ -1,4 +1,4 @@
-import { apiRequest, ensureCsrfHeaders } from './client'
+import { apiRequest, ensureCsrfHeaders, pollingApiRequest } from './client'
 import { type JoinRequest, type LiveStream, type StreamMessage, type SubscriptionTier } from './types'
 
 export const MAX_PARTICIPANTS = 5
@@ -19,7 +19,7 @@ export async function listLiveStreamsNearby(): Promise<LiveStreamWithHost[]> {
 }
 
 export async function getLiveStream(id: string): Promise<LiveStream> {
-  return apiRequest<LiveStream>(`/live-streams/${encodeURIComponent(id)}`)
+  return pollingApiRequest<LiveStream>(`/live-streams/${encodeURIComponent(id)}`)
 }
 
 export async function startStream(title: string): Promise<LiveStream & { liveKitUrl: string; token: string }> {
@@ -47,7 +47,7 @@ export async function requestToJoin(streamId: string): Promise<void> {
 }
 
 export async function listJoinRequests(streamId: string): Promise<JoinRequest[]> {
-  return apiRequest<JoinRequest[]>(`/live-streams/${encodeURIComponent(streamId)}/join-requests`)
+  return pollingApiRequest<JoinRequest[]>(`/live-streams/${encodeURIComponent(streamId)}/join-requests`)
 }
 
 export async function respondToJoinRequest(streamId: string, requestId: string, accept: boolean): Promise<void> {
@@ -63,15 +63,15 @@ export async function leaveStream(streamId: string): Promise<void> {
 }
 
 export async function listParticipants(streamId: string): Promise<{ id: string; name: string; photo: string }[]> {
-  return apiRequest(`/live-streams/${encodeURIComponent(streamId)}/participants`)
+  return pollingApiRequest(`/live-streams/${encodeURIComponent(streamId)}/participants`)
 }
 
 export async function listStreamViewers(streamId: string): Promise<{ id: string; name: string; photo: string }[]> {
-  return apiRequest(`/live-streams/${encodeURIComponent(streamId)}/viewers`)
+  return pollingApiRequest(`/live-streams/${encodeURIComponent(streamId)}/viewers`)
 }
 
 export async function listStreamMessages(streamId: string): Promise<StreamMessage[]> {
-  return apiRequest<StreamMessage[]>(`/live-streams/${encodeURIComponent(streamId)}/messages`)
+  return pollingApiRequest<StreamMessage[]>(`/live-streams/${encodeURIComponent(streamId)}/messages`)
 }
 
 export async function sendStreamMessage(

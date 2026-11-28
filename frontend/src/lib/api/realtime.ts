@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { pollingApiRequest } from './client'
 
 export interface RealtimeEvent {
   id: number
@@ -13,5 +13,5 @@ export interface RealtimeEventBatch {
 
 export async function listRealtimeEvents(after?: number): Promise<RealtimeEventBatch> {
   const query = after === undefined ? '' : `?after=${after}`
-  return apiRequest<RealtimeEventBatch>(`/realtime/events${query}`)
+  return pollingApiRequest<RealtimeEventBatch>(`/realtime/events${query}`)
 }

@@ -1,4 +1,4 @@
-import { apiRequest, ensureCsrfHeaders, resolveMediaUrl, uploadFile } from './client'
+import { apiRequest, ensureCsrfHeaders, pollingApiRequest, resolveMediaUrl, uploadFile } from './client'
 import {
   type DiscoveryFilters,
   type MemberProfile,
@@ -53,7 +53,7 @@ export async function getDiscoveryFeed(
   }
   filters.interests.forEach((interest) => params.append('interests', interest))
 
-  const result = await apiRequest<DiscoveryFeedResult>(`/discovery?${params.toString()}`)
+  const result = await pollingApiRequest<DiscoveryFeedResult>(`/discovery?${params.toString()}`)
   return { ...result, items: result.items.map(resolveProfileMedia) }
 }
 

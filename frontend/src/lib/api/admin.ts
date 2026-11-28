@@ -184,19 +184,27 @@ function csrfHeaders(): HeadersInit {
   return token ? { 'X-CSRF-Token': decodeURIComponent(token) } : {}
 }
 
-export async function adminRequest<T>(path: string, init: RequestInit = {}, retryCsrf = true): Promise<T> {
+export async function adminRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  retryCsrf = true,
+  polling = false,
+): Promise<T> {
   if (!API_BASE_URL) throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
   if (init.method && init.method !== 'GET') Object.entries(csrfHeaders()).forEach(([key, value]) => headers.set(key, value))
-  const response = await fetch(`${API_BASE_URL}${path}`, { ...init, credentials: 'include', headers })
+  const requestUrl = polling
+    ? `${API_BASE_URL}/polling-proxy${path}`
+    : `${API_BASE_URL}${path}`
+  const response = await fetch(requestUrl, { ...init, credentials: 'include', headers })
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
   if (responseCsrfToken) csrfToken = responseCsrfToken
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
     if (retryCsrf && body?.error?.code === 'CSRF_FAILED') {
       await adminRequest('/admin/auth/session', {}, false)
-      return adminRequest<T>(path, init, false)
+      return adminRequest<T>(path, init, false, polling)
     }
     throw new ApiError(body?.error?.code ?? 'REQUEST_FAILED', body?.error?.message ?? 'The request could not be completed.')
   }
@@ -298,7 +306,7 @@ export const adminApi = {
   updateUserSubscription: (accountId: string, tier: 'free' | 'vip', expiresAt: string | null, reason: string) =>
     adminRequest(`/admin/users/${accountId}/subscription`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tier, expires_at: expiresAt, reason }) }),
   liveStreams: () =>
-    adminRequest<{ items: Array<{ streamId: string; hostId: string; hostName: string | null; title: string; status: string; startedAt: string }> }>('/admin/live-streams'),
+    adminRequest<{ items: Array<{ streamId: string; hostId: string; hostName: string | null; title: string; status: string; startedAt: string }> }>('/admin/live-streams', {}, true, true),
   liveMonitorToken: (streamId: string) =>
     adminRequest<{ url: string; token: string }>(`/admin/live-streams/${encodeURIComponent(streamId)}/monitor-token`, { method: 'POST' }),
   warnLiveStream: (streamId: string, severity: 'warning' | 'violation', reason: string) =>

@@ -1,4 +1,4 @@
-import { apiRequest, ensureCsrfHeaders, resolveMediaUrl } from './client'
+import { apiRequest, ensureCsrfHeaders, pollingApiRequest, resolveMediaUrl } from './client'
 import { type CoinPackage } from './types'
 
 export interface CallSession {
@@ -83,7 +83,7 @@ export async function startCall(targetId: string, callType: 'audio' | 'video' = 
 }
 
 export async function listIncomingCalls(): Promise<IncomingCall[]> {
-  const calls = await apiRequest<IncomingCall[]>('/calls/incoming')
+  const calls = await pollingApiRequest<IncomingCall[]>('/calls/incoming')
   return calls.map((call) => ({
     ...call,
     callerPhoto: call.callerPhoto ? resolveMediaUrl(call.callerPhoto) : null,
@@ -119,7 +119,7 @@ export async function getCallToken(callId: string): Promise<{ url: string; token
 }
 
 export async function getCall(callId: string): Promise<CallSession> {
-  return apiRequest(`/calls/${encodeURIComponent(callId)}`)
+  return pollingApiRequest(`/calls/${encodeURIComponent(callId)}`)
 }
 
 export async function endCall(callId: string): Promise<void> {

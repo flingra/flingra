@@ -46,6 +46,9 @@ Optional settings include:
 - `FLINGRA_SESSION_COOKIE_SECURE` — keep enabled outside local HTTP development.
 - `FLINGRA_SESSION_TTL_HOURS` — session lifetime.
 - `FLINGRA_RATE_LIMIT_REDIS_URL` — Redis URL used by shared auth-abuse limits.
+- `FLINGRA_POLLING_SERVER_URL` — optional base URL for a second backend instance
+  that handles the allowlisted polling reads. Set this on the main API service;
+  the main API forwards the browser's session cookie to the polling service.
 - `FLINGRA_RATE_LIMITING_ENABLED` — leave enabled outside isolated tests.
 - `FLINGRA_DEMO_PROFILES_ENABLED` — default `false`; enable only on a private
   environment to make explicitly tagged synthetic Discover profiles visible.
@@ -110,6 +113,15 @@ database provider does not grant these privileges to the application user, set
 `FLINGRA_MIGRATION_DATABASE_URL` to a separate migration/admin connection or
 have the database administrator apply the SQL migrations. Do not grant the
 runtime account broad DDL privileges just to make the application start.
+
+To offload frequent frontend polling reads, deploy a second copy of the backend
+with the same database and session configuration, then set
+`FLINGRA_POLLING_SERVER_URL` on the main API to that service's HTTPS base URL.
+The frontend continues authenticating against the main API; only allowlisted
+read requests are proxied server-to-server to the polling instance. Mutations
+and other normal API requests remain on the main instance. Do not point browser
+code directly at the second service, because its separate host cannot receive
+the main API's host-only session cookie.
 
 The migration runner applies the existing account/session migrations, the
 forward migration aligning account identifiers, genders, and profiles with the
