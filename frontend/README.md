@@ -34,8 +34,10 @@ URL, such as `http://localhost:8000`.
 Polling reads can be sent from a Vercel Function directly to the separate
 Render polling backend, without going through the main backend. Set
 `POLLING_API_URL` in the Vercel project's runtime environment to the polling
-service's HTTPS base URL. Set these Vercel build environment variables and
-redeploy the frontend:
+service's HTTPS base URL only, for example
+`https://your-polling-service.onrender.com`. Do not include `/api` or an
+endpoint path. Set these Vercel build environment variables and redeploy the
+frontend:
 
 - `VITE_API_URL=/api`
 - `VITE_POLL_API_URL=/api/polling`

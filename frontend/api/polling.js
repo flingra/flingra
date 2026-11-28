@@ -44,11 +44,19 @@ export default {
         || baseUrl.search
         || baseUrl.hash
       ) {
-        return errorResponse(500, 'POLLING_SERVICE_MISCONFIGURED', 'The polling service URL is invalid.')
+        return errorResponse(
+          500,
+          'POLLING_SERVICE_MISCONFIGURED',
+          'Set POLLING_API_URL to the polling service HTTPS base URL only, without /api or an endpoint path.',
+        )
       }
       upstreamUrl = new URL(path, baseUrl)
     } catch {
-      return errorResponse(500, 'POLLING_SERVICE_MISCONFIGURED', 'The polling service URL is invalid.')
+      return errorResponse(
+        500,
+        'POLLING_SERVICE_MISCONFIGURED',
+        'Set POLLING_API_URL to the polling service HTTPS base URL only, without /api or an endpoint path.',
+      )
     }
 
     requestUrl.searchParams.forEach((value, key) => {

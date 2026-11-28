@@ -508,7 +508,7 @@ export function DiscoverPage() {
 
   /* ---- feed ---- */
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['discover', effectiveFilters, activeMapCenter[0], activeMapCenter[1], locationEnabled, cursor],
     queryFn: () =>
       getDiscoveryFeed(effectiveFilters, cursor, hasOrigin ? discoveryOrigin : undefined, locationEnabled),
@@ -943,7 +943,11 @@ export function DiscoverPage() {
 
         {isError && (
           <div className="absolute inset-0 z-[1100] flex items-center justify-center bg-white/80 p-6">
-            <ErrorState title="Couldn't load profiles" action={{ label: 'Retry', onClick: () => refetch() }} />
+            <ErrorState
+              title="Couldn't load profiles"
+              description={error instanceof Error ? error.message : undefined}
+              action={{ label: 'Retry', onClick: () => refetch() }}
+            />
           </div>
         )}
 

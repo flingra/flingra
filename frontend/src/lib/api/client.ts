@@ -32,8 +32,26 @@ async function request<T>(baseUrl: string, path: string, init: RequestInit): Pro
   })
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
   if (responseCsrfToken) csrfToken = responseCsrfToken
+  if (response.status === 204) return undefined as T
+
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.toLowerCase().includes('json')) {
+    const description = contentType.toLowerCase().includes('text/html')
+      ? 'The API returned an HTML page instead of JSON. Check the Vercel API routing and deployment settings.'
+      : `The API returned an unexpected response (HTTP ${response.status}). Check the backend routing and deployment settings.`
+    throw new ApiError('INVALID_API_RESPONSE', description)
+  }
+
   if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
+    let body: { error?: { code?: string; message?: string } } | null
+    try {
+      body = (await response.json()) as { error?: { code?: string; message?: string } }
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        throw new ApiError('INVALID_API_RESPONSE', 'The API returned invalid JSON. Check the backend routing and deployment settings.')
+      }
+      throw error
+    }
     if (
       ['UNAUTHENTICATED', 'ACCOUNT_SUSPENDED', 'ACCOUNT_DELETION_PENDING'].includes(body?.error?.code ?? '')
       && typeof window !== 'undefined'
@@ -49,8 +67,14 @@ async function request<T>(baseUrl: string, path: string, init: RequestInit): Pro
     throw new ApiError(body?.error?.code ?? 'REQUEST_FAILED', body?.error?.message ?? 'The request could not be completed.')
   }
 
-  if (response.status === 204) return undefined as T
-  return (await response.json()) as T
+  try {
+    return (await response.json()) as T
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      throw new ApiError('INVALID_API_RESPONSE', 'The API returned invalid JSON. Check the backend routing and deployment settings.')
+    }
+    throw error
+  }
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
