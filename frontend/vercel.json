@@ -1,11 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/poll-api/:path*",
-      "destination": "https://flingra-zeae.onrender.com/:path*"
-    },
-    {
-      "source": "/api/:path*",
+      "source": "/api/:path((?!polling(?:/|$)).*)",
       "destination": "https://flingra.onrender.com/:path*"
     },
     {

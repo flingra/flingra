@@ -829,7 +829,7 @@ export function DiscoverPage() {
             value={activeSearch.query}
             onChange={(event) => activeSearch.change(event.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder={searchMode === 'location' ? 'Search an area' : 'Search a name or username'}
+            placeholder={searchMode === 'location' ? 'Search an area' : 'Search a username'}
             className="min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-ink-900 outline-none placeholder:text-ink-400"
           />
           {activeSearch.query && (

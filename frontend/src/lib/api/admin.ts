@@ -1,7 +1,7 @@
 import { ApiError } from './types'
+import { pollingApiUrl } from './client'
 
 const API_BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
-const POLLING_API_BASE_URL = (import.meta.env.VITE_POLL_API_URL as string | undefined)?.replace(/\/$/, '')
 let csrfToken: string | null = null
 
 export type AdminRole = 'super_admin' | 'admin' | 'reviewer' | 'safety_admin' | 'auditor'
@@ -195,8 +195,7 @@ export async function adminRequest<T>(
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
   if (init.method && init.method !== 'GET') Object.entries(csrfHeaders()).forEach(([key, value]) => headers.set(key, value))
-  const requestBaseUrl = polling ? POLLING_API_BASE_URL || API_BASE_URL : API_BASE_URL
-  const requestUrl = `${requestBaseUrl}${path}`
+  const requestUrl = polling ? pollingApiUrl(path) : `${API_BASE_URL}${path}`
   const response = await fetch(requestUrl, { ...init, credentials: 'include', headers })
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
   if (responseCsrfToken) csrfToken = responseCsrfToken

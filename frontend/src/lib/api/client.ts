@@ -64,7 +64,20 @@ export async function pollingApiRequest<T>(path: string, init: RequestInit = {})
   if (!API_BASE_URL) {
     throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
   }
-  return request(POLLING_API_BASE_URL || API_BASE_URL, path, init)
+  return request(pollingApiUrl(path), '', init)
+}
+
+export function pollingApiUrl(path: string): string {
+  if (!API_BASE_URL) {
+    throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
+  }
+  if (!POLLING_API_BASE_URL) return `${API_BASE_URL}${path}`
+
+  const endpoint = new URL(path, window.location.origin)
+  const proxyUrl = new URL(POLLING_API_BASE_URL, window.location.origin)
+  proxyUrl.searchParams.set('path', endpoint.pathname)
+  endpoint.searchParams.forEach((value, key) => proxyUrl.searchParams.append(key, value))
+  return proxyUrl.toString()
 }
 
 export function apiUrl(path: string): string {
