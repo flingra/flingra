@@ -17,8 +17,10 @@ import {
   Dumbbell,
   Film,
   Laptop,
+  LocateFixed,
   MapPin,
   Music,
+  Navigation,
   PartyPopper,
   Plane,
   Search,
@@ -430,7 +432,6 @@ export function DiscoverPage() {
   const initialLocationRequest = useRef<Promise<CurrentLocation> | null>(null)
   const manualMapLocationSelected = useRef(false)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const mapRef = useRef<HTMLDivElement>(null)
   const listboxId = useId()
 
   const search = useLocationSearch()
@@ -634,7 +635,6 @@ export function DiscoverPage() {
   }
 
   function focusSearch() {
-    mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     searchInputRef.current?.focus({ preventScroll: true })
   }
 
@@ -682,6 +682,33 @@ export function DiscoverPage() {
         </button>
         <button
           type="button"
+          onClick={toggleDistanceFilter}
+          aria-label={locating ? 'Getting current location' : locationEnabled ? 'Disable distance filter' : 'Enable distance filter'}
+          aria-pressed={locationEnabled}
+          aria-busy={locating}
+          title={locationEnabled ? 'Distance filter on' : 'Use current location for distance'}
+          disabled={locating}
+          className={`flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:hidden ${
+            locationEnabled ? 'bg-primary-600 text-white' : 'bg-white text-ink-700 hover:bg-ink-100'
+          }`}
+        >
+          <LocateFixed className="size-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={toggleLocationSharing}
+          aria-label={share.sharing ? 'Stop sharing location' : 'Share your location'}
+          aria-pressed={share.sharing}
+          title={share.sharing ? 'Stop sharing location' : 'Share your location'}
+          disabled={share.busy}
+          className={`flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:hidden ${
+            share.sharing ? 'bg-primary-600 text-white' : 'bg-white text-ink-700 hover:bg-ink-100'
+          }`}
+        >
+          <Navigation className="size-4" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
           onClick={() => setFiltersOpen(true)}
           aria-label={activeFilterCount > 0 ? `Open filters, ${activeFilterCount} active` : 'Open filters'}
           className="relative cursor-pointer rounded-full bg-white p-3 text-ink-700 shadow-soft transition-shadow hover:shadow-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:p-3.5"
@@ -697,7 +724,7 @@ export function DiscoverPage() {
 
       {/* Chips */}
       <div
-        className="-mx-3 mt-3 flex snap-x gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none] sm:mx-0 sm:mt-4 sm:px-0 [&::-webkit-scrollbar]:hidden"
+        className="-mx-3 mt-3 hidden snap-x gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none] sm:mx-0 sm:mt-4 sm:flex sm:px-0 [&::-webkit-scrollbar]:hidden"
         role="group"
         aria-label="Quick filters"
       >
@@ -751,25 +778,24 @@ export function DiscoverPage() {
         </p>
       )}
 
-      {/* Map */}
-      <div
-        ref={mapRef}
-        className="relative isolate mt-3 h-[54dvh] max-h-[480px] min-h-[360px] w-full overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-sm sm:mt-4 sm:h-[70vh] sm:max-h-none sm:min-h-[520px]"
-      >
-        <div className="absolute left-1/2 top-3 z-[1200] w-[calc(100%-1.5rem)] max-w-md -translate-x-1/2 sm:top-4 sm:w-[calc(100%-2rem)]">
-          <div
-            role="group"
-            aria-label="Search mode"
-            className="mb-2 flex w-fit rounded-full border border-ink-100 bg-white/95 p-1 shadow-md backdrop-blur"
-          >
+      <div className="relative z-20 mx-auto mt-3 w-full sm:mt-4 sm:max-w-2xl">
+        <form
+          className="flex items-center gap-2 rounded-2xl border border-ink-100 bg-white p-1.5 shadow-soft focus-within:ring-2 focus-within:ring-primary-500 sm:rounded-full sm:p-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (searchMode === 'location') search.submit()
+            else peopleSearch.submit()
+          }}
+        >
+          <div role="group" aria-label="Search mode" className="flex shrink-0 items-center rounded-full bg-ink-100 p-0.5">
             <button
               type="button"
               aria-label="Search by location"
               title="Location"
               aria-pressed={searchMode === 'location'}
               onClick={() => changeSearchMode('location')}
-              className={`flex size-9 items-center justify-center rounded-full transition-colors ${
-                searchMode === 'location' ? 'bg-ink-900 text-white' : 'text-ink-600 hover:bg-ink-50'
+              className={`flex size-8 items-center justify-center rounded-full transition-colors ${
+                searchMode === 'location' ? 'bg-white text-primary-700 shadow-soft' : 'text-ink-500 hover:text-ink-900'
               }`}
             >
               <MapPin className="size-4" aria-hidden="true" />
@@ -780,128 +806,115 @@ export function DiscoverPage() {
               title="Username"
               aria-pressed={searchMode === 'people'}
               onClick={() => changeSearchMode('people')}
-              className={`flex size-9 items-center justify-center rounded-full transition-colors ${
-                searchMode === 'people' ? 'bg-ink-900 text-white' : 'text-ink-600 hover:bg-ink-50'
+              className={`flex size-8 items-center justify-center rounded-full transition-colors ${
+                searchMode === 'people' ? 'bg-white text-primary-700 shadow-soft' : 'text-ink-500 hover:text-ink-900'
               }`}
             >
               <UserRound className="size-4" aria-hidden="true" />
             </button>
           </div>
-          <form
-            className="flex items-center gap-2 rounded-full border border-ink-100 bg-white/95 p-1.5 pl-3 shadow-md backdrop-blur focus-within:ring-2 focus-within:ring-primary-500"
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (searchMode === 'location') search.submit()
-              else peopleSearch.submit()
-            }}
-          >
-            <Search className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              role="combobox"
-              aria-label={searchMode === 'location' ? 'Search locations' : 'Search by username or display name'}
-              aria-autocomplete="list"
-              aria-expanded={activeSearch.isOpen}
-              aria-controls={listboxId}
-              aria-activedescendant={
-                activeSearch.activeIndex >= 0 ? `${listboxId}-${activeSearch.activeIndex}` : undefined
-              }
-              autoComplete="off"
-              enterKeyHint="search"
-              value={activeSearch.query}
-              onChange={(event) => activeSearch.change(event.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder={
-                searchMode === 'location'
-                  ? 'Search a street, landmark, neighbourhood or city'
-                  : 'Search part of a username or display name'
-              }
-              className="min-w-0 flex-1 bg-transparent text-sm font-medium text-ink-900 outline-none placeholder:text-ink-400"
-            />
-            {activeSearch.query && (
-              <button
-                type="button"
-                aria-label={searchMode === 'location' ? 'Clear location search' : 'Clear people search'}
-                onClick={searchMode === 'location' ? clearLocationSearch : peopleSearch.clear}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-400 hover:bg-ink-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-              >
-                <X className="size-4" aria-hidden="true" />
-              </button>
-            )}
-            <Button
-              type="submit"
-              size="icon"
-              aria-label="Search"
-              className="size-9 shrink-0 rounded-full"
-              disabled={activeSearch.searching}
+          <input
+            ref={searchInputRef}
+            type="text"
+            role="combobox"
+            aria-label={searchMode === 'location' ? 'Search locations' : 'Search by username or display name'}
+            aria-autocomplete="list"
+            aria-expanded={activeSearch.isOpen}
+            aria-controls={listboxId}
+            aria-activedescendant={
+              activeSearch.activeIndex >= 0 ? `${listboxId}-${activeSearch.activeIndex}` : undefined
+            }
+            autoComplete="off"
+            enterKeyHint="search"
+            value={activeSearch.query}
+            onChange={(event) => activeSearch.change(event.target.value)}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={searchMode === 'location' ? 'Search an area' : 'Search a name or username'}
+            className="min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-ink-900 outline-none placeholder:text-ink-400"
+          />
+          {activeSearch.query && (
+            <button
+              type="button"
+              aria-label={searchMode === 'location' ? 'Clear location search' : 'Clear people search'}
+              onClick={searchMode === 'location' ? clearLocationSearch : peopleSearch.clear}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-400 hover:bg-ink-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
             >
-              <Search className="size-4" aria-hidden="true" />
-            </Button>
-          </form>
-
-          {activeSearch.isOpen && (
-            <div className="mt-2 max-h-64 overflow-y-auto rounded-2xl border border-ink-100 bg-white p-1 shadow-float">
-              {activeSearch.searching && (
-                <p className="px-3 py-2 text-sm text-ink-500" role="status">
-                  Searching…
-                </p>
-              )}
-              {activeSearch.error && (
-                <p className="px-3 py-2 text-sm text-ink-500" role="status">
-                  {activeSearch.error}
-                </p>
-              )}
-              <ul
-                id={listboxId}
-                role="listbox"
-                aria-label={searchMode === 'location' ? 'Location suggestions' : 'Profile suggestions'}
-              >
-                {searchMode === 'location'
-                  ? search.results.map((result, index) => (
-                      <li
-                        key={`${result.latitude}-${result.longitude}`}
-                        id={`${listboxId}-${index}`}
-                        role="option"
-                        aria-selected={index === search.activeIndex}
-                        onMouseEnter={() => search.setActiveIndex(index)}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => selectLocation(result)}
-                        className={`cursor-pointer rounded-xl px-3 py-2 ${
-                          index === search.activeIndex ? 'bg-ink-50' : ''
-                        }`}
-                      >
-                        <span className="block text-sm font-semibold text-ink-900">{result.area}</span>
-                        <span className="block truncate text-xs text-ink-500">{result.name}</span>
-                      </li>
-                    ))
-                  : peopleSearch.results.map((profile, index) => (
-                      <li
-                        key={profile.id}
-                        id={`${listboxId}-${index}`}
-                        role="option"
-                        aria-selected={index === peopleSearch.activeIndex}
-                        onMouseEnter={() => peopleSearch.setActiveIndex(index)}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => selectProfile(profile)}
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 ${
-                          index === peopleSearch.activeIndex ? 'bg-ink-50' : ''
-                        }`}
-                      >
-                        <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="sm" />
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm font-semibold text-ink-900">
-                            {profile.displayName}
-                          </span>
-                          <span className="block truncate text-xs text-ink-500">@{profile.username}</span>
-                        </span>
-                      </li>
-                    ))}
-              </ul>
-            </div>
+              <X className="size-4" aria-hidden="true" />
+            </button>
           )}
-        </div>
+          <Button
+            type="submit"
+            size="icon"
+            aria-label="Search"
+            className="size-9 shrink-0 rounded-full"
+            disabled={activeSearch.searching}
+          >
+            <Search className="size-4" aria-hidden="true" />
+          </Button>
+        </form>
 
+        {activeSearch.isOpen && (
+          <div className="absolute inset-x-0 top-full z-[1201] mt-2 max-h-64 overflow-y-auto rounded-2xl border border-ink-100 bg-white p-1 shadow-float">
+            {activeSearch.searching && (
+              <p className="px-3 py-2 text-sm text-ink-500" role="status">
+                Searching…
+              </p>
+            )}
+            {activeSearch.error && (
+              <p className="px-3 py-2 text-sm text-ink-500" role="status">
+                {activeSearch.error}
+              </p>
+            )}
+            <ul
+              id={listboxId}
+              role="listbox"
+              aria-label={searchMode === 'location' ? 'Location suggestions' : 'Profile suggestions'}
+            >
+              {searchMode === 'location'
+                ? search.results.map((result, index) => (
+                    <li
+                      key={`${result.latitude}-${result.longitude}`}
+                      id={`${listboxId}-${index}`}
+                      role="option"
+                      aria-selected={index === search.activeIndex}
+                      onMouseEnter={() => search.setActiveIndex(index)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => selectLocation(result)}
+                      className={`cursor-pointer rounded-xl px-3 py-2 ${
+                        index === search.activeIndex ? 'bg-ink-50' : ''
+                      }`}
+                    >
+                      <span className="block text-sm font-semibold text-ink-900">{result.area}</span>
+                      <span className="block truncate text-xs text-ink-500">{result.name}</span>
+                    </li>
+                  ))
+                : peopleSearch.results.map((profile, index) => (
+                    <li
+                      key={profile.id}
+                      id={`${listboxId}-${index}`}
+                      role="option"
+                      aria-selected={index === peopleSearch.activeIndex}
+                      onMouseEnter={() => peopleSearch.setActiveIndex(index)}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => selectProfile(profile)}
+                      className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 ${
+                        index === peopleSearch.activeIndex ? 'bg-ink-50' : ''
+                      }`}
+                    >
+                      <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="sm" />
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold text-ink-900">{profile.displayName}</span>
+                        <span className="block truncate text-xs text-ink-500">@{profile.username}</span>
+                      </span>
+                    </li>
+                  ))}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* Map */}
+      <div className="relative isolate mt-3 h-[54dvh] max-h-[480px] min-h-[360px] w-full overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-sm sm:mt-4 sm:h-[70vh] sm:max-h-none sm:min-h-[520px]">
         {googleMapsReady ? (
           <GoogleMapView
             profiles={items}
