@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
@@ -8,11 +9,14 @@ import { useToast } from '@/components/ui/toast'
 import { formatNaira } from '@/lib/utils'
 import { listGiftCatalog, listReceivedGifts, redeemAllGifts, redeemGift } from '@/lib/api/wallet'
 import { getBankAccount } from '@/lib/api/payout'
+import { ApiError } from '@/lib/api/types'
 
 export function RedeemGiftsPage() {
   const navigate = useNavigate()
   const { showToast } = useToast()
   const queryClient = useQueryClient()
+  const redemptionInProgress = useRef(false)
+  const [redeeming, setRedeeming] = useState<string | null>(null)
 
   const { data: gifts, isLoading } = useQuery({ queryKey: ['received-gifts'], queryFn: listReceivedGifts })
   const { data: bankAccount } = useQuery({ queryKey: ['bank-account'], queryFn: getBankAccount })
@@ -29,21 +33,49 @@ export function RedeemGiftsPage() {
   }
 
   async function handleRedeemOne(id: string) {
-    if (!(await ensureBankAccount())) return
-    await redeemGift(id)
-    await queryClient.invalidateQueries({ queryKey: ['received-gifts'] })
-    await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
-    await queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] })
-    showToast({ title: 'Gift redeemed', description: 'The value was added to your wallet balance.', variant: 'success' })
+    if (redemptionInProgress.current) return
+    redemptionInProgress.current = true
+    setRedeeming(id)
+    try {
+      if (!(await ensureBankAccount())) return
+      await redeemGift(id)
+      await queryClient.invalidateQueries({ queryKey: ['received-gifts'] })
+      await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
+      await queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] })
+      showToast({ title: 'Gift redeemed', description: 'The value was added to your wallet balance.', variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not redeem gift',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      redemptionInProgress.current = false
+      setRedeeming(null)
+    }
   }
 
   async function handleRedeemAll() {
-    if (!(await ensureBankAccount())) return
-    const total = await redeemAllGifts()
-    await queryClient.invalidateQueries({ queryKey: ['received-gifts'] })
-    await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
-    await queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] })
-    showToast({ title: 'Gifts redeemed', description: `${formatNaira(total)} added to your wallet balance.`, variant: 'success' })
+    if (redemptionInProgress.current) return
+    redemptionInProgress.current = true
+    setRedeeming('all')
+    try {
+      if (!(await ensureBankAccount())) return
+      const total = await redeemAllGifts()
+      await queryClient.invalidateQueries({ queryKey: ['received-gifts'] })
+      await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
+      await queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] })
+      showToast({ title: 'Gifts redeemed', description: `${formatNaira(total)} added to your wallet balance.`, variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not redeem gifts',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      redemptionInProgress.current = false
+      setRedeeming(null)
+    }
   }
 
   return (
@@ -66,7 +98,7 @@ export function RedeemGiftsPage() {
       {unredeemed.length > 0 && (
         <div className="mt-6 flex items-center justify-between rounded-2xl bg-primary-50 p-4">
           <p className="text-sm font-semibold text-primary-800">{unredeemed.length} gifts worth {formatNaira(unredeemedTotal)}</p>
-          <Button size="sm" onClick={handleRedeemAll}>
+          <Button size="sm" loading={redeeming === 'all'} disabled={redeeming !== null} onClick={handleRedeemAll}>
             Redeem all
           </Button>
         </div>
@@ -88,7 +120,13 @@ export function RedeemGiftsPage() {
                 {received.redeemed ? (
                   <span className="rounded-full bg-success/10 px-3 py-1 text-xs font-semibold text-success">Redeemed</span>
                 ) : (
-                  <Button variant="outline" size="sm" onClick={() => handleRedeemOne(received.id)}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    loading={redeeming === received.id}
+                    disabled={redeeming !== null}
+                    onClick={() => void handleRedeemOne(received.id)}
+                  >
                     Redeem
                   </Button>
                 )}

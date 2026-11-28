@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LocalTrack, RemoteTrack, Room as LiveKitRoom } from 'livekit-client'
-import { Coins, Gift, HeartHandshake, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff, Volume2, VolumeX } from 'lucide-react'
+import { Coins, Gift, HeartHandshake, Loader2, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff, Volume2, VolumeX } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -54,6 +54,7 @@ export function CallScreen({
   const [speakerOn, setSpeakerOn] = useState(true)
   const [sharingScreen, setSharingScreen] = useState(false)
   const [giftPickerOpen, setGiftPickerOpen] = useState(false)
+  const [sendingGiftId, setSendingGiftId] = useState<string | null>(null)
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [proposingPayment, setProposingPayment] = useState(false)
@@ -63,6 +64,7 @@ export function CallScreen({
   const [localVideoTrack, setLocalVideoTrack] = useState<LocalTrack | null>(null)
   const [remoteVideoTrack, setRemoteVideoTrack] = useState<RemoteTrack | null>(null)
   const endedRef = useRef(false)
+  const sendingGiftRef = useRef(false)
   const mediaStartedRef = useRef(false)
   const lowCreditWarnedRef = useRef(false)
   const roomRef = useRef<LiveKitRoom | null>(null)
@@ -276,17 +278,23 @@ export function CallScreen({
   }, [connected, mediaConnected, isPayingCaller, callId])
 
   async function handleSendGift(giftTypeId: string) {
-    setGiftPickerOpen(false)
+    if (sendingGiftRef.current) return
+    sendingGiftRef.current = true
+    setSendingGiftId(giftTypeId)
     try {
       const gift = await spendOwnedGift(giftTypeId, profile.id)
       await queryClient.invalidateQueries({ queryKey: ['owned-gifts'] })
       showToast({ title: `You sent ${gift.emoji} ${gift.name}`, variant: 'success' })
+      setGiftPickerOpen(false)
     } catch (error) {
       showToast({
         title: 'Could not send gift',
         description: error instanceof ApiError ? error.message : 'Try again.',
         variant: 'error',
       })
+    } finally {
+      sendingGiftRef.current = false
+      setSendingGiftId(null)
     }
   }
 
@@ -519,10 +527,16 @@ export function CallScreen({
                       <button
                         key={gift.id}
                         type="button"
-                        onClick={() => handleSendGift(gift.id)}
-                        className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50"
+                        onClick={() => void handleSendGift(gift.id)}
+                        disabled={sendingGiftId !== null}
+                        aria-busy={sendingGiftId === gift.id}
+                        className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <span className="text-xl">{gift.emoji}</span>
+                        {sendingGiftId === gift.id ? (
+                          <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <span className="text-xl">{gift.emoji}</span>
+                        )}
                         <span className="text-[10px] font-semibold text-ink-500">×{quantity}</span>
                       </button>
                     ))}

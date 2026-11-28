@@ -21,7 +21,11 @@ export function ShellLayout() {
     <div className={cn('flex min-h-dvh flex-col bg-ink-50', fullscreen && 'h-dvh overflow-hidden')}>
       <Header minimal={fullscreen} />
       <main className={cn('flex-1', signedIn && 'pb-28', fullscreen && 'overflow-hidden')}>
-        <div key={location.pathname} className={cn('animate-page-enter', fullscreen && 'h-full')}>
+        <div
+          key={location.pathname}
+          style={{ viewTransitionName: 'route-content' }}
+          className={cn(fullscreen && 'h-full')}
+        >
           <Outlet />
         </div>
       </main>

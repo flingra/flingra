@@ -707,11 +707,13 @@ export function AdminWalletAdjustmentsPage() {
   const [reason, setReason] = useState('')
   const [ledger, setLedger] = useState<'wallet' | 'call_credits'>('wallet')
   const [busy, setBusy] = useState(false)
+  const adjustmentInProgress = useRef(false)
   const { notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    if (adjustmentInProgress.current) return
     const adjustment = ledger === 'wallet' ? Math.round(Number(amount) * 100) : Number(amount)
     if (!Number.isFinite(adjustment) || !Number.isInteger(adjustment) || adjustment === 0 || !reason.trim()) {
       fail(null, 'Enter a non-zero amount and a reason.')
@@ -719,25 +721,30 @@ export function AdminWalletAdjustmentsPage() {
     }
     const credit = adjustment > 0
     const size = ledger === 'wallet' ? formatNaira(Math.abs(adjustment) / 100) : `${Math.abs(adjustment)} coins`
-    const ok = await confirm({
-      title: `${credit ? 'Credit' : 'Debit'} ${size}?`,
-      description: <>This will {credit ? 'add to' : 'deduct from'} the balance of <span className="font-mono">{accountId.trim()}</span> and create a ledger entry and an audit event.</>,
-      confirmLabel: credit ? 'Record credit' : 'Record debit',
-      tone: credit ? 'default' : 'danger',
-    })
-    if (!ok) return
-    setBusy(true)
+    adjustmentInProgress.current = true
     try {
-      const result = ledger === 'wallet'
-        ? await adminApi.adjustWallet(accountId.trim(), adjustment, reason.trim())
-        : await adminApi.adjustCallCredits(accountId.trim(), adjustment, reason.trim())
-      notify(`Adjustment recorded. New balance: ${'balanceKobo' in result ? formatNaira(result.balanceKobo / 100) : `${result.balance} coins`}.`)
-      setAmount('')
-      setReason('')
-    } catch (e) {
-      fail(e, 'Unable to adjust wallet.')
+      const ok = await confirm({
+        title: `${credit ? 'Credit' : 'Debit'} ${size}?`,
+        description: <>This will {credit ? 'add to' : 'deduct from'} the balance of <span className="font-mono">{accountId.trim()}</span> and create a ledger entry and an audit event.</>,
+        confirmLabel: credit ? 'Record credit' : 'Record debit',
+        tone: credit ? 'default' : 'danger',
+      })
+      if (!ok) return
+      setBusy(true)
+      try {
+        const result = ledger === 'wallet'
+          ? await adminApi.adjustWallet(accountId.trim(), adjustment, reason.trim())
+          : await adminApi.adjustCallCredits(accountId.trim(), adjustment, reason.trim())
+        notify(`Adjustment recorded. New balance: ${'balanceKobo' in result ? formatNaira(result.balanceKobo / 100) : `${result.balance} coins`}.`)
+        setAmount('')
+        setReason('')
+      } catch (e) {
+        fail(e, 'Unable to adjust wallet.')
+      } finally {
+        setBusy(false)
+      }
     } finally {
-      setBusy(false)
+      adjustmentInProgress.current = false
     }
   }
 
@@ -761,7 +768,7 @@ export function AdminWalletAdjustmentsPage() {
             <Input type="number" step={ledger === 'wallet' ? '0.01' : '1'} value={amount} onChange={(event) => setAmount(event.target.value)} required />
           </Field>
           <Field label="Reason" hint="Saved with the ledger entry and audit event."><Input value={reason} onChange={(event) => setReason(event.target.value)} required /></Field>
-          <Button type="submit" disabled={busy}>{busy ? 'Recording…' : 'Record adjustment'}</Button>
+          <Button type="submit" loading={busy} disabled={busy}>{busy ? 'Recording…' : 'Record adjustment'}</Button>
         </form>
       </Panel>
       {dialog}

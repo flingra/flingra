@@ -28,6 +28,7 @@ export function BottomNav() {
                 key={to}
                 to={to}
                 end={to === '/messages'}
+                viewTransition
                 aria-label={label}
                 title={label}
                 className="flex size-10 shrink-0 items-center justify-center sm:h-11 sm:w-auto sm:min-w-[5.5rem]"

@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft } from 'lucide-react'
@@ -11,6 +12,8 @@ import { ApiError } from '@/lib/api/types'
 export function GiftShopPage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
+  const purchaseInProgress = useRef(false)
+  const [buyingGiftId, setBuyingGiftId] = useState<string | null>(null)
 
   const { data: balance } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
   const {
@@ -22,6 +25,9 @@ export function GiftShopPage() {
   const { data: gifts = [] } = useQuery({ queryKey: ['gift-catalog'], queryFn: listGiftCatalog })
 
   async function handleBuy(giftTypeId: string) {
+    if (purchaseInProgress.current) return
+    purchaseInProgress.current = true
+    setBuyingGiftId(giftTypeId)
     try {
       await buyGift(giftTypeId, 1)
       await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
@@ -33,6 +39,9 @@ export function GiftShopPage() {
         description: err instanceof ApiError ? err.message : 'Try again.',
         variant: 'error',
       })
+    } finally {
+      purchaseInProgress.current = false
+      setBuyingGiftId(null)
     }
   }
 
@@ -80,7 +89,13 @@ export function GiftShopPage() {
             <span className="text-4xl">{gift.emoji}</span>
             <p className="font-semibold text-ink-900">{gift.name}</p>
             <p className="text-sm text-ink-500">{formatNaira(gift.priceNaira)}</p>
-            <Button size="sm" className="mt-1 w-full" onClick={() => handleBuy(gift.id)}>
+            <Button
+              size="sm"
+              className="mt-1 w-full"
+              loading={buyingGiftId === gift.id}
+              disabled={buyingGiftId !== null}
+              onClick={() => void handleBuy(gift.id)}
+            >
               Buy
             </Button>
           </div>

@@ -207,13 +207,25 @@ export function AdminSafetyReviewsPage() {
 
 export function AdminMeetupDisputesPage() {
   const [items, setItems] = useState<MeetupDisputeItem[]>([]); const [error, setError] = useState<string | null>(null)
+  const [resolvingKey, setResolvingKey] = useState<string | null>(null)
+  const resolvingRef = useRef(false)
   const load = () => adminApi.meetupDisputes().then(setItems).catch((e) => setError(e instanceof ApiError ? e.message : 'Unable to load disputes.'))
   async function resolve(id: string, resolution: 'release' | 'refund') {
-    try { await adminApi.resolveMeetupDispute(id, resolution, `${resolution === 'refund' ? 'Refunded payer' : 'Released to recipient'} by administrator`); await load() }
-    catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to resolve dispute.') }
+    if (resolvingRef.current) return
+    resolvingRef.current = true
+    setResolvingKey(`${id}:${resolution}`)
+    try {
+      await adminApi.resolveMeetupDispute(id, resolution, `${resolution === 'refund' ? 'Refunded payer' : 'Released to recipient'} by administrator`)
+      await load()
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to resolve dispute.')
+    } finally {
+      resolvingRef.current = false
+      setResolvingKey(null)
+    }
   }
   useEffect(() => { void load() }, [])
-  return <section><h1 className="mb-2 text-3xl font-bold">Meetup payment disputes</h1><p className="mb-6 text-sm text-ink-500">Held meetup payments either party has disputed — release pays the recipient, refund returns the payer.</p>{error && <p className="mb-4 text-danger">{error}</p>}<div className="space-y-3">{items.length ? items.map((item) => <Card key={item.id} className="flex items-center justify-between"><div><p className="font-semibold">{item.payerName} → {item.recipientName}</p><p className="text-sm text-ink-500">{formatNaira(item.amountNaira)}{item.reason ? ` · ${item.reason}` : ''}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => void resolve(item.id, 'refund')}>Refund payer</Button><Button size="sm" variant="accent" onClick={() => void resolve(item.id, 'release')}>Release to recipient</Button></div></Card>) : <Card>No open disputes.</Card>}</div></section>
+  return <section><h1 className="mb-2 text-3xl font-bold">Meetup payment disputes</h1><p className="mb-6 text-sm text-ink-500">Held meetup payments either party has disputed — release pays the recipient, refund returns the payer.</p>{error && <p className="mb-4 text-danger">{error}</p>}<div className="space-y-3">{items.length ? items.map((item) => <Card key={item.id} className="flex items-center justify-between"><div><p className="font-semibold">{item.payerName} → {item.recipientName}</p><p className="text-sm text-ink-500">{formatNaira(item.amountNaira)}{item.reason ? ` · ${item.reason}` : ''}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" loading={resolvingKey === `${item.id}:refund`} disabled={resolvingKey !== null} onClick={() => void resolve(item.id, 'refund')}>Refund payer</Button><Button size="sm" variant="accent" loading={resolvingKey === `${item.id}:release`} disabled={resolvingKey !== null} onClick={() => void resolve(item.id, 'release')}>Release to recipient</Button></div></Card>) : <Card>No open disputes.</Card>}</div></section>
 }
 
 export function AdminAccountsPage() {

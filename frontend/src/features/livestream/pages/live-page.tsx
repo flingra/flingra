@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LocalTrack, RemoteTrack, Room as LiveKitRoom } from 'livekit-client'
-import { Gift, PhoneCall, RefreshCcw, UserPlus, X } from 'lucide-react'
+import { Gift, Loader2, PhoneCall, RefreshCcw, UserPlus, X } from 'lucide-react'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
@@ -44,6 +44,7 @@ export function LivePage() {
   const [joinedToChat, setJoinedToChat] = useState(false)
   const [previewSecondsLeft, setPreviewSecondsLeft] = useState(PREVIEW_SECONDS)
   const [giftPickerOpen, setGiftPickerOpen] = useState(false)
+  const [sendingGiftId, setSendingGiftId] = useState<string | null>(null)
   const [ending, setEnding] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
   const [roomConnected, setRoomConnected] = useState(false)
@@ -57,6 +58,7 @@ export function LivePage() {
   const remoteAudioRef = useRef<HTMLDivElement>(null)
   const heartbeatFailedRef = useRef(false)
   const canChatRef = useRef(false)
+  const sendingGiftRef = useRef(false)
 
   const { data: stream, isLoading, isError } = useQuery({
     queryKey: ['live-stream', streamId],
@@ -263,7 +265,9 @@ export function LivePage() {
   }
 
   async function handleSendGift(giftTypeId: string) {
-    setGiftPickerOpen(false)
+    if (sendingGiftRef.current) return
+    sendingGiftRef.current = true
+    setSendingGiftId(giftTypeId)
     try {
       if (!stream) return
       const gift = await spendOwnedGift(giftTypeId, stream.hostId)
@@ -271,12 +275,16 @@ export function LivePage() {
       await queryClient.invalidateQueries({ queryKey: ['live-messages', streamId] })
       await queryClient.invalidateQueries({ queryKey: ['owned-gifts'] })
       showToast({ title: `You sent ${gift.emoji} ${gift.name}`, variant: 'success' })
+      setGiftPickerOpen(false)
     } catch (err) {
       showToast({
         title: 'Could not send gift',
         description: err instanceof ApiError ? err.message : 'Try again.',
         variant: 'error',
       })
+    } finally {
+      sendingGiftRef.current = false
+      setSendingGiftId(null)
     }
   }
 
@@ -453,10 +461,16 @@ export function LivePage() {
                       <button
                         key={gift.id}
                         type="button"
-                        onClick={() => handleSendGift(gift.id)}
-                        className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50"
+                        onClick={() => void handleSendGift(gift.id)}
+                        disabled={sendingGiftId !== null}
+                        aria-busy={sendingGiftId === gift.id}
+                        className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <span className="text-xl">{gift.emoji}</span>
+                        {sendingGiftId === gift.id ? (
+                          <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <span className="text-xl">{gift.emoji}</span>
+                        )}
                         <span className="text-[10px] font-semibold text-ink-500">×{quantity}</span>
                       </button>
                     ))}
@@ -469,9 +483,14 @@ export function LivePage() {
               onClick={() => void handleRequestCall()}
               disabled={startingCall}
               aria-label="Request a video call"
-              className="flex size-10 cursor-pointer items-center justify-center rounded-full bg-white/15 hover:bg-white/25"
+              aria-busy={startingCall}
+              className="flex size-10 cursor-pointer items-center justify-center rounded-full bg-white/15 hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <PhoneCall className="size-5" aria-hidden="true" />
+              {startingCall ? (
+                <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+              ) : (
+                <PhoneCall className="size-5" aria-hidden="true" />
+              )}
             </button>
             <button
               type="button"
