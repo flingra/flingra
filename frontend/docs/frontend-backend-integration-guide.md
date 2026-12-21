@@ -21,7 +21,7 @@ The older [backend handoff](./backend-handoff.md) describes product behavior and
 |---|---|
 | `api/auth.ts`, `api/profiles.ts`, `api/admin.ts` | Use the backend APIs. |
 | `api/chat.ts`, `api/safety.ts`, `api/posts.ts`, `api/status.ts`, `api/presence.ts` | Use the backend APIs. |
-| `api/livestream.ts`, `api/calls.ts` | Use backend control APIs and connect media through LiveKit when configured. |
+| `api/livestream.ts`, `api/calls.ts` | Use backend control APIs and connect media through Agora RTC using short-lived server-issued tokens. |
 | `api/wallet.ts`, `api/payout.ts`, `api/subscription.ts`, `api/settings.ts` | Use backend APIs. Wallet checkout and payouts depend on Paystack; referral bonus crediting is disabled. |
 | Notification bell | Polls `GET /realtime/events` for durable events; the WebSocket endpoint remains available but the frontend no longer reconnects to it. |
 
@@ -225,14 +225,14 @@ The backend referral code endpoint exists, but bonus crediting is disabled. `app
 | `POST /calls/{call_id}/decline` | — + CSRF | `204` |
 | `POST /calls/{call_id}/connected` | — + CSRF | `CallSession` |
 | `POST /calls/{call_id}/heartbeat` | — + CSRF | `CallSession` |
-| `POST /calls/{call_id}/token` | — + CSRF | `{url, token}` |
+| `POST /calls/{call_id}/token` | — + CSRF | `{appId, channelName, uid, token}` |
 | `GET /calls/{call_id}` | — | `CallSession` |
 | `DELETE /calls/{call_id}` | — + CSRF | `204` |
 | `GET /live-streams` | — | `LiveStream[]` |
 | `GET /live-streams/nearby` | — | streams with host area/distance/tier |
 | `GET /live-streams/{stream_id}` | — | `LiveStream` |
-| `POST /live-streams` | `{title?}` + CSRF | stream plus `{liveKitUrl, token}` |
-| `POST /live-streams/{stream_id}/token` | — + CSRF | `{url, token}` |
+| `POST /live-streams` | `{title?}` + CSRF | stream plus `{appId, channelName, uid, token}` |
+| `POST /live-streams/{stream_id}/token` | — + CSRF | `{appId, channelName, uid, token}` |
 | `POST /live-streams/{stream_id}/heartbeat` | — + CSRF | `204` |
 | `DELETE /live-streams/{stream_id}` | — + CSRF | `204` |
 | `POST /live-streams/{stream_id}/join-requests` | — + CSRF | `JoinRequest` |
@@ -244,7 +244,7 @@ The backend referral code endpoint exists, but bonus crediting is disabled. `app
 | `GET /live-streams/{stream_id}/messages` | — | `StreamMessage[]` |
 | `POST /live-streams/{stream_id}/messages` | `{text, kind?, giftId?}` + CSRF | created `StreamMessage` |
 
-Call request example: `{"targetId":"<account-id>","callType":"video"}`. `callType` is `audio` or `video`; the default is `video`. Call billing and room tokens are server-authoritative. The browser should use LiveKit with the returned URL/token, send heartbeats, and respond to server state/events rather than decrementing a local balance as the source of truth.
+Call request example: `{"targetId":"<account-id>","callType":"video"}`. `callType` is `audio` or `video`; the default is `video`. Call billing and Agora AccessToken2 tokens are server-authoritative. The browser uses Agora RTC with the returned App ID, channel name, UID, and token, renews expiring tokens through the same endpoint, sends heartbeats, and follows backend call state rather than treating a local balance as authoritative. Incoming-call and stream-state polling also causes active clients to leave channels when the backend ends them.
 
 Livestream message `kind` is `message` or `gift`; the server response may also contain `join` events. Use `recipientId` when sending a wallet gift; `giftId` in a stream message identifies the gift catalog item. The server gift-spend endpoint persists the recipient gift and emits `wallet.gift_received`.
 
@@ -455,7 +455,9 @@ type CallSession = {
   calleeId: string
   callType: 'audio' | 'video'
   status: 'ringing' | 'connecting' | 'active' | 'declined' | 'ended'
-  liveKitUrl: string | null
+  agoraAppId: string | null
+  channelName: string | null
+  uid: string | null
   token: string | null
   creditBalance: number | null
 }

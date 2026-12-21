@@ -306,7 +306,7 @@ export const adminApi = {
   liveStreams: () =>
     adminRequest<{ items: Array<{ streamId: string; hostId: string; hostName: string | null; title: string; status: string; startedAt: string }> }>('/admin/live-streams', {}, true, true),
   liveMonitorToken: (streamId: string) =>
-    adminRequest<{ url: string; token: string }>(`/admin/live-streams/${encodeURIComponent(streamId)}/monitor-token`, { method: 'POST' }),
+    adminRequest<{ appId: string; channelName: string; uid: string; token: string }>(`/admin/live-streams/${encodeURIComponent(streamId)}/monitor-token`, { method: 'POST' }),
   warnLiveStream: (streamId: string, severity: 'warning' | 'violation', reason: string) =>
     adminRequest(`/admin/live-streams/${encodeURIComponent(streamId)}/warnings`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ severity, reason }) }),
   endLiveStream: (streamId: string) =>

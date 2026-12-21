@@ -152,8 +152,10 @@ class LiveStreamResponse(BaseModel):
     participant_ids: list[str] = Field(serialization_alias="participantIds")
 
 
-class LiveKitConnectionResponse(BaseModel):
-    url: str
+class AgoraConnectionResponse(BaseModel):
+    app_id: str = Field(serialization_alias="appId")
+    channel_name: str = Field(serialization_alias="channelName")
+    uid: str
     token: str
 
 
@@ -178,7 +180,9 @@ class CallSessionResponse(BaseModel):
     callee_id: str = Field(serialization_alias="calleeId")
     call_type: Literal["audio", "video"] = Field(serialization_alias="callType")
     status: Literal["ringing", "connecting", "active", "declined", "ended"]
-    livekit_url: str | None = Field(default=None, serialization_alias="liveKitUrl")
+    agora_app_id: str | None = Field(default=None, serialization_alias="agoraAppId")
+    channel_name: str | None = Field(default=None, serialization_alias="channelName")
+    uid: str | None = None
     token: str | None = None
     credit_balance: int | None = Field(default=None, serialization_alias="creditBalance")
 

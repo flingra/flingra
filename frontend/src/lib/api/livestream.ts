@@ -1,5 +1,5 @@
 import { apiRequest, ensureCsrfHeaders, pollingApiRequest } from './client'
-import { type JoinRequest, type LiveStream, type StreamMessage, type SubscriptionTier } from './types'
+import { type AgoraConnection, type JoinRequest, type LiveStream, type StreamMessage, type SubscriptionTier } from './types'
 
 export const MAX_PARTICIPANTS = 5
 export const PREVIEW_SECONDS = 10
@@ -22,7 +22,7 @@ export async function getLiveStream(id: string): Promise<LiveStream> {
   return pollingApiRequest<LiveStream>(`/live-streams/${encodeURIComponent(id)}`)
 }
 
-export async function startStream(title: string): Promise<LiveStream & { liveKitUrl: string; token: string }> {
+export async function startStream(title: string): Promise<LiveStream & AgoraConnection> {
   return apiRequest('/live-streams', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
@@ -30,7 +30,7 @@ export async function startStream(title: string): Promise<LiveStream & { liveKit
   })
 }
 
-export async function getStreamToken(streamId: string): Promise<{ url: string; token: string }> {
+export async function getStreamToken(streamId: string): Promise<AgoraConnection> {
   return apiRequest(`/live-streams/${encodeURIComponent(streamId)}/token`, { method: 'POST', headers: await ensureCsrfHeaders() })
 }
 

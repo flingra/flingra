@@ -53,7 +53,7 @@ Keep the API as the authority for identity, authorization, validation, and busin
 | Tests | Vitest, Playwright, Pytest | Client units/components, user journeys, backend rules/APIs |
 | Delivery/operations | Docker, GitHub Actions, Sentry | Repeatable builds, CI, error visibility |
 
-Redis, Celery, WebSockets, LiveKit, Google Maps, payment providers, Termii, Firebase Cloud Messaging, and S3-compatible storage are optional integrations, not baseline requirements. Choose providers after confirming regional availability, privacy and contractual terms, cost, reliability, and a tested fallback/failure path.
+Redis, Celery, WebSockets, Agora RTC, Google Maps, payment providers, Termii, Firebase Cloud Messaging, and S3-compatible storage are optional integrations, not baseline requirements. Choose providers after confirming regional availability, privacy and contractual terms, cost, reliability, and a tested fallback/failure path.
 
 ## Shared security baseline
 

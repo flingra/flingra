@@ -4,10 +4,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import text
 
 from app.dependencies import db_session
-from app.errors import ServiceUnavailable
 from app.routes import calls
 from app.security import hash_password
 from test_discovery import _create_candidate, _create_viewer
@@ -16,6 +16,11 @@ from test_discovery import _create_candidate, _create_viewer
 def _session(client):
     generator = client.app.dependency_overrides[db_session]()
     return next(generator), generator
+
+
+def _configure_agora(client) -> None:
+    client.app.state.settings.agora_app_id = "a" * 32
+    client.app.state.settings.agora_app_certificate = SecretStr("b" * 32)
 
 
 def _login_as_candidate(client, account_id: str) -> TestClient:
@@ -63,12 +68,7 @@ def test_call_credit_purchase_and_server_billed_call_lifecycle(api_client, monke
     finally:
         generator.close()
 
-    client.app.state.settings.livekit_url = "wss://livekit.example.test"
-    client.app.state.settings.livekit_api_key = "api-key"
-    from pydantic import SecretStr
-
-    client.app.state.settings.livekit_api_secret = SecretStr("api-secret")
-    monkeypatch.setattr(calls, "delete_room", lambda *_args: None)
+    _configure_agora(client)
     csrf = client.cookies["flingra_csrf"]
 
     assert client.get("/calls/coin-price").json() == {"priceNaira": 50}
@@ -94,6 +94,10 @@ def test_call_credit_purchase_and_server_billed_call_lifecycle(api_client, monke
     assert started.status_code == 201, started.json()
     call_id = started.json()["callId"]
     assert started.json()["status"] == "ringing"
+    assert started.json()["agoraAppId"] == "a" * 32
+    assert started.json()["channelName"] == f"flingra_call_{call_id}"
+    assert started.json()["uid"] == caller_id
+    assert started.json()["token"].startswith("007")
     assert client.get("/calls/history").json() == []
 
     callee = _login_as_candidate(client, callee_id)
@@ -216,12 +220,7 @@ def test_call_lifecycle_ends_stale_connecting_calls(api_client, monkeypatch) -> 
     client, _ = api_client
     caller_id = _create_viewer(client, monkeypatch)
     callee_id = _create_candidate(client)
-    client.app.state.settings.livekit_url = "wss://livekit.example.test"
-    client.app.state.settings.livekit_api_key = "api-key"
-    from pydantic import SecretStr
-
-    client.app.state.settings.livekit_api_secret = SecretStr("api-secret")
-    monkeypatch.setattr(calls, "delete_room", lambda *_args: None)
+    _configure_agora(client)
     csrf = client.cookies["flingra_csrf"]
     db, generator = _session(client)
     try:
@@ -257,7 +256,7 @@ def test_call_lifecycle_ends_stale_connecting_calls(api_client, monkeypatch) -> 
             },
         )
         db.commit()
-        calls.process_call_lifecycle(db, client.app.state.settings)
+        calls.process_call_lifecycle(db)
         assert db.execute(
             text("SELECT status FROM call_sessions WHERE id = :id"),
             {"id": call_id},
@@ -370,7 +369,7 @@ def test_video_unlock_uses_creator_price_and_credits_creator(api_client, monkeyp
     assert invalid.status_code == 404
 
 
-def test_call_worker_continues_room_cleanup_after_provider_failure(api_client, monkeypatch) -> None:
+def test_call_worker_marks_ended_channels_without_provider_cleanup(api_client, monkeypatch) -> None:
     client, _ = api_client
     caller_id = _create_viewer(client, monkeypatch)
     callee_id = _create_candidate(client)
@@ -400,19 +399,12 @@ def test_call_worker_continues_room_cleanup_after_provider_failure(api_client, m
     finally:
         generator.close()
 
-    def close_room(_settings, room_name: str) -> None:
-        if room_name == "failed-room":
-            raise ServiceUnavailable("simulated LiveKit outage")
-
-    monkeypatch.setattr(calls, "delete_room", close_room)
     db, generator = _session(client)
     try:
-        with pytest.raises(ServiceUnavailable):
-            calls.process_call_lifecycle(db, client.app.state.settings)
+        calls.process_call_lifecycle(db)
         closed = db.execute(
             text("SELECT room_name FROM call_sessions WHERE room_closed_at IS NOT NULL")
         ).scalars().all()
-        assert "healthy-room" in closed
-        assert "failed-room" not in closed
+        assert {"healthy-room", "failed-room"} <= set(closed)
     finally:
         generator.close()

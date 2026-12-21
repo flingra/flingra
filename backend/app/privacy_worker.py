@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.database import get_engine
 from app.errors import ServiceUnavailable
-from app.livekit import delete_room
 from app.routes.calls import process_call_lifecycle
 from app.routes.livestreams import process_live_stream_lifecycle
 
@@ -218,40 +217,55 @@ def _process_export(db: Session, request: dict[str, Any]) -> None:
 def _process_deletion(
     db: Session,
     request: dict[str, Any],
-    settings: Settings,
 ) -> None:
     account_id = str(request["account_id"])
     tables = set(inspect(db.get_bind()).get_table_names())
-    rooms: list[str] = []
+    now = _now()
     if "call_sessions" in tables:
-        rooms.extend(
-            str(room)
-            for room in db.execute(
-                text(
-                    """
-                    SELECT room_name FROM call_sessions
-                    WHERE (caller_id = :account_id OR callee_id = :account_id)
-                      AND room_closed_at IS NULL
-                    """
-                ),
-                {"account_id": account_id},
-            ).scalars()
+        db.execute(
+            text(
+                """
+                UPDATE call_sessions
+                SET status = 'ended', ended_at = COALESCE(ended_at, :now), room_closed_at = :now
+                WHERE (caller_id = :account_id OR callee_id = :account_id)
+                  AND status IN ('ringing', 'connecting', 'active')
+                """
+            ),
+            {"account_id": account_id, "now": now},
         )
     if "live_streams" in tables:
-        rooms.extend(
-            str(room)
-            for room in db.execute(
+        db.execute(
+            text(
+                """
+                UPDATE live_streams
+                SET status = 'ended', ended_at = COALESCE(ended_at, :now), room_closed_at = :now
+                WHERE host_account_id = :account_id AND status = 'live'
+                """
+            ),
+            {"account_id": account_id, "now": now},
+        )
+        if "live_stream_join_requests" in tables:
+            db.execute(
                 text(
                     """
-                    SELECT room_name FROM live_streams
-                    WHERE host_account_id = :account_id AND room_closed_at IS NULL
+                    UPDATE live_stream_join_requests
+                    SET status = 'expired', responded_at = :now
+                    WHERE status = 'pending'
+                      AND stream_id IN (SELECT id FROM live_streams WHERE host_account_id = :account_id)
+                    """
+                ),
+                {"account_id": account_id, "now": now},
+            )
+        if "live_stream_participants" in tables:
+            db.execute(
+                text(
+                    """
+                    DELETE FROM live_stream_participants
+                    WHERE stream_id IN (SELECT id FROM live_streams WHERE host_account_id = :account_id)
                     """
                 ),
                 {"account_id": account_id},
-            ).scalars()
-        )
-    for room_name in rooms:
-        delete_room(settings, room_name)
+            )
     db.execute(
         text(
             """
@@ -322,7 +336,7 @@ def process_privacy_requests(
             if request["request_type"] == "data_export":
                 _process_export(db, request)
             elif request["request_type"] == "account_deletion":
-                _process_deletion(db, request, settings)
+                _process_deletion(db, request)
             else:
                 raise ValueError(f"Unknown privacy request type: {request['request_type']}")
         except ServiceUnavailable as exc:
@@ -375,13 +389,13 @@ def main() -> None:
             calls_processed = 0
             streams_processed = 0
             try:
-                calls_processed = process_call_lifecycle(db, settings, limit=args.limit)
+                calls_processed = process_call_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
-                logger.error("Call worker could not finish LiveKit cleanup: %s", exc.message)
+                logger.error("Call lifecycle worker failed: %s", exc.message)
             try:
-                streams_processed = process_live_stream_lifecycle(db, settings, limit=args.limit)
+                streams_processed = process_live_stream_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
-                logger.error("Livestream worker could not finish LiveKit cleanup: %s", exc.message)
+                logger.error("Livestream lifecycle worker failed: %s", exc.message)
         logger.info(
             "Background worker completed: privacy_requests=%d calls=%d livestreams=%d",
             processed,

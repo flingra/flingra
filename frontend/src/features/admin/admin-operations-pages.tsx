@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import type { RemoteTrack, Room as LiveKitRoom } from 'livekit-client'
+import type { IAgoraRTCClient, IRemoteAudioTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng'
 import {
   ClipboardCheck, Gift, HeartHandshake, KeyRound, LockKeyhole, Newspaper, Phone, Radio, ScrollText,
   Search, ShieldAlert, UserRound, Users, Wallet, type LucideIcon,
@@ -1195,80 +1195,93 @@ export function AdminSubscriptionsPage() {
 /* ------------------------------------------------------------- Live streams */
 
 function AdminLiveMonitor({ streamId }: { streamId: string }) {
-  const videoRef = useRef<HTMLVideoElement>(null)
-  const audioRef = useRef<HTMLDivElement>(null)
-  const [videoTrack, setVideoTrack] = useState<RemoteTrack | null>(null)
+  const videoRef = useRef<HTMLDivElement>(null)
+  const [videoTrack, setVideoTrack] = useState<IRemoteVideoTrack | null>(null)
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'failed'>('connecting')
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    let room: LiveKitRoom | null = null
+    let client: IAgoraRTCClient | null = null
+    const audioTracks = new Set<IRemoteAudioTrack>()
 
     async function connect() {
       try {
-        const [{ Room, RoomEvent, Track }, credentials] = await Promise.all([
-          import('livekit-client'),
-          adminApi.liveMonitorToken(streamId),
-        ])
+        const [{ default: AgoraRTC }, credentials] = await Promise.all([import('agora-rtc-sdk-ng'), adminApi.liveMonitorToken(streamId)])
         if (cancelled) return
-        room = new Room({ adaptiveStream: true, dynacast: true })
-        room.on(RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind === Track.Kind.Video) {
-            setVideoTrack(track)
-          } else if (track.kind === Track.Kind.Audio) {
-            const element = track.attach()
-            if (element instanceof HTMLAudioElement && audioRef.current) {
-              element.autoplay = true
-              audioRef.current.appendChild(element)
-            }
+        client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' })
+        await client.setClientRole('audience')
+        client.on('user-published', async (user, mediaType) => {
+          await client?.subscribe(user, mediaType)
+          if (mediaType === 'video' && user.videoTrack) setVideoTrack(user.videoTrack)
+          if (mediaType === 'audio' && user.audioTrack) {
+            audioTracks.add(user.audioTrack)
+            user.audioTrack.play()
           }
         })
-        room.on(RoomEvent.TrackUnsubscribed, (track) => {
-          track.detach().forEach((element) => element.remove())
-          if (track.kind === Track.Kind.Video) setVideoTrack(null)
+        client.on('user-unpublished', (user, mediaType) => {
+          if (mediaType === 'video' && user.videoTrack) {
+            user.videoTrack.stop()
+            setVideoTrack((current) => current === user.videoTrack ? null : current)
+          }
+          if (mediaType === 'audio' && user.audioTrack) {
+            user.audioTrack.stop()
+            audioTracks.delete(user.audioTrack)
+          }
         })
-        room.on(RoomEvent.Disconnected, () => {
+        client.on('connection-state-change', (state) => {
+          if (state !== 'DISCONNECTED') return
           if (!cancelled) {
             setConnectionState('failed')
             setError('The live media connection ended.')
           }
         })
-        await room.connect(credentials.url, credentials.token)
+        client.on('token-privilege-will-expire', async () => {
+          try {
+            const refreshed = await adminApi.liveMonitorToken(streamId)
+            await client?.renewToken(refreshed.token)
+          } catch (error) {
+            if (!cancelled) {
+              setConnectionState('failed')
+              setError(error instanceof Error ? error.message : 'Could not renew the monitor token.')
+            }
+          }
+        })
+        await client.join(credentials.appId, credentials.channelName, credentials.token, credentials.uid)
         if (!cancelled) setConnectionState('connected')
       } catch (e) {
         if (!cancelled) {
           setConnectionState('failed')
           setError(e instanceof Error ? e.message : 'Unable to connect to the live stream.')
         }
-        room?.removeAllListeners()
-        await room?.disconnect()
+        client?.removeAllListeners()
+        void client?.leave().catch(() => {})
       }
     }
 
     void connect()
     return () => {
       cancelled = true
-      room?.removeAllListeners()
-      void room?.disconnect()
+      client?.removeAllListeners()
+      audioTracks.forEach((track) => track.stop())
+      void client?.leave().catch(() => {})
     }
   }, [streamId])
 
   useEffect(() => {
     if (!videoTrack || !videoRef.current) return
-    videoTrack.attach(videoRef.current)
-    return () => { videoTrack.detach(videoRef.current!) }
+    videoTrack.play(videoRef.current)
+    return () => videoTrack.stop()
   }, [videoTrack])
 
   return (
     <div className="space-y-2">
       <div className="relative aspect-video overflow-hidden rounded-xl bg-ink-950">
-        <video ref={videoRef} autoPlay playsInline className="size-full object-contain" />
+        <div ref={videoRef} className="size-full [&_video]:size-full [&_video]:object-contain" />
         {connectionState === 'connecting' && <p className="absolute inset-0 grid place-items-center text-sm text-white">Connecting to live video…</p>}
         {connectionState === 'connected' && !videoTrack && <p className="absolute inset-0 grid place-items-center text-sm text-white">Waiting for the streamer’s camera…</p>}
         {error && <p role="alert" className="absolute inset-x-0 bottom-0 bg-red-950/90 p-3 text-sm text-white">{error}</p>}
       </div>
-      <div ref={audioRef} className="hidden" aria-hidden="true" />
       <p className="text-xs text-ink-500">Live monitor · read-only</p>
     </div>
   )
@@ -1300,7 +1313,7 @@ export function AdminLiveStreamsPage() {
   }, [])
 
   async function end(streamId: string, title: string) {
-    const ok = await confirm({ title: `End “${title}”?`, description: 'The LiveKit room closes and everyone watching is disconnected. The action is audited.', confirmLabel: 'End stream', tone: 'danger' })
+    const ok = await confirm({ title: `End “${title}”?`, description: 'The stream ends and connected Flingra clients will disconnect as the server status updates. The action is audited.', confirmLabel: 'End stream', tone: 'danger' })
     if (!ok) return
     try {
       await adminApi.endLiveStream(streamId)

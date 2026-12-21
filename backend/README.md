@@ -61,8 +61,9 @@ Optional settings include:
   Paystack webhook signatures are verified using this key.
 - `FLINGRA_TERMII_API_KEY` and `FLINGRA_TERMII_SENDER_ID` — Termii SMS
   credentials used to deliver safety check-ins to emergency contacts.
-- `FLINGRA_LIVEKIT_URL`, `FLINGRA_LIVEKIT_API_KEY`, and
-  `FLINGRA_LIVEKIT_API_SECRET` — LiveKit server URL and server-side credentials.
+- `FLINGRA_AGORA_APP_ID` and `FLINGRA_AGORA_APP_CERTIFICATE` — Agora RTC
+  project credentials. Keep the certificate server-side; enable the primary
+  certificate in Agora Console before issuing AccessToken2 RTC tokens.
 - `FLINGRA_BREVO_API_KEY` — secret API key for Brevo transactional email.
 - `FLINGRA_BREVO_SENDER_EMAIL` — a verified sender address in Brevo.
 - `FLINGRA_BREVO_SENDER_NAME` — optional sender display name.
@@ -152,9 +153,17 @@ billing and stale-call/stream cleanup run continuously:
 python -m app.privacy_worker --watch --interval 5
 ```
 
-The worker needs the same database configuration as the API and LiveKit
-credentials to close rooms. Keep it running after frontend integration; do not
-run it inside each API process.
+The worker needs the same database configuration as the API. Agora RTC channels
+are not server-created or server-deleted rooms; the worker ends stale call and
+stream records, and connected Flingra clients leave when they observe that
+server state. Keep it running; do not run it inside each API process.
+
+Agora's Web SDK uses short-lived AccessToken2 RTC tokens, generated only by the
+backend. For live streams, enable Agora's co-host authentication for the
+project so subscriber tokens genuinely restrict publishing; Agora documents
+that subscriber publish restrictions require this project capability. Until
+enabled, the browser's audience role is not a security boundary against a
+modified client.
 
 ## Current scope
 
@@ -268,18 +277,19 @@ Private chat attachments use authenticated media storage and thread/block
 authorization.
 
 Image/video uploads and statuses are persisted. Live-stream join requests,
-presence, chat and gifts are server-backed; streams are ended and their LiveKit
-rooms cleaned up by the worker when the host heartbeat is absent for 60
-seconds. LiveKit tokens are issued only by the API. Profile-video unlocks use
+presence, chat and gifts are server-backed; streams are marked ended by the
+worker when the host heartbeat is absent for 60 seconds. Agora tokens are
+issued only by the API, and Flingra clients disconnect after polling the ended
+state. Profile-video unlocks use
 the creator's stored price (capped at ₦3,000); each unlock lasts 30 days,
 debits the viewer, and credits the creator. Video unlocks are non-refundable.
 Calls use server-side credit billing: one credit on connection covers the
 first started minute, then one credit per additional started minute. The
 10-, 15-, and 30-minute packages are priced at the current per-credit rate
 (default ₦50). Only men pay; calls without a male payer are free. A super admin
-can change the per-minute credit price. The background worker is
-required to settle missed call ticks, expire unanswered/idle calls, close
-rooms, end stale streams, and process privacy jobs.
+can change the per-minute credit price. The background worker is required to settle missed call ticks, expire
+unanswered/idle calls, mark stale channels ended, end stale streams, and process
+privacy jobs.
 Posts may contain at least three owned photos or one owned `post-video`.
 Uploads validate the MP4/WebM signature and size; server-side video-duration
 transcoding/limits are not currently provided.
@@ -304,7 +314,8 @@ in kobo and displayed in whole naira.
 
 The frontend's chat, safety, posts/status, settings, presence, livestream,
 wallet, payout, call, and subscription flows now use the backend APIs. Calls
-and livestream media require valid LiveKit credentials; wallet checkout and
+and livestream media require valid Agora App ID and App Certificate
+configuration; wallet checkout and
 payouts require Paystack configuration and webhook delivery. Their production
 availability cannot be verified from local code alone.
 

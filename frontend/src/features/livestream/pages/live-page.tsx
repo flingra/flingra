@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { LocalTrack, RemoteTrack, Room as LiveKitRoom } from 'livekit-client'
+import type {
+  IAgoraRTCClient,
+  ICameraVideoTrack,
+  ILocalTrack,
+  IRemoteAudioTrack,
+  IRemoteVideoTrack,
+} from 'agora-rtc-sdk-ng'
 import { Gift, Loader2, PhoneCall, RefreshCcw, UserPlus, X } from 'lucide-react'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
@@ -49,13 +55,15 @@ export function LivePage() {
   const [mediaError, setMediaError] = useState<string | null>(null)
   const [roomConnected, setRoomConnected] = useState(false)
   const [retryMedia, setRetryMedia] = useState(0)
-  const [localVideoTrack, setLocalVideoTrack] = useState<LocalTrack | null>(null)
-  const [remoteVideoTracks, setRemoteVideoTracks] = useState<Map<string, RemoteTrack>>(() => new Map())
+  const [localVideoTrack, setLocalVideoTrack] = useState<ICameraVideoTrack | null>(null)
+  const [remoteVideoTracks, setRemoteVideoTracks] = useState<Map<string, IRemoteVideoTrack>>(() => new Map())
   const [activeCallId, setActiveCallId] = useState<string | null>(null)
   const [startingCall, setStartingCall] = useState(false)
-  const roomRef = useRef<LiveKitRoom | null>(null)
-  const stageVideoRef = useRef<HTMLVideoElement>(null)
-  const remoteAudioRef = useRef<HTMLDivElement>(null)
+  const clientRef = useRef<IAgoraRTCClient | null>(null)
+  const microphoneTrackRef = useRef<ILocalTrack | null>(null)
+  const cameraTrackRef = useRef<ICameraVideoTrack | null>(null)
+  const remoteAudioTracksRef = useRef(new Set<IRemoteAudioTrack>())
+  const stageVideoRef = useRef<HTMLDivElement>(null)
   const heartbeatFailedRef = useRef(false)
   const canChatRef = useRef(false)
   const sendingGiftRef = useRef(false)
@@ -77,7 +85,7 @@ export function LivePage() {
   })
   const isGuest = participants.some((participant) => participant.id === session?.accountId)
   const canPublish = isHost || isGuest
-  const streamReady = Boolean(stream)
+  const streamReady = Boolean(stream) && !isError
   const { data: viewers = [] } = useQuery({
     queryKey: ['live-viewers', streamId],
     queryFn: () => listStreamViewers(streamId),
@@ -112,7 +120,8 @@ export function LivePage() {
   useEffect(() => {
     if (!streamReady) return
     let cancelled = false
-    let room: LiveKitRoom | null = null
+    let client: IAgoraRTCClient | null = null
+    const localTracks: ILocalTrack[] = []
 
     async function connect() {
       try {
@@ -121,68 +130,101 @@ export function LivePage() {
         setLocalVideoTrack(null)
         setRemoteVideoTracks(new Map())
         heartbeatFailedRef.current = false
-        const [{ Room, RoomEvent, Track }, { url, token }] = await Promise.all([
-          import('livekit-client'),
-          getStreamToken(streamId),
-        ])
+        const [{ default: AgoraRTC }, credentials] = await Promise.all([import('agora-rtc-sdk-ng'), getStreamToken(streamId)])
         if (cancelled) return
-        room = new Room({ adaptiveStream: true, dynacast: true })
-        roomRef.current = room
-        room.on(RoomEvent.TrackSubscribed, (track, _publication, participant) => {
-          if (track.kind === Track.Kind.Video) {
-            setRemoteVideoTracks((current) => new Map(current).set(participant.identity, track))
-          } else if (track.kind === Track.Kind.Audio) {
-            const element = track.attach()
-            if (element instanceof HTMLAudioElement) {
-              element.autoplay = true
-              element.muted = !canChatRef.current
-              remoteAudioRef.current?.appendChild(element)
-            }
+        client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' })
+        clientRef.current = client
+        await client.setClientRole(canPublish ? 'host' : 'audience')
+        client.on('user-published', async (user, mediaType) => {
+          await client?.subscribe(user, mediaType)
+          const userId = String(user.uid)
+          if (mediaType === 'video' && user.videoTrack) {
+            setRemoteVideoTracks((current) => new Map(current).set(userId, user.videoTrack!))
+          } else if (mediaType === 'audio' && user.audioTrack) {
+            remoteAudioTracksRef.current.add(user.audioTrack)
+            user.audioTrack.setVolume(canChatRef.current ? 100 : 0)
+            user.audioTrack.play()
           }
         })
-        room.on(RoomEvent.TrackUnsubscribed, (track, _publication, participant) => {
-          track.detach().forEach((element) => element.remove())
-          if (track.kind === Track.Kind.Video) {
+        client.on('user-unpublished', (user, mediaType) => {
+          if (mediaType === 'video' && user.videoTrack) user.videoTrack.stop()
+          if (mediaType === 'audio' && user.audioTrack) {
+            user.audioTrack.stop()
+            remoteAudioTracksRef.current.delete(user.audioTrack)
+          }
+          if (mediaType === 'video') {
             setRemoteVideoTracks((current) => {
               const next = new Map(current)
-              next.delete(participant.identity)
+              next.delete(String(user.uid))
               return next
             })
           }
         })
-        room.on(RoomEvent.Disconnected, () => {
-          if (!cancelled) {
+        client.on('user-left', (user) => {
+          const userId = String(user.uid)
+          setRemoteVideoTracks((current) => {
+            const next = new Map(current)
+            next.delete(userId)
+            return next
+          })
+          if (user.audioTrack) {
+            user.audioTrack.stop()
+            remoteAudioTracksRef.current.delete(user.audioTrack)
+          }
+        })
+        client.on('connection-state-change', (state) => {
+          if (state === 'DISCONNECTED' && !cancelled) {
             setRoomConnected(false)
             setMediaError('The livestream media connection was lost.')
           }
         })
-        await room.connect(url, token)
+        client.on('token-privilege-will-expire', async () => {
+          try {
+            const refreshed = await getStreamToken(streamId)
+            await client?.renewToken(refreshed.token)
+          } catch (error) {
+            if (!cancelled) setMediaError(error instanceof Error ? error.message : 'Could not renew the livestream token.')
+          }
+        })
+        await client.join(credentials.appId, credentials.channelName, credentials.token, credentials.uid)
         if (canPublish) {
-          await room.localParticipant.setMicrophoneEnabled(true)
-          const publication = await room.localParticipant.setCameraEnabled(true)
-          if (publication?.track) setLocalVideoTrack(publication.track)
+          const microphone = await AgoraRTC.createMicrophoneAudioTrack()
+          const camera = await AgoraRTC.createCameraVideoTrack()
+          microphoneTrackRef.current = microphone
+          cameraTrackRef.current = camera
+          localTracks.push(microphone, camera)
+          await client.publish(localTracks)
+          setLocalVideoTrack(camera)
         }
         if (!cancelled) setRoomConnected(true)
       } catch (error) {
         if (!cancelled) {
           setMediaError(error instanceof Error ? error.message : 'Could not connect to the livestream.')
-          if (room) {
-            room.removeAllListeners()
-            room.disconnect()
-            if (roomRef.current === room) roomRef.current = null
-          }
         }
+        client?.removeAllListeners()
+        localTracks.forEach((track) => {
+          track.stop()
+          track.close()
+        })
+        void client?.leave().catch(() => {})
+        if (clientRef.current === client) clientRef.current = null
       }
     }
 
     void connect()
     return () => {
       cancelled = true
-      if (room) {
-        room.removeAllListeners()
-        room.disconnect()
-        if (roomRef.current === room) roomRef.current = null
-      }
+      client?.removeAllListeners()
+      localTracks.forEach((track) => {
+        track.stop()
+        track.close()
+      })
+      remoteAudioTracksRef.current.forEach((track) => track.stop())
+      remoteAudioTracksRef.current.clear()
+      void client?.leave().catch(() => {})
+      if (clientRef.current === client) clientRef.current = null
+      microphoneTrackRef.current = null
+      cameraTrackRef.current = null
     }
   }, [streamId, streamReady, canPublish, retryMedia])
 
@@ -192,17 +234,13 @@ export function LivePage() {
 
   useEffect(() => {
     if (!focusedTrack || !stageVideoRef.current) return
-    focusedTrack.attach(stageVideoRef.current)
-    return () => {
-      focusedTrack.detach(stageVideoRef.current!)
-    }
+    focusedTrack.play(stageVideoRef.current)
+    return () => focusedTrack.stop()
   }, [focusedTrack])
 
   useEffect(() => {
     canChatRef.current = canChat
-    remoteAudioRef.current?.querySelectorAll('audio').forEach((audio) => {
-      audio.muted = !canChat
-    })
+    remoteAudioTracksRef.current.forEach((track) => track.setVolume(canChat ? 100 : 0))
   }, [canChat])
 
   useEffect(() => {
@@ -319,22 +357,18 @@ export function LivePage() {
   }
 
   async function handleSwitchCamera() {
-    const room = roomRef.current
-    if (!room) return
+    const camera = cameraTrackRef.current
+    if (!camera) return
     try {
-      const { Track } = await import('livekit-client')
       const cameras = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'videoinput')
       if (cameras.length < 2) {
         showToast({ title: 'No other camera is available', variant: 'info' })
         return
       }
-      const currentDevice = room.localParticipant
-        .getTrackPublication(Track.Source.Camera)
-        ?.track?.mediaStreamTrack.getSettings().deviceId
+      const currentDevice = camera.getMediaStreamTrack().getSettings().deviceId
       const currentIndex = cameras.findIndex((device) => device.deviceId === currentDevice)
       const nextCamera = cameras[(currentIndex + 1) % cameras.length]
-      const switched = await room.switchActiveDevice('videoinput', nextCamera.deviceId)
-      if (!switched) throw new Error('The selected camera could not be activated.')
+      await camera.setDevice(nextCamera.deviceId)
     } catch (error) {
       showToast({
         title: 'Could not switch camera',
@@ -376,7 +410,7 @@ export function LivePage() {
       {/* Stage */}
       <div className="absolute inset-0">
         {focusedTrack ? (
-          <video ref={stageVideoRef} autoPlay playsInline className="size-full object-cover" />
+          <div ref={stageVideoRef} className="size-full [&_video]:size-full [&_video]:object-cover" />
         ) : (
           <div
             className="size-full scale-110 bg-cover bg-center blur-md"
@@ -417,7 +451,6 @@ export function LivePage() {
 
       {isHost && <JoinRequestPanel requests={joinRequests} onRespond={handleRespond} />}
       {focused && <ParticipantStack participants={participants} focusedId={focused.id} onFocus={setFocusedId} />}
-      <div ref={remoteAudioRef} className="hidden" aria-hidden="true" />
       {mediaError && (
         <div role="alert" className="absolute left-1/2 top-1/2 z-20 flex max-w-sm -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-3 rounded-2xl bg-black/80 p-4 text-center text-sm">
           <span>{mediaError}</span>

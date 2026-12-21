@@ -15,7 +15,7 @@ from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
 from app.routes.admin import AdminAccount, require_admin_csrf, require_admin_roles
 from app.routes.livestreams import _broadcast_stream_event
-from app.livekit import create_room_token, delete_room
+from app.agora import create_rtc_token
 from app.storage import ObjectStorage, get_object_storage
 from app.wallet import credit_wallet, debit_wallet
 
@@ -1570,9 +1570,9 @@ def create_admin_live_monitor_token(
     ).mappings().first()
     if stream is None:
         raise ApiException("LIVE_STREAM_NOT_ACTIVE", "This live stream is no longer active.", 409)
-    url, token = create_room_token(
+    app_id, token = create_rtc_token(
         request.app.state.settings,
-        room_name=str(stream["room_name"]),
+        channel_name=str(stream["room_name"]),
         identity=f"admin-{admin.admin_id}",
         can_publish=False,
         ttl_seconds=1800,
@@ -1588,7 +1588,12 @@ def create_admin_live_monitor_token(
         metadata={"streamId": stream_id},
     )
     db.commit()
-    return {"url": url, "token": token}
+    return {
+        "appId": app_id,
+        "channelName": str(stream["room_name"]),
+        "uid": f"admin-{admin.admin_id}",
+        "token": token,
+    }
 
 
 @router.post(
@@ -1674,7 +1679,7 @@ def end_admin_live_stream(
 ) -> dict[str, str]:
     stream = db.execute(
         text(
-            "SELECT host_account_id, room_name, status, room_closed_at FROM live_streams "
+            "SELECT host_account_id, status, room_closed_at FROM live_streams "
             "WHERE id = :id"
             + (" FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else "")
         ),
@@ -1690,7 +1695,7 @@ def end_admin_live_stream(
         db.execute(
             text(
                 """
-                UPDATE live_streams SET status = 'ended', ended_at = :now
+                UPDATE live_streams SET status = 'ended', ended_at = :now, room_closed_at = :now
                 WHERE id = :id AND status = 'live'
                 """
             ),
@@ -1708,7 +1713,6 @@ def end_admin_live_stream(
         )
         db.commit()
 
-    delete_room(request.app.state.settings, str(stream["room_name"]))
     db.execute(
         text(
             """

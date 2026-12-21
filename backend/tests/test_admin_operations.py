@@ -5,7 +5,6 @@ from sqlalchemy import text
 
 from app.routes import admin_operations
 from app.dependencies import db_session
-from app.errors import ServiceUnavailable
 from app.security import hash_password
 
 
@@ -481,7 +480,7 @@ def test_admin_can_send_audited_violation_warning_into_live_room(api_client) -> 
 
 def test_admin_live_monitor_token_is_read_only(api_client, monkeypatch) -> None:
     client, _ = api_client
-    seed_admin(client, "safety_admin")
+    admin_id = seed_admin(client, "safety_admin")
     account_id = seed_user(client)
     stream_id = uuid.uuid4().hex
     generator = client.app.dependency_overrides[db_session]()
@@ -504,17 +503,22 @@ def test_admin_live_monitor_token_is_read_only(api_client, monkeypatch) -> None:
 
     def create_token(_settings, **kwargs):
         token_args.update(kwargs)
-        return "wss://live.example.test", "read-only-token"
+        return "a" * 32, "read-only-token"
 
-    monkeypatch.setattr(admin_operations, "create_room_token", create_token)
+    monkeypatch.setattr(admin_operations, "create_rtc_token", create_token)
     response = client.post(
         f"/admin/live-streams/{stream_id}/monitor-token",
         headers={"X-CSRF-Token": client.cookies["flingra_admin_csrf"]},
     )
 
     assert response.status_code == 200
-    assert response.json() == {"url": "wss://live.example.test", "token": "read-only-token"}
-    assert token_args["room_name"] == "monitor-room"
+    assert response.json() == {
+        "appId": "a" * 32,
+        "channelName": "monitor-room",
+        "uid": f"admin-{admin_id}",
+        "token": "read-only-token",
+    }
+    assert token_args["channel_name"] == "monitor-room"
     assert token_args["can_publish"] is False
 
 
@@ -561,7 +565,6 @@ def test_safety_admin_can_end_live_stream_and_remove_content(api_client, monkeyp
         db.commit()
     finally:
         generator.close()
-    monkeypatch.setattr(admin_operations, "delete_room", lambda *_args: None)
     csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
 
     ended = client.post(f"/admin/live-streams/{stream_id}/end", headers=csrf)
@@ -577,9 +580,7 @@ def test_safety_admin_can_end_live_stream_and_remove_content(api_client, monkeyp
     assert admin_id
 
 
-def test_admin_live_stream_end_retries_room_cleanup_after_provider_failure(
-    api_client, monkeypatch
-) -> None:
+def test_admin_live_stream_end_does_not_need_external_room_cleanup(api_client) -> None:
     client, _ = api_client
     seed_admin(client, "safety_admin")
     account_id = seed_user(client)
@@ -600,19 +601,10 @@ def test_admin_live_stream_end_retries_room_cleanup_after_provider_failure(
     finally:
         generator.close()
 
-    attempts = 0
-
-    def close_room(*_args) -> None:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise ServiceUnavailable("simulated LiveKit outage")
-
-    monkeypatch.setattr(admin_operations, "delete_room", close_room)
     csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
 
-    failed_end = client.post(f"/admin/live-streams/{stream_id}/end", headers=csrf)
-    assert failed_end.status_code == 503
+    ended = client.post(f"/admin/live-streams/{stream_id}/end", headers=csrf)
+    assert ended.status_code == 200
     generator = client.app.dependency_overrides[db_session]()
     db = next(generator)
     try:
@@ -621,13 +613,12 @@ def test_admin_live_stream_end_retries_room_cleanup_after_provider_failure(
             {"id": stream_id},
         ).one()
         assert state.status == "ended"
-        assert state.room_closed_at is None
+        assert state.room_closed_at is not None
     finally:
         generator.close()
 
-    retried_end = client.post(f"/admin/live-streams/{stream_id}/end", headers=csrf)
-    assert retried_end.status_code == 200
-    assert retried_end.json() == {"streamId": stream_id, "status": "ended"}
+    repeated_end = client.post(f"/admin/live-streams/{stream_id}/end", headers=csrf)
+    assert repeated_end.status_code == 409
     generator = client.app.dependency_overrides[db_session]()
     db = next(generator)
     try:

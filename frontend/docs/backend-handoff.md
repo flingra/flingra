@@ -2,7 +2,7 @@
 
 > **Current endpoint and payload reference:** see [frontend-backend-integration-guide.md](./frontend-backend-integration-guide.md). This older document preserves functional rules and project history; where its suggested paths or response shapes differ, use the current FastAPI contract in the integration guide and `/openapi.json`.
 
-**Historical status:** the current frontend uses backend APIs for supported product flows; `mock-db.ts` is unused legacy code. Use the [current integration guide](./frontend-backend-integration-guide.md) for wiring and provider requirements. External Paystack, LiveKit, Cloudinary, email, and SMS deployments still require environment-specific configuration and cannot be verified from this repository alone.
+**Historical status:** the current frontend uses backend APIs for supported product flows; `mock-db.ts` is unused legacy code. Use the [current integration guide](./frontend-backend-integration-guide.md) for wiring and provider requirements. External Paystack, Agora, Cloudinary, email, and SMS deployments still require environment-specific configuration and cannot be verified from this repository alone.
 
 The sections below preserve earlier product behavior and proposed data shapes. They are historical notes, not an instruction to replace current API adapters or copy simulated behavior into the live app. Current backend support and provider requirements are summarized in [`backend/README.md`](../../backend/README.md).
 
@@ -261,7 +261,7 @@ The backend implements `POST /videos/unlock`. It reads the media owner and price
 
 ### 6.8 Call-credit billing
 
-The backend exposes `/calls/coin-price`, `/calls/coin-packages`, `/calls/credits`, and `/calls` lifecycle routes for incoming, accept/decline, connection, heartbeat, token, status, and end operations. The server is authoritative for billing and LiveKit permissions. One credit covers one started minute: the first is charged on connection, then additional minutes are charged after each minute boundary. Packages contain 10, 15, or 30 credits; default price is ₦50 per credit and a super admin can update it. Men pay; calls without a male payer are free. The background worker settles missed billing ticks, expires unanswered or inactive calls, and retries LiveKit room cleanup. Clients must heartbeat active calls and handle `503` when provider cleanup is unavailable.
+The backend exposes `/calls/coin-price`, `/calls/coin-packages`, `/calls/credits`, and `/calls` lifecycle routes for incoming, accept/decline, connection, heartbeat, token, status, and end operations. The server is authoritative for billing and Agora token permissions. One credit covers one started minute: the first is charged on connection, then additional minutes are charged after each minute boundary. Packages contain 10, 15, or 30 credits; default price is ₦50 per credit and a super admin can update it. Men pay; calls without a male payer are free. The background worker settles missed billing ticks and expires unanswered or inactive calls. Clients heartbeat active calls and leave channels when backend state ends them.
 
 ## 7. Livestreaming & gifting (`lib/api/livestream.ts`, `lib/api/wallet.ts`)
 
@@ -270,7 +270,7 @@ The backend exposes `/calls/coin-price`, `/calls/coin-packages`, `/calls/credits
 | `listLiveStreams()` / `listLiveStreamsNearby()` → joined with host's `area`/`distanceKm`/`subscriptionTier`, sorted VIP-first-for-VIP-viewers then nearest | `GET /live-streams`, `GET /live-streams/nearby` | |
 | `getLiveStream(id)` → `LiveStream` | `GET /live-streams/:id` | Ended/missing → `STREAM_NOT_FOUND`. |
 | `startStream(title)` → `LiveStream` | `POST /live-streams` | Female-only (§6.4). No profile yet → `NO_PROFILE`. Host must send `POST /live-streams/:id/heartbeat` periodically; stale streams close after 60 seconds. |
-| `endStream(id)` | `DELETE /live-streams/:id` | Also clears pending join requests for that stream. If LiveKit cleanup fails, the API reports an error and the worker retries. |
+| `endStream(id)` | `DELETE /live-streams/:id` | Also clears pending join requests for that stream. Connected clients leave after observing the server-side ended state. |
 | `requestToJoin(streamId)` / `listJoinRequests(streamId)` / `respondToJoinRequest(requestId, accept)` | `POST /live-streams/:id/join-requests`, `GET /live-streams/:id/join-requests`, `PATCH /live-streams/:id/join-requests/:requestId` | Cap of **5 active speakers including the host**; the server rejects an accept beyond the cap. |
 | `listParticipants(streamId)` / `listStreamViewers(streamId)` | `GET /live-streams/:id/participants`, `GET /live-streams/:id/viewers` | Backed by participant heartbeats; stale viewers expire from presence. |
 | `listStreamMessages(streamId)` / `sendStreamMessage(streamId, text, kind?, giftId?)` | `GET /live-streams/:id/messages`, `POST /live-streams/:id/messages` | Persisted messages/gifts are also sent as realtime events. |
@@ -281,7 +281,7 @@ The backend exposes `/calls/coin-price`, `/calls/coin-packages`, `/calls/credits
 
 The mock's `simulateJoinRequest`, `simulateIncomingGift`, `simulateIncomingMessage`, `simulateReceivedGift` (livestream/wallet) exist purely to make the solo-account demo feel alive — **none of this ported**; real multi-user rooms replace all of it with genuine events from other connected clients.
 
-Backend status: wallet balance/transaction reads and gift catalog, inventory, send, receive, and redemption use the persistent ledger. Gift sending records the recipient's received gift and redemption credits the recipient once. Live-stream listing/control, LiveKit media connection, join requests, participant/viewer accounting, stream messages/gifts, and realtime event delivery are implemented. The host must call `POST /live-streams/:id/heartbeat` periodically; after 60 seconds without a host heartbeat the background worker ends the stream and closes its LiveKit room. The current frontend livestream adapter uses these backend routes.
+Backend status: wallet balance/transaction reads and gift catalog, inventory, send, receive, and redemption use the persistent ledger. Gift sending records the recipient's received gift and redemption credits the recipient once. Live-stream listing/control, Agora media tokens, join requests, participant/viewer accounting, stream messages/gifts, and realtime event delivery are implemented. The host must call `POST /live-streams/:id/heartbeat` periodically; after 60 seconds without a host heartbeat the background worker marks the stream ended. Agora RTC has no server-side room deletion operation in this integration, so Flingra clients poll server state and leave the channel. The current frontend livestream adapter uses these backend routes.
 
 ## 8. VIP subscription (`lib/api/subscription.ts`)
 

@@ -1,5 +1,5 @@
 import { apiRequest, ensureCsrfHeaders, pollingApiRequest, resolveMediaUrl } from './client'
-import { type CoinPackage } from './types'
+import { type AgoraConnection, type CoinPackage } from './types'
 
 export interface CallSession {
   callId: string
@@ -7,7 +7,9 @@ export interface CallSession {
   calleeId: string
   callType: 'audio' | 'video'
   status: 'ringing' | 'connecting' | 'active' | 'declined' | 'ended'
-  liveKitUrl: string | null
+  agoraAppId: string | null
+  channelName: string | null
+  uid: string | null
   token: string | null
   creditBalance: number | null
 }
@@ -114,7 +116,7 @@ export async function heartbeatCall(callId: string): Promise<CallSession> {
   return apiRequest(`/calls/${encodeURIComponent(callId)}/heartbeat`, { method: 'POST', headers: await ensureCsrfHeaders() })
 }
 
-export async function getCallToken(callId: string): Promise<{ url: string; token: string }> {
+export async function getCallToken(callId: string): Promise<AgoraConnection> {
   return apiRequest(`/calls/${encodeURIComponent(callId)}/token`, { method: 'POST', headers: await ensureCsrfHeaders() })
 }
 

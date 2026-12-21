@@ -14,14 +14,14 @@ from app.errors import ApiException, ServiceUnavailable
 from app.feature_schemas import (
     LiveJoinRequestDecisionRequest,
     LiveJoinRequestResponse,
-    LiveKitConnectionResponse,
+    AgoraConnectionResponse,
     LiveStreamMemberResponse,
     LiveStreamMessageCreateRequest,
     LiveStreamMessageResponse,
     LiveStreamResponse,
     LiveStreamStartRequest,
 )
-from app.livekit import create_room_token, delete_room
+from app.agora import create_rtc_token
 from app.realtime import enqueue_realtime_event
 from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf
 from app.routes.profiles import (
@@ -256,7 +256,6 @@ def _broadcast_stream_event(
 
 def process_live_stream_lifecycle(
     db: Session,
-    settings: Settings,
     *,
     limit: int = 100,
 ) -> int:
@@ -283,7 +282,6 @@ def process_live_stream_lifecycle(
         ),
         {"cutoff": cutoff, "limit": limit},
     ).mappings().all()
-    rooms: list[tuple[str, str]] = []
     for value in rows:
         row = dict(value)
         if row["status"] == "live":
@@ -291,7 +289,7 @@ def process_live_stream_lifecycle(
                 text(
                     """
                     UPDATE live_streams
-                    SET status = 'ended', ended_at = :now
+                    SET status = 'ended', ended_at = :now, room_closed_at = :now
                     WHERE id = :id AND status = 'live'
                     """
                 ),
@@ -317,24 +315,11 @@ def process_live_stream_lifecycle(
                 text("DELETE FROM live_stream_participants WHERE stream_id = :id"),
                 {"id": row["id"]},
             )
-        rooms.append((str(row["id"]), str(row["room_name"])))
-    db.commit()
-    cleanup_failures: list[ServiceUnavailable] = []
-    for stream_id, room_name in rooms:
-        try:
-            delete_room(settings, room_name)
-        except ServiceUnavailable as exc:
-            cleanup_failures.append(exc)
-            continue
         db.execute(
-            text("UPDATE live_streams SET room_closed_at = :now WHERE id = :id"),
-            {"now": _now(), "id": stream_id},
+            text("UPDATE live_streams SET room_closed_at = :now WHERE id = :id AND room_closed_at IS NULL"),
+            {"now": now, "id": row["id"]},
         )
     db.commit()
-    if cleanup_failures:
-        raise ServiceUnavailable(
-            f"LiveKit cleanup failed for {len(cleanup_failures)} livestream room(s); they will be retried."
-        )
     return len(rows)
 
 
@@ -443,9 +428,9 @@ def start_live_stream(
     stream_id = uuid.uuid4().hex
     room_name = f"flingra_stream_{stream_id}"
     now = _now()
-    url, token = create_room_token(
+    app_id, token = create_rtc_token(
         settings,
-        room_name=room_name,
+        channel_name=room_name,
         identity=account.account_id,
         can_publish=True,
     )
@@ -489,7 +474,13 @@ def start_live_stream(
         started_at=now,
         participant_ids=[account.account_id],
     )
-    return {**stream.model_dump(by_alias=True), "liveKitUrl": url, "token": token}
+    return {
+        **stream.model_dump(by_alias=True),
+        "appId": app_id,
+        "channelName": room_name,
+        "uid": account.account_id,
+        "token": token,
+    }
 
 
 @router.get("/{stream_id}", response_model=LiveStreamResponse)
@@ -514,13 +505,13 @@ def get_live_stream(
     )
 
 
-@router.post("/{stream_id}/token", response_model=LiveKitConnectionResponse, dependencies=[Depends(require_csrf)])
+@router.post("/{stream_id}/token", response_model=AgoraConnectionResponse, dependencies=[Depends(require_csrf)])
 def get_live_stream_token(
     stream_id: str,
     account: IdentityVerifiedAccount,
     db: DbSession,
     settings: SettingsDependency,
-) -> LiveKitConnectionResponse:
+) -> AgoraConnectionResponse:
     _require_discovery_ready(account)
     _, row, host = _visible_stream_for_viewer(
         db, account.account_id, settings, stream_id
@@ -562,14 +553,19 @@ def get_live_stream_token(
         if active_speakers >= MAX_PARTICIPANTS:
             raise ApiException("STREAM_FULL", "This stream already has five active participants.", 409)
     _upsert_presence(db, stream_id, account.account_id, role, now)
-    url, token = create_room_token(
+    app_id, token = create_rtc_token(
         settings,
-        room_name=str(row["room_name"]),
+        channel_name=str(row["room_name"]),
         identity=account.account_id,
         can_publish=role in {"host", "guest"},
     )
     db.commit()
-    return LiveKitConnectionResponse(url=url, token=token)
+    return AgoraConnectionResponse(
+        app_id=app_id,
+        channel_name=str(row["room_name"]),
+        uid=account.account_id,
+        token=token,
+    )
 
 
 @router.post(
@@ -1188,7 +1184,6 @@ def end_live_stream(
     request: Request,
     account: IdentityVerifiedAccount,
     db: DbSession,
-    settings: SettingsDependency,
 ) -> None:
     row = db.execute(
         text(
@@ -1227,7 +1222,7 @@ def end_live_stream(
             text(
                 """
                 UPDATE live_streams
-                SET status = 'ended', ended_at = :now
+                SET status = 'ended', ended_at = :now, room_closed_at = :now
                 WHERE id = :stream_id AND host_account_id = :account_id AND status = 'live'
                 """
             ),
@@ -1248,7 +1243,6 @@ def end_live_stream(
             {"stream_id": stream_id},
         )
         db.commit()
-    delete_room(settings, str(row["room_name"]))
     db.execute(
         text("UPDATE live_streams SET room_closed_at = :now WHERE id = :stream_id"),
         {"now": _now(), "stream_id": stream_id},

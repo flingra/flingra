@@ -18,7 +18,7 @@ source code alone cannot verify those deployments.
 ## Current integrations
 
 - Paystack handles wallet top-ups and bank payouts.
-- LiveKit provides call and livestream media rooms.
+- Agora RTC provides call and livestream media channels.
 - Cloudinary stores uploaded media.
 - Brevo handles transactional email; Termii is required for SMS safety
   notifications.

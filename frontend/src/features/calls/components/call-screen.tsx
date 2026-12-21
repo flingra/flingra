@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { LocalTrack, RemoteTrack, Room as LiveKitRoom } from 'livekit-client'
+import type {
+  IAgoraRTCClient,
+  ICameraVideoTrack,
+  ILocalTrack,
+  ILocalVideoTrack,
+  IRemoteAudioTrack,
+  IRemoteVideoTrack,
+} from 'agora-rtc-sdk-ng'
 import { Coins, Gift, HeartHandshake, Loader2, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff, Volume2, VolumeX } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -25,6 +32,7 @@ import {
 } from '@/lib/api/calls'
 import { getOrCreateThread, proposePaymentInChat } from '@/lib/api/chat'
 import { ApiError, type MemberProfile } from '@/lib/api/types'
+import { startRingingTone } from '@/lib/ringtone'
 
 export type CallParticipant = Pick<MemberProfile, 'id' | 'displayName' | 'identity' | 'photos'>
 
@@ -61,18 +69,21 @@ export function CallScreen({
   const [mediaConnected, setMediaConnected] = useState(false)
   const [mediaError, setMediaError] = useState<string | null>(null)
   const [retryConnection, setRetryConnection] = useState(0)
-  const [localVideoTrack, setLocalVideoTrack] = useState<LocalTrack | null>(null)
-  const [remoteVideoTrack, setRemoteVideoTrack] = useState<RemoteTrack | null>(null)
+  const [localVideoTrack, setLocalVideoTrack] = useState<ICameraVideoTrack | null>(null)
+  const [remoteVideoTrack, setRemoteVideoTrack] = useState<IRemoteVideoTrack | null>(null)
   const endedRef = useRef(false)
   const sendingGiftRef = useRef(false)
   const mediaStartedRef = useRef(false)
   const lowCreditWarnedRef = useRef(false)
-  const roomRef = useRef<LiveKitRoom | null>(null)
+  const clientRef = useRef<IAgoraRTCClient | null>(null)
+  const microphoneTrackRef = useRef<ILocalTrack | null>(null)
+  const cameraTrackRef = useRef<ICameraVideoTrack | null>(null)
+  const screenShareTrackRef = useRef<ILocalVideoTrack | null>(null)
   const speakerOnRef = useRef(true)
-  const remoteVideoTrackRef = useRef<RemoteTrack | null>(null)
-  const localVideoRef = useRef<HTMLVideoElement>(null)
-  const remoteVideoRef = useRef<HTMLVideoElement>(null)
-  const remoteAudioRef = useRef<HTMLDivElement>(null)
+  const remoteAudioTracksRef = useRef(new Set<IRemoteAudioTrack>())
+  const remoteVideoTrackRef = useRef<IRemoteVideoTrack | null>(null)
+  const localVideoRef = useRef<HTMLDivElement>(null)
+  const remoteVideoRef = useRef<HTMLDivElement>(null)
 
   // Authoritative call status lives on the backend — this is the one source of
   // truth for ringing → active → declined/ended, not local component state.
@@ -84,6 +95,11 @@ export function CallScreen({
   const status = call?.status
   const connected = status === 'active'
   const shouldConnect = status === 'connecting' || status === 'active'
+
+  useEffect(() => {
+    if (status !== 'ringing') return
+    return startRingingTone()
+  }, [status, callId])
 
   const { data: ownedGifts = [] } = useQuery({ queryKey: ['owned-gifts'], queryFn: getOwnedGifts, enabled: connected })
   const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
@@ -120,41 +136,51 @@ export function CallScreen({
     if (!shouldConnect || mediaStartedRef.current) return
     mediaStartedRef.current = true
     let cancelled = false
-    let room: LiveKitRoom | null = null
+    let client: IAgoraRTCClient | null = null
+    const localTracks: ILocalTrack[] = []
 
     async function connect() {
       try {
         setMediaError(null)
         setMediaConnected(false)
-        const [{ Room, RoomEvent, Track }, { url, token }] = await Promise.all([
-          import('livekit-client'),
-          getCallToken(callId),
-        ])
+        const [{ default: AgoraRTC }, credentials] = await Promise.all([import('agora-rtc-sdk-ng'), getCallToken(callId)])
         if (cancelled) return
-        room = new Room({ adaptiveStream: true, dynacast: true })
-        roomRef.current = room
-        room.on(RoomEvent.TrackSubscribed, (track) => {
-          if (track.kind === Track.Kind.Video) {
-            remoteVideoTrackRef.current = track
-            setRemoteVideoTrack(track)
-          }
-          if (track.kind === Track.Kind.Audio) {
-            const element = track.attach()
-            if (element instanceof HTMLAudioElement) {
-              element.autoplay = true
-              element.muted = !speakerOnRef.current
-              remoteAudioRef.current?.appendChild(element)
-            }
+        client = AgoraRTC.createClient({ mode: 'rtc', codec: 'vp8' })
+        clientRef.current = client
+        client.on('user-published', async (user, mediaType) => {
+          await client?.subscribe(user, mediaType)
+          if (mediaType === 'video' && user.videoTrack) {
+            remoteVideoTrackRef.current = user.videoTrack
+            setRemoteVideoTrack(user.videoTrack)
+          } else if (mediaType === 'audio' && user.audioTrack) {
+            remoteAudioTracksRef.current.add(user.audioTrack)
+            user.audioTrack.setVolume(speakerOnRef.current ? 100 : 0)
+            user.audioTrack.play()
           }
         })
-        room.on(RoomEvent.TrackUnsubscribed, (track) => {
-          track.detach().forEach((element) => element.remove())
-          if (track === remoteVideoTrackRef.current) {
+        client.on('user-unpublished', (user, mediaType) => {
+          if (mediaType === 'video' && user.videoTrack) user.videoTrack.stop()
+          if (mediaType === 'audio' && user.audioTrack) {
+            user.audioTrack.stop()
+            remoteAudioTracksRef.current.delete(user.audioTrack)
+          }
+          if (mediaType === 'video' && user.videoTrack === remoteVideoTrackRef.current) {
             remoteVideoTrackRef.current = null
             setRemoteVideoTrack(null)
           }
         })
-        room.on(RoomEvent.Disconnected, () => {
+        client.on('user-left', (user) => {
+          if (user.videoTrack === remoteVideoTrackRef.current) {
+            remoteVideoTrackRef.current = null
+            setRemoteVideoTrack(null)
+          }
+          if (user.audioTrack) {
+            user.audioTrack.stop()
+            remoteAudioTracksRef.current.delete(user.audioTrack)
+          }
+        })
+        client.on('connection-state-change', (state) => {
+          if (state !== 'DISCONNECTED' || cancelled) return
           if (cancelled) return
           setMediaConnected(false)
           setMediaError('The media connection was lost. Ending the call.')
@@ -166,11 +192,29 @@ export function CallScreen({
             })
           })
         })
-        await room.connect(url, token)
-        await room.localParticipant.setMicrophoneEnabled(true)
+        client.on('token-privilege-will-expire', async () => {
+          try {
+            const refreshed = await getCallToken(callId)
+            await client?.renewToken(refreshed.token)
+          } catch (error) {
+            if (!cancelled) {
+              setMediaError(error instanceof Error ? error.message : 'Could not renew the call token.')
+              void endCall(callId).catch(() => {})
+            }
+          }
+        })
+        await client.join(credentials.appId, credentials.channelName, credentials.token, credentials.uid)
+        if (cancelled) return
+        const microphone = await AgoraRTC.createMicrophoneAudioTrack()
+        microphoneTrackRef.current = microphone
+        localTracks.push(microphone)
+        await client.publish(microphone)
         if (mode === 'video') {
-          const publication = await room.localParticipant.setCameraEnabled(true)
-          if (publication?.track) setLocalVideoTrack(publication.track)
+          const camera = await AgoraRTC.createCameraVideoTrack()
+          cameraTrackRef.current = camera
+          localTracks.push(camera)
+          await client.publish(camera)
+          setLocalVideoTrack(camera)
         }
         if (cancelled) return
         const updated = await markCallConnected(callId)
@@ -181,46 +225,53 @@ export function CallScreen({
         if (cancelled) return
         setMediaError(error instanceof Error ? error.message : 'Could not connect your camera and microphone.')
         mediaStartedRef.current = false
-        if (room) {
-          room.removeAllListeners()
-          room.disconnect()
-          if (roomRef.current === room) roomRef.current = null
-        }
+        client?.removeAllListeners()
+        localTracks.forEach((track) => {
+          track.stop()
+          track.close()
+        })
+        void client?.leave().catch(() => {})
+        if (clientRef.current === client) clientRef.current = null
       }
     }
 
     void connect()
     return () => {
       cancelled = true
-      if (room) {
-        room.removeAllListeners()
-        room.disconnect()
-        if (roomRef.current === room) roomRef.current = null
+      client?.removeAllListeners()
+      localTracks.forEach((track) => {
+        track.stop()
+        track.close()
+      })
+      if (screenShareTrackRef.current) {
+        screenShareTrackRef.current.stop()
+        screenShareTrackRef.current.close()
+        screenShareTrackRef.current = null
       }
+      remoteAudioTracksRef.current.forEach((track) => track.stop())
+      remoteAudioTracksRef.current.clear()
+      void client?.leave().catch(() => {})
+      if (clientRef.current === client) clientRef.current = null
+      microphoneTrackRef.current = null
+      cameraTrackRef.current = null
     }
   }, [shouldConnect, callId, mode, queryClient, retryConnection])
 
   useEffect(() => {
     if (!localVideoTrack || !localVideoRef.current) return
-    localVideoTrack.attach(localVideoRef.current)
-    return () => {
-      localVideoTrack.detach(localVideoRef.current!)
-    }
+    localVideoTrack.play(localVideoRef.current)
+    return () => localVideoTrack.stop()
   }, [localVideoTrack])
 
   useEffect(() => {
     if (!remoteVideoTrack || !remoteVideoRef.current) return
-    remoteVideoTrack.attach(remoteVideoRef.current)
-    return () => {
-      remoteVideoTrack.detach(remoteVideoRef.current!)
-    }
+    remoteVideoTrack.play(remoteVideoRef.current)
+    return () => remoteVideoTrack.stop()
   }, [remoteVideoTrack])
 
   useEffect(() => {
     speakerOnRef.current = speakerOn
-    remoteAudioRef.current?.querySelectorAll('audio').forEach((audio) => {
-      audio.muted = !speakerOn
-    })
+    remoteAudioTracksRef.current.forEach((track) => track.setVolume(speakerOn ? 100 : 0))
   }, [speakerOn])
 
   useEffect(() => {
@@ -320,7 +371,9 @@ export function CallScreen({
   async function toggleMicrophone() {
     const nextMuted = !muted
     try {
-      await roomRef.current?.localParticipant.setMicrophoneEnabled(!nextMuted)
+      const microphone = microphoneTrackRef.current
+      if (!microphone) throw new Error('The microphone is not connected.')
+      await microphone.setEnabled(!nextMuted)
       setMuted(nextMuted)
     } catch (error) {
       showToast({
@@ -334,8 +387,9 @@ export function CallScreen({
   async function toggleCamera() {
     const nextCameraOn = !cameraOn
     try {
-      const publication = await roomRef.current?.localParticipant.setCameraEnabled(nextCameraOn)
-      if (publication?.track) setLocalVideoTrack(publication.track)
+      const camera = cameraTrackRef.current
+      if (!camera) throw new Error('The camera is not connected.')
+      await camera.setEnabled(nextCameraOn)
       setCameraOn(nextCameraOn)
     } catch (error) {
       showToast({
@@ -347,10 +401,30 @@ export function CallScreen({
   }
 
   async function toggleScreenShare() {
-    const nextSharing = !sharingScreen
     try {
-      await roomRef.current?.localParticipant.setScreenShareEnabled(nextSharing)
-      setSharingScreen(nextSharing)
+      const client = clientRef.current
+      if (!client) throw new Error('The call is not connected.')
+      const currentTrack = screenShareTrackRef.current
+      if (currentTrack) {
+        await client.unpublish(currentTrack)
+        currentTrack.stop()
+        currentTrack.close()
+        screenShareTrackRef.current = null
+        setSharingScreen(false)
+        return
+      }
+
+      const { default: AgoraRTC } = await import('agora-rtc-sdk-ng')
+      const track = await AgoraRTC.createScreenVideoTrack({ encoderConfig: '1080p_1' }, 'disable')
+      screenShareTrackRef.current = track
+      track.on('track-ended', () => {
+        void client.unpublish(track).catch(() => {})
+        track.close()
+        if (screenShareTrackRef.current === track) screenShareTrackRef.current = null
+        setSharingScreen(false)
+      })
+      await client.publish(track)
+      setSharingScreen(true)
     } catch (error) {
       showToast({
         title: 'Could not share screen',
@@ -400,7 +474,7 @@ export function CallScreen({
       className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-ink-900 text-white"
     >
       {mode === 'video' && remoteVideoTrack && (
-        <video ref={remoteVideoRef} autoPlay playsInline className="absolute inset-0 size-full object-cover" />
+        <div ref={remoteVideoRef} className="absolute inset-0 size-full [&_video]:size-full [&_video]:object-cover" />
       )}
       {mode === 'video' && !remoteVideoTrack && profile.photos[0] && (
         <div
@@ -449,15 +523,11 @@ export function CallScreen({
       </div>
 
       {mode === 'video' && localVideoTrack && cameraOn && (
-        <video
+        <div
           ref={localVideoRef}
-          autoPlay
-          muted
-          playsInline
-          className="absolute bottom-28 right-4 z-10 aspect-video w-28 rounded-xl border border-white/40 object-cover sm:bottom-32 sm:right-8 sm:w-40"
+          className="absolute bottom-28 right-4 z-10 aspect-video w-28 overflow-hidden rounded-xl border border-white/40 sm:bottom-32 sm:right-8 sm:w-40 [&_video]:size-full [&_video]:object-cover"
         />
       )}
-      <div ref={remoteAudioRef} className="hidden" aria-hidden="true" />
 
       <div className="relative z-10 flex flex-wrap items-center justify-center gap-3 px-4 pb-10 sm:gap-5 sm:pb-12">
         <button

@@ -17,9 +17,9 @@ from app.feature_schemas import (
     CallCreditPurchaseRequest,
     CallSessionResponse,
     CallStartRequest,
-    LiveKitConnectionResponse,
+    AgoraConnectionResponse,
 )
-from app.livekit import create_room_token, delete_room
+from app.agora import create_rtc_token
 from app.realtime import enqueue_realtime_event
 from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf
 from app.routes.profiles import _effective_subscription_tier, _require_discovery_ready, _visible_profile_rows
@@ -178,21 +178,24 @@ def _response(
     account_id: str | None = None,
     credit_balance: int | None = None,
 ) -> CallSessionResponse:
-    token_url = token = None
+    app_id = channel_name = token = None
     if settings is not None and account_id is not None and row["status"] in {"ringing", "connecting", "active"}:
-        token_url, token = create_room_token(
+        app_id, token = create_rtc_token(
             settings,
-            room_name=str(row["room_name"]),
+            channel_name=str(row["room_name"]),
             identity=account_id,
             can_publish=True,
         )
+        channel_name = str(row["room_name"])
     return CallSessionResponse(
         call_id=str(row["id"]),
         caller_id=str(row["caller_id"]),
         callee_id=str(row["callee_id"]),
         call_type=row["call_type"],
         status=row["status"],
-        livekit_url=token_url,
+        agora_app_id=app_id,
+        channel_name=channel_name,
+        uid=account_id if token else None,
         token=token,
         credit_balance=credit_balance,
     )
@@ -342,7 +345,7 @@ def _settle_due_ticks(db: Session, row: dict[str, Any], cutoff: datetime) -> tup
     return stale, balance
 
 
-def process_call_lifecycle(db: Session, settings: Settings, *, limit: int = 100) -> int:
+def process_call_lifecycle(db: Session, *, limit: int = 100) -> int:
     now = _now()
     rows = db.execute(
         text(
@@ -369,7 +372,6 @@ def process_call_lifecycle(db: Session, settings: Settings, *, limit: int = 100)
         },
     ).mappings().all()
     processed = 0
-    rooms_to_close: list[tuple[str, str]] = []
     for value in rows:
         row = dict(value)
         if row["status"] in {"ringing", "connecting"}:
@@ -390,25 +392,12 @@ def process_call_lifecycle(db: Session, settings: Settings, *, limit: int = 100)
                     cutoff = activity
             _settle_due_ticks(db, row, cutoff)
         if row["status"] in {"ended", "declined"} and row["room_closed_at"] is None:
-            rooms_to_close.append((str(row["id"]), str(row["room_name"])))
+            db.execute(
+                text("UPDATE call_sessions SET room_closed_at = :now WHERE id = :id AND room_closed_at IS NULL"),
+                {"now": now, "id": row["id"]},
+            )
         processed += 1
     db.commit()
-    cleanup_failures: list[ServiceUnavailable] = []
-    for call_id, room_name in rooms_to_close:
-        try:
-            delete_room(settings, room_name)
-        except ServiceUnavailable as exc:
-            cleanup_failures.append(exc)
-            continue
-        db.execute(
-            text("UPDATE call_sessions SET room_closed_at = :now WHERE id = :id"),
-            {"now": _now(), "id": call_id},
-        )
-    db.commit()
-    if cleanup_failures:
-        raise ServiceUnavailable(
-            f"LiveKit cleanup failed for {len(cleanup_failures)} call room(s); they will be retried."
-        )
     return processed
 
 
@@ -610,10 +599,10 @@ def start_call(
     call_id = uuid.uuid4().hex
     room_name = f"flingra_call_{call_id}"
     now = _now()
-    # Fail before persisting a call if LiveKit is unavailable.
-    livekit_url, token = create_room_token(
+    # Fail before persisting a call if Agora credentials are unavailable.
+    app_id, token = create_rtc_token(
         settings,
-        room_name=room_name,
+        channel_name=room_name,
         identity=account.account_id,
         can_publish=True,
     )
@@ -665,7 +654,9 @@ def start_call(
         callee_id=body.target_id,
         call_type=body.call_type,
         status="ringing",
-        livekit_url=livekit_url,
+        agora_app_id=app_id,
+        channel_name=room_name,
+        uid=account.account_id,
         token=token,
         credit_balance=_credit_balance(db, str(payer_id)) if payer_id else None,
     )
@@ -786,9 +777,9 @@ def accept_call(
         {"id": call_id},
     )
     row["status"] = "connecting"
-    url, token = create_room_token(
+    app_id, token = create_rtc_token(
         settings,
-        room_name=str(row["room_name"]),
+        channel_name=str(row["room_name"]),
         identity=account.account_id,
         can_publish=True,
     )
@@ -810,7 +801,9 @@ def accept_call(
         callee_id=account.account_id,
         call_type=row["call_type"],
         status="connecting",
-        livekit_url=url,
+        agora_app_id=app_id,
+        channel_name=str(row["room_name"]),
+        uid=account.account_id,
         token=token,
         credit_balance=_credit_balance(db, str(row["payer_id"])) if row["payer_id"] else None,
     )
@@ -822,7 +815,6 @@ def decline_call(
     request: Request,
     account: IdentityVerifiedAccount,
     db: DbSession,
-    settings: SettingsDependency,
 ) -> None:
     row = _call_row(db, call_id, account.account_id, lock=True)
     if row["callee_id"] != account.account_id:
@@ -831,7 +823,7 @@ def decline_call(
         raise ApiException("CALL_NOT_AVAILABLE", "This call is no longer available.", 409)
     now = _now()
     db.execute(
-        text("UPDATE call_sessions SET status = 'declined', ended_at = :now WHERE id = :id"),
+        text("UPDATE call_sessions SET status = 'declined', ended_at = :now, room_closed_at = :now WHERE id = :id"),
         {"id": call_id, "now": now},
     )
     row["status"] = "declined"
@@ -841,12 +833,6 @@ def decline_call(
         db, request, event_type="call.declined", actor_type="user",
         actor_id=account.account_id, subject_account_id=str(row["caller_id"]),
         outcome="success", metadata={"callId": call_id},
-    )
-    db.commit()
-    delete_room(settings, str(row["room_name"]))
-    db.execute(
-        text("UPDATE call_sessions SET room_closed_at = :now WHERE id = :id"),
-        {"id": call_id, "now": _now()},
     )
     db.commit()
 
@@ -918,7 +904,6 @@ def call_heartbeat(
     call_id: str,
     account: IdentityVerifiedAccount,
     db: DbSession,
-    settings: SettingsDependency,
 ) -> CallSessionResponse:
     row = _call_row(db, call_id, account.account_id, lock=True)
     if row["status"] != "active":
@@ -938,7 +923,6 @@ def call_heartbeat(
         )
     db.commit()
     if ended:
-        delete_room(settings, str(row["room_name"]))
         db.execute(
             text("UPDATE call_sessions SET room_closed_at = :now WHERE id = :id"),
             {"now": _now(), "id": call_id},
@@ -960,7 +944,7 @@ def get_call(
 
 @router.post(
     "/{call_id}/token",
-    response_model=LiveKitConnectionResponse,
+    response_model=AgoraConnectionResponse,
     dependencies=[Depends(require_csrf)],
 )
 def get_call_token(
@@ -968,17 +952,22 @@ def get_call_token(
     account: IdentityVerifiedAccount,
     db: DbSession,
     settings: SettingsDependency,
-) -> LiveKitConnectionResponse:
+) -> AgoraConnectionResponse:
     row = _call_row(db, call_id, account.account_id)
     if row["status"] not in {"connecting", "active"}:
         raise ApiException("CALL_NOT_ACTIVE", "This call is not ready to connect.", 409)
-    url, token = create_room_token(
+    app_id, token = create_rtc_token(
         settings,
-        room_name=str(row["room_name"]),
+        channel_name=str(row["room_name"]),
         identity=account.account_id,
         can_publish=True,
     )
-    return LiveKitConnectionResponse(url=url, token=token)
+    return AgoraConnectionResponse(
+        app_id=app_id,
+        channel_name=str(row["room_name"]),
+        uid=account.account_id,
+        token=token,
+    )
 
 
 @router.delete("/{call_id}", status_code=204, dependencies=[Depends(require_csrf)])
@@ -987,7 +976,6 @@ def end_call(
     request: Request,
     account: IdentityVerifiedAccount,
     db: DbSession,
-    settings: SettingsDependency,
 ) -> None:
     row = _call_row(db, call_id, account.account_id, lock=True)
     if row["status"] in {"ended", "declined"}:
@@ -1001,7 +989,7 @@ def end_call(
         _settle_due_ticks(db, row, cutoff)
     now = _now()
     db.execute(
-        text("UPDATE call_sessions SET status = 'ended', ended_at = :now WHERE id = :id"),
+        text("UPDATE call_sessions SET status = 'ended', ended_at = :now, room_closed_at = :now WHERE id = :id"),
         {"id": call_id, "now": now},
     )
     row["status"] = "ended"
@@ -1012,11 +1000,5 @@ def end_call(
         actor_id=account.account_id,
         subject_account_id=str(row["callee_id"] if row["caller_id"] == account.account_id else row["caller_id"]),
         outcome="success", metadata={"callId": call_id},
-    )
-    db.commit()
-    delete_room(settings, str(row["room_name"]))
-    db.execute(
-        text("UPDATE call_sessions SET room_closed_at = :now WHERE id = :id"),
-        {"now": _now(), "id": call_id},
     )
     db.commit()

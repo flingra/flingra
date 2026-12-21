@@ -1,3 +1,10 @@
+export interface AgoraConnection {
+  appId: string
+  channelName: string
+  uid: string
+  token: string
+}
+
 export type AudiencePreference = 'men' | 'women' | 'everyone'
 
 export type AccountStage = 'needs-verification' | 'needs-onboarding' | 'active'

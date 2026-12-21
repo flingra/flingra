@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Phone, PhoneOff, Video as VideoIcon } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
@@ -7,6 +7,7 @@ import { useSessionStore } from '@/lib/stores/session-store'
 import { acceptCall, declineCall, listIncomingCalls } from '@/lib/api/calls'
 import { ApiError } from '@/lib/api/types'
 import { CallScreen, type CallParticipant } from './call-screen'
+import { startRingingTone } from '@/lib/ringtone'
 
 /**
  * Surfaces a real incoming call from the backend (`GET /calls/incoming`) as a private
@@ -28,6 +29,11 @@ export function IncomingCallListener() {
     refetchInterval: 4000,
   })
   const ringingCall = incoming.find((call) => call.status === 'ringing')
+
+  useEffect(() => {
+    if (!ringingCall || activeCall) return
+    return startRingingTone()
+  }, [ringingCall?.callId, activeCall])
 
   async function handleAccept() {
     if (!ringingCall) return

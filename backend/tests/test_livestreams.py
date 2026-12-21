@@ -1,15 +1,17 @@
 import base64
-import json
+import hashlib
+import hmac
+import struct
 import uuid
+import zlib
 from datetime import UTC, datetime, timedelta
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import text
 
-from app import livekit
+from app.agora import create_rtc_token
 from app.dependencies import db_session
 from app.errors import ServiceUnavailable
 from app.routes import auth, livestreams
@@ -22,7 +24,62 @@ def _session(client):
     return next(generator), generator
 
 
-def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monkeypatch, caplog) -> None:
+def _decode_agora_token(token: str) -> dict[str, object]:
+    data = zlib.decompress(base64.b64decode(token[3:]))
+    offset = 0
+
+    def unpack_string() -> bytes:
+        nonlocal offset
+        length = struct.unpack_from("<H", data, offset)[0]
+        offset += 2
+        value = data[offset : offset + length]
+        offset += length
+        return value
+
+    def unpack_uint16() -> int:
+        nonlocal offset
+        value = struct.unpack_from("<H", data, offset)[0]
+        offset += 2
+        return value
+
+    def unpack_uint32() -> int:
+        nonlocal offset
+        value = struct.unpack_from("<I", data, offset)[0]
+        offset += 4
+        return value
+
+    signature = unpack_string()
+    signing_info = data[offset:]
+    app_id = unpack_string().decode()
+    issued_at = unpack_uint32()
+    token_expiry = unpack_uint32()
+    salt = unpack_uint32()
+    services = unpack_uint16()
+    decoded_services = []
+    for _ in range(services):
+        service_type = unpack_uint16()
+        privilege_count = unpack_uint16()
+        privileges = {unpack_uint16(): unpack_uint32() for _ in range(privilege_count)}
+        channel = unpack_string().decode()
+        uid = unpack_string().decode()
+        decoded_services.append({"type": service_type, "privileges": privileges, "channel": channel, "uid": uid})
+    return {
+        "signature": signature,
+        "signingInfo": signing_info,
+        "appId": app_id,
+        "issuedAt": issued_at,
+        "tokenExpiry": token_expiry,
+        "salt": salt,
+        "services": decoded_services,
+    }
+
+
+def _configure_agora(client) -> None:
+    client.app.state.settings.agora_app_id = "a" * 32
+    client.app.state.settings.agora_app_certificate = SecretStr("b" * 32)
+
+
+def test_live_stream_lifecycle_issues_restricted_agora_tokens(api_client, monkeypatch) -> None:
     client, delivered_codes = api_client
     monkeypatch.setattr(
         auth,
@@ -66,9 +123,7 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
     finally:
         generator.close()
 
-    client.app.state.settings.livekit_url = "wss://livekit.example.test"
-    client.app.state.settings.livekit_api_key = "api-key"
-    client.app.state.settings.livekit_api_secret = SecretStr("api-secret")
+    _configure_agora(client)
     started = client.post(
         "/live-streams",
         headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
@@ -78,15 +133,34 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
     stream = started.json()
     assert stream["hostId"] == account_id
     assert stream["title"] == "Test stream"
-    assert stream["liveKitUrl"] == "wss://livekit.example.test"
-
-    token_payload = stream["token"].split(".")[1]
-    decoded = base64.urlsafe_b64decode(token_payload + "=" * (-len(token_payload) % 4))
-    claims = json.loads(decoded)
-    assert claims["iss"] == "api-key"
-    assert claims["sub"] == account_id
-    assert claims["video"]["roomJoin"] is True
-    assert claims["video"]["canPublish"] is True
+    assert stream["appId"] == "a" * 32
+    assert stream["channelName"] == f"flingra_stream_{stream['id']}"
+    assert stream["uid"] == account_id
+    claims = _decode_agora_token(stream["token"])
+    assert claims["appId"] == "a" * 32
+    assert claims["tokenExpiry"] == 3600
+    signing_key = hmac.new(
+        struct.pack("<I", claims["issuedAt"]),
+        ("b" * 32).encode(),
+        hashlib.sha256,
+    ).digest()
+    signing_key = hmac.new(
+        struct.pack("<I", claims["salt"]),
+        signing_key,
+        hashlib.sha256,
+    ).digest()
+    assert hmac.compare_digest(
+        claims["signature"],
+        hmac.new(signing_key, claims["signingInfo"], hashlib.sha256).digest(),
+    )
+    assert claims["services"] == [
+        {
+            "type": 1,
+            "privileges": {1: 3600, 2: 3600, 3: 3600},
+            "channel": stream["channelName"],
+            "uid": account_id,
+        }
+    ]
     assert client.get("/live-streams").json()[0]["id"] == stream["id"]
     assert client.get(f"/presence/{account_id}").json() == {
         "hasStatus": False,
@@ -94,23 +168,11 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
         "streamId": stream["id"],
     }
 
-    requests: list[httpx.Request] = []
-    responses = [httpx.Response(503), httpx.Response(200, json={})]
-    transport = httpx.MockTransport(
-        lambda request: requests.append(request) or responses.pop(0)
-    )
-    original_client = httpx.Client
-    monkeypatch.setattr(
-        livekit.httpx,
-        "Client",
-        lambda **kwargs: original_client(transport=transport, **kwargs),
-    )
-    failed_end = client.delete(
+    ended = client.delete(
         f"/live-streams/{stream['id']}",
         headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
     )
-    assert failed_end.status_code == 503
-    assert "LiveKit room deletion returned HTTP 503" in caplog.text
+    assert ended.status_code == 204
     db, generator = _session(client)
     try:
         durable_state = db.execute(
@@ -118,16 +180,9 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
             {"id": stream["id"]},
         ).one()
         assert durable_state.status == "ended"
-        assert durable_state.room_closed_at is None
+        assert durable_state.room_closed_at is not None
     finally:
         generator.close()
-    ended = client.delete(
-        f"/live-streams/{stream['id']}",
-        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
-    )
-    assert ended.status_code == 204
-    assert requests[0].url.path.endswith("/twirp/livekit.RoomService/DeleteRoom")
-    assert len(requests) == 2
     assert client.get("/live-streams").json() == []
     assert client.get(f"/presence/{account_id}").json()["isLive"] is False
 
@@ -156,12 +211,9 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
         db.commit()
     finally:
         generator.close()
-    monkeypatch.setattr(livestreams, "delete_room", lambda *_args: None)
     db, generator = _session(client)
     try:
-        assert livestreams.process_live_stream_lifecycle(
-            db, client.app.state.settings
-        ) == 1
+        assert livestreams.process_live_stream_lifecycle(db) == 1
         stream_status = db.execute(
             text("SELECT status, room_closed_at FROM live_streams WHERE id = :id"),
             {"id": next_stream.json()["id"]},
@@ -172,15 +224,14 @@ def test_live_stream_lifecycle_issues_restricted_livekit_tokens(api_client, monk
         generator.close()
 
 
-def test_livekit_token_requires_credentials(api_client) -> None:
+def test_agora_token_requires_credentials(api_client) -> None:
     client, _ = api_client
-    client.app.state.settings.livekit_url = None
-    client.app.state.settings.livekit_api_key = None
-    client.app.state.settings.livekit_api_secret = None
+    client.app.state.settings.agora_app_id = None
+    client.app.state.settings.agora_app_certificate = None
     with pytest.raises(ServiceUnavailable):
-        livekit.create_room_token(
+        create_rtc_token(
             client.app.state.settings,
-            room_name="room",
+            channel_name="room",
             identity="account",
             can_publish=False,
         )
@@ -231,9 +282,7 @@ def test_livestream_join_capacity_presence_chat_and_gifts(api_client, monkeypatc
     finally:
         generator.close()
 
-    client.app.state.settings.livekit_url = "wss://livekit.example.test"
-    client.app.state.settings.livekit_api_key = "api-key"
-    client.app.state.settings.livekit_api_secret = SecretStr("api-secret")
+    _configure_agora(client)
     host_csrf = client.cookies["flingra_csrf"]
     started = client.post(
         "/live-streams",
@@ -282,13 +331,9 @@ def test_livestream_join_capacity_presence_chat_and_gifts(api_client, monkeypatc
             headers={"X-CSRF-Token": guest_csrf},
         )
         assert viewer_token.status_code == 200, viewer_token.json()
-        viewer_claims = json.loads(
-            base64.urlsafe_b64decode(
-                viewer_token.json()["token"].split(".")[1]
-                + "=" * (-len(viewer_token.json()["token"].split(".")[1]) % 4)
-            )
-        )
-        assert viewer_claims["video"]["canPublish"] is False
+        viewer_claims = _decode_agora_token(viewer_token.json()["token"])
+        viewer_service = viewer_claims["services"][0]
+        assert viewer_service["privileges"] == {1: 3600}
 
         join_request = guest.post(
             f"/live-streams/{stream_id}/join-requests",
@@ -309,13 +354,9 @@ def test_livestream_join_capacity_presence_chat_and_gifts(api_client, monkeypatc
             f"/live-streams/{stream_id}/token",
             headers={"X-CSRF-Token": guest_csrf},
         )
-        claims = json.loads(
-            base64.urlsafe_b64decode(
-                guest_token.json()["token"].split(".")[1]
-                + "=" * (-len(guest_token.json()["token"].split(".")[1]) % 4)
-            )
-        )
-        assert claims["video"]["canPublish"] is True
+        claims = _decode_agora_token(guest_token.json()["token"])
+        guest_service = claims["services"][0]
+        assert guest_service["privileges"] == {1: 3600, 2: 3600, 3: 3600}
         assert {member["id"] for member in client.get(f"/live-streams/{stream_id}/participants").json()} == {
             host_id,
             first_guest_id,
