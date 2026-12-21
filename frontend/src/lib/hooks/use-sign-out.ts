@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useToast } from '@/components/ui/toast'
 import { signOut } from '@/lib/api/auth'
 import { ApiError } from '@/lib/api/types'
@@ -9,6 +10,7 @@ export function useSignOut() {
   const [isSigningOut, setIsSigningOut] = useState(false)
   const signingOutRef = useRef(false)
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { showToast } = useToast()
   const setSession = useSessionStore((state) => state.setSession)
 
@@ -19,6 +21,7 @@ export function useSignOut() {
 
     try {
       await signOut()
+      queryClient.clear()
       setSession(null)
       navigate(path, { replace: true })
       return true

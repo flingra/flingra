@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -30,6 +31,7 @@ const STAGE_ROUTE = {
 export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const setSession = useSessionStore((state) => state.setSession)
   const [formError, setFormError] = useState<string | null>(null)
   const [googleLoading, setGoogleLoading] = useState(false)
@@ -43,6 +45,7 @@ export function LoginPage() {
     setFormError(null)
     try {
       const session = await signIn(values)
+      queryClient.clear()
       setSession(session)
       const from = (location.state as { from?: string } | null)?.from
       navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
@@ -56,6 +59,7 @@ export function LoginPage() {
     setGoogleLoading(true)
     try {
       const session = await continueWithGoogle()
+      queryClient.clear()
       setSession(session)
       const from = (location.state as { from?: string } | null)?.from
       navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
