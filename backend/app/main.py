@@ -19,7 +19,11 @@ from app.routes.auth import router as auth_router
 from app.routes.admin import router as admin_router
 from app.routes.media import router as media_router, status_router
 from app.routes.profiles import discovery_router, router as profiles_router
-from app.routes.location import router as location_router
+from app.routes.location import (
+    create_location_http_client,
+    install_log_redaction,
+    router as location_router,
+)
 from app.routes.safety import router as safety_router
 from app.routes.chat import router as chat_router
 from app.routes.settings import router as settings_router
@@ -49,38 +53,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return []
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        application.state.database_schema_ready = None
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        redis_client = app.state.rate_limit_redis
         try:
-            check_database(app_settings)
-        except ServiceUnavailable as exc:
-            logger.error("Database connection check failed: %s", exc.message)
-        else:
-            logger.info("Database connection check succeeded.")
+            install_log_redaction()
+            app.state.database_schema_ready = None
             try:
-                applied = apply_pending_migrations()
-            except (OSError, RuntimeError, SQLAlchemyError):
-                application.state.database_schema_ready = False
-                logger.exception("Database schema migration failed.")
+                check_database(app_settings)
+            except ServiceUnavailable as exc:
+                logger.error("Database connection check failed: %s", exc.message)
             else:
-                application.state.database_schema_ready = True
-                if applied:
-                    logger.info("Applied %d database migration(s).", len(applied))
-                elif get_engine(app_settings).dialect.name == "mysql":
-                    logger.info("Database schema is up to date.")
-        redis_client = application.state.rate_limit_redis
-        if app_settings.rate_limiting_enabled:
-            if redis_client is None:
-                logger.error("Rate-limit storage is not configured; sensitive routes will fail closed.")
-            else:
+                logger.info("Database connection check succeeded.")
                 try:
-                    await redis_client.ping()
-                except RedisError:
-                    logger.error("Rate-limit storage is unavailable; sensitive routes will fail closed.")
+                    applied = apply_pending_migrations()
+                except (OSError, RuntimeError, SQLAlchemyError):
+                    app.state.database_schema_ready = False
+                    logger.exception("Database schema migration failed.")
                 else:
-                    logger.info("Rate-limit storage connection succeeded.")
-        try:
-            yield
+                    app.state.database_schema_ready = True
+                    if applied:
+                        logger.info("Applied %d database migration(s).", len(applied))
+                    elif get_engine(app_settings).dialect.name == "mysql":
+                        logger.info("Database schema is up to date.")
+
+            if app_settings.rate_limiting_enabled:
+                if redis_client is None:
+                    logger.error(
+                        "Rate-limit storage is not configured; sensitive routes will fail closed."
+                    )
+                else:
+                    try:
+                        await redis_client.ping()
+                    except RedisError:
+                        logger.error(
+                            "Rate-limit storage is unavailable; sensitive routes will fail closed."
+                        )
+                    else:
+                        logger.info("Rate-limit storage connection succeeded.")
+
+            async with create_location_http_client() as location_http_client:
+                app.state.location_http_client = location_http_client
+                try:
+                    yield
+                finally:
+                    app.state.location_http_client = None
         finally:
             if redis_client is not None:
                 await redis_client.aclose()
@@ -88,6 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application = FastAPI(title="Flingra API", version="0.1.0", lifespan=lifespan)
     application.state.settings = app_settings
     application.state.media_storage = None
+    application.state.location_http_client = None
     application.state.rate_limit_redis = (
         Redis.from_url(
             app_settings.rate_limit_redis_url.get_secret_value(),
