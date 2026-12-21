@@ -80,6 +80,15 @@ export function ProfileDetailPage() {
 
   async function handleStartCall(mode: 'video' | 'voice') {
     if (startingCallMode) return
+    if (!profile) return
+    if (profile.canCall === false) {
+      showToast({
+        title: 'Call unavailable',
+        description: 'Women cannot call men.',
+        variant: 'error',
+      })
+      return
+    }
     if (isPayingCaller && (callCredits ?? 0) <= 0) {
       showToast({
         title: 'No call credits left',
@@ -89,7 +98,6 @@ export function ProfileDetailPage() {
       navigate('/credits/shop')
       return
     }
-    if (!profile) return
     setStartingCallMode(mode)
     try {
       const session = await startCall(profile.id, mode === 'video' ? 'video' : 'audio')
