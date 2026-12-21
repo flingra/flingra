@@ -174,6 +174,14 @@ def test_posts_require_owned_media_and_status_expires(api_client, monkeypatch) -
     db, generator = _session(client)
     photo_urls = []
     try:
+        db.execute(
+            text("UPDATE profiles SET identity = 'woman' WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.execute(
+            text("UPDATE accounts SET gender = 'woman' WHERE id = :account_id"),
+            {"account_id": account_id},
+        )
         for _ in range(3):
             media_id = uuid.uuid4().hex
             photo_urls.append(f"/media/{media_id}")
@@ -196,6 +204,7 @@ def test_posts_require_owned_media_and_status_expires(api_client, monkeypatch) -
     finally:
         generator.close()
 
+    assert client.get("/profiles/me").json()["canCreateContent"] is True
     post = client.post(
         "/posts",
         headers={"X-CSRF-Token": csrf},
@@ -235,6 +244,69 @@ def test_posts_require_owned_media_and_status_expires(api_client, monkeypatch) -
     assert status.status_code == 201
     assert status.json()["kind"] == "image"
     assert len(client.get("/statuses/nearby").json()) == 1
+
+
+def test_men_cannot_create_posts_videos_statuses_or_profile_videos(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    csrf = client.cookies["flingra_csrf"]
+    headers = {"X-CSRF-Token": csrf}
+
+    assert client.get("/profiles/me").json()["canCreateContent"] is False
+    photo = client.post(
+        "/media/photos",
+        headers=headers,
+        files={"file": ("profile.png", b"not-an-image", "image/png")},
+    )
+    assert photo.status_code == 403
+    assert photo.json()["error"]["code"] == "CONTENT_CREATION_RESTRICTED"
+
+    post = client.post("/posts", headers=headers, json={"photos": []})
+    assert post.status_code == 403
+    assert post.json()["error"]["code"] == "CONTENT_CREATION_RESTRICTED"
+
+    video = client.post(
+        "/media/videos?purpose=profile",
+        headers=headers,
+        files={"file": ("profile.mp4", b"\x00\x00\x00\x18ftypisom", "video/mp4")},
+    )
+    assert video.status_code == 403
+    assert video.json()["error"]["code"] == "CONTENT_CREATION_RESTRICTED"
+
+    status = client.post(
+        "/statuses",
+        headers=headers,
+        files={"file": ("status.png", b"not-an-image", "image/png")},
+    )
+    assert status.status_code == 403
+    assert status.json()["error"]["code"] == "CONTENT_CREATION_RESTRICTED"
+
+    profile_update = client.patch(
+        "/profiles/me",
+        headers=headers,
+        json={"videos": []},
+    )
+    assert profile_update.status_code == 403
+    assert profile_update.json()["error"]["code"] == "CONTENT_CREATION_RESTRICTED"
+
+    changed_identity = client.patch(
+        "/profiles/me",
+        headers=headers,
+        json={"identity": "woman"},
+    )
+    assert changed_identity.status_code == 200
+    assert changed_identity.json()["canCreateContent"] is False
+    still_restricted = client.post("/posts", headers=headers, json={"photos": []})
+    assert still_restricted.status_code == 403
+
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT COUNT(*) FROM media_objects WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 0
+    finally:
+        generator.close()
 
 
 def test_subscription_catalog_and_status_are_backend_owned(api_client, monkeypatch) -> None:
@@ -467,7 +539,20 @@ def test_gift_redemption_credits_wallet_only_once(api_client, monkeypatch) -> No
 
 def test_unsupported_chat_attachment_and_malformed_video_are_rejected(api_client, monkeypatch) -> None:
     client, _ = api_client
-    _create_viewer(client, monkeypatch)
+    account_id = _create_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE accounts SET gender = 'woman' WHERE id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
     csrf = client.cookies["flingra_csrf"]
 
     chat_attachment = client.post(

@@ -141,6 +141,7 @@ export const PROFILES: OwnProfile[] = NAMES.map((person, index) => ({
   discoverableBy: 'everyone',
   wantsToDiscover: person.identity === 'woman' ? 'men' : 'women',
   identity: person.identity,
+  canCreateContent: person.identity === 'woman',
   showIdentity: index % 3 !== 0,
   moderationStatus: 'approved',
   documentVerification: person.identity === 'woman' ? 'verified' : undefined,

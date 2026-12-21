@@ -8,7 +8,7 @@ import { MemberAvatar } from '@/components/ui/member-avatar'
 import { VideoThumbnail } from '@/components/ui/video-thumbnail'
 import { VideoPlayerDialog } from '@/components/ui/video-player-dialog'
 import { listNearbyStatuses, createStatus } from '@/lib/api/status'
-import { listNearbyVideos } from '@/lib/api/profiles'
+import { getOwnProfile, listNearbyVideos } from '@/lib/api/profiles'
 import { ApiError } from '@/lib/api/types'
 import { StatusViewer } from '../components/status-viewer'
 import { useSessionStore } from '@/lib/stores/session-store'
@@ -24,6 +24,8 @@ export function StatusPage() {
 
   const { data: statuses, isLoading, isError, refetch } = useQuery({ queryKey: ['statuses'], queryFn: listNearbyStatuses })
   const { data: nearbyVideos } = useQuery({ queryKey: ['nearby-videos'], queryFn: listNearbyVideos })
+  const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
+  const canCreateStatus = ownProfile?.canCreateContent === true
 
   const byAuthor = useMemo(() => {
     const groups = new Map<string, { authorId: string; authorName: string; authorPhoto: string; items: typeof statuses }>()
@@ -73,29 +75,41 @@ export function StatusPage() {
       <h1 className="text-2xl font-bold text-ink-900">Status</h1>
       <p className="mt-1 text-sm text-ink-500">See what people near you are sharing. Video status is capped at 50 seconds.</p>
 
-      <div className="mt-6 flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={() => (myStatuses ? setViewerAuthorId(accountId ?? null) : fileInputRef.current?.click())}
-          className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft transition-shadow hover:shadow-float"
-        >
-          <span className="relative">
-            <img
-              src={myStatuses?.authorPhoto ?? 'https://i.pravatar.cc/100?img=12'}
-              alt=""
-              className={`size-14 rounded-full object-cover ${myStatuses ? 'ring-2 ring-primary-500 ring-offset-2' : 'opacity-70'}`}
-            />
-            <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">
-              <Plus className="size-3.5" aria-hidden="true" />
+      {(canCreateStatus || myStatuses) && (
+        <div className="mt-6 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              myStatuses
+                ? setViewerAuthorId(accountId ?? null)
+                : canCreateStatus && fileInputRef.current?.click()
+            }
+            className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft transition-shadow hover:shadow-float"
+          >
+            <span className="relative">
+              <img
+                src={myStatuses?.authorPhoto ?? 'https://i.pravatar.cc/100?img=12'}
+                alt=""
+                className={`size-14 rounded-full object-cover ${myStatuses ? 'ring-2 ring-primary-500 ring-offset-2' : 'opacity-70'}`}
+              />
+              {canCreateStatus && (
+                <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
             </span>
-          </span>
-          <div>
-            <p className="font-semibold text-ink-900">Your status</p>
-            <p className="text-sm text-ink-500">{uploading ? 'Uploading…' : myStatuses ? 'Tap to view' : 'Add a photo or video'}</p>
-          </div>
-        </button>
-        <input ref={fileInputRef} type="file" accept="image/*,video/*" className="sr-only" onChange={handleUpload} disabled={uploading} />
-      </div>
+            <div>
+              <p className="font-semibold text-ink-900">Your status</p>
+              <p className="text-sm text-ink-500">
+                {uploading ? 'Uploading…' : myStatuses ? 'Tap to view' : 'Add a photo or video'}
+              </p>
+            </div>
+          </button>
+          {canCreateStatus && (
+            <input ref={fileInputRef} type="file" accept="image/*,video/*" className="sr-only" onChange={handleUpload} disabled={uploading} />
+          )}
+        </div>
+      )}
 
       {otherStatuses.length === 0 ? (
         <div className="mt-6">

@@ -57,6 +57,7 @@ export type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'reject
 export type VerificationDocumentType = 'NIN' | 'BVN' | 'voters-card'
 
 export interface OwnProfile extends MemberProfile {
+  canCreateContent: boolean
   moderationStatus: 'approved' | 'pending' | 'rejected'
   usernameChangeAvailableAt?: string | null
   displayNameChangeAvailableAt?: string | null

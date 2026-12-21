@@ -218,6 +218,18 @@ def upload_profile_photo(
         )
         db.commit()
         raise ApiException("CONTACT_NOT_VERIFIED", "Verify your contact before uploading media.", 403)
+    gender = db.execute(
+        text("SELECT gender FROM accounts WHERE id = :account_id"),
+        {"account_id": account.account_id},
+    ).scalar_one_or_none()
+    if gender is None:
+        raise ApiException("NO_PROFILE", "Finish onboarding before uploading a photo.", 404)
+    if account["onboarding_complete"] and gender != "woman":
+        raise ApiException(
+            "CONTENT_CREATION_RESTRICTED",
+            "Only women can add photos after onboarding.",
+            403,
+        )
     try:
         content = _normalize_image(
             _read_bounded_upload(file, settings.media_upload_max_bytes),
@@ -329,10 +341,24 @@ def upload_video(
     if not account["onboarding_complete"]:
         raise ApiException("ONBOARDING_REQUIRED", "Complete onboarding before uploading a video.", 403)
     profile = db.execute(
-        text("SELECT moderation_status FROM profiles WHERE account_id = :account_id"),
+        text(
+            """
+            SELECT a.gender, p.moderation_status
+            FROM profiles p JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
+            """
+        ),
         {"account_id": account.account_id},
-    ).scalar_one_or_none()
-    if profile != "approved":
+    ).mappings().first()
+    if profile is None:
+        raise ApiException("NO_PROFILE", "Finish onboarding before uploading a video.", 404)
+    if profile["gender"] != "woman":
+        raise ApiException(
+            "CONTENT_CREATION_RESTRICTED",
+            "Only women can upload videos.",
+            403,
+        )
+    if profile["moderation_status"] != "approved":
         raise ApiException("PROFILE_NOT_APPROVED", "Your profile must be approved before uploading a video.", 403)
     if not file.content_type or file.content_type.lower() not in {"video/mp4", "video/webm"}:
         raise ApiException("UNSUPPORTED_MEDIA_TYPE", "Upload an MP4 or WebM video.", 415)
@@ -381,14 +407,21 @@ def create_status(
     profile = db.execute(
         text(
             """
-            SELECT display_name, photos, moderation_status
-            FROM profiles WHERE account_id = :account_id
+            SELECT p.display_name, p.photos, p.moderation_status, a.gender
+            FROM profiles p JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
             """
         ),
         {"account_id": account.account_id},
     ).mappings().first()
     if profile is None:
         raise ApiException("NO_PROFILE", "Finish onboarding before posting a status.", 404)
+    if profile["gender"] != "woman":
+        raise ApiException(
+            "CONTENT_CREATION_RESTRICTED",
+            "Only women can post photo and video statuses.",
+            403,
+        )
     if profile["moderation_status"] != "approved":
         raise ApiException("PROFILE_NOT_APPROVED", "Your profile must be approved before posting a status.", 403)
     is_video = bool(file.content_type and file.content_type.lower() in {"video/mp4", "video/webm"})

@@ -178,22 +178,24 @@ export function EditProfilePage() {
                   </button>
                 </div>
               ))}
-              <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
-                <Camera className="size-5" aria-hidden="true" />
-                <span className="text-xs">{uploading ? 'Uploading' : 'Add'}</span>
-                <input type="file" accept="image/*" className="sr-only" onChange={handleAddPhoto} disabled={uploading} />
-              </label>
+              {data?.canCreateContent && (
+                <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
+                  <Camera className="size-5" aria-hidden="true" />
+                  <span className="text-xs">{uploading ? 'Uploading' : 'Add'}</span>
+                  <input type="file" accept="image/*" className="sr-only" onChange={handleAddPhoto} disabled={uploading} />
+                </label>
+              )}
             </div>
           </div>
 
-          <div>
-            <p className="mb-2 text-sm font-medium text-ink-800">Videos</p>
-            {data?.identity === 'woman' && (
-              <p className="mb-3 text-xs text-ink-400">Set a price up to ₦3,000. Each unlock lasts 30 days and is non-refundable.</p>
-            )}
-            <div className={data?.identity === 'woman' ? 'grid grid-cols-2 gap-3 sm:grid-cols-3' : 'flex flex-wrap gap-3'}>
-              {videos.map((video, index) =>
-                data?.identity === 'woman' ? (
+          {data?.canCreateContent && (
+            <div>
+              <p className="mb-2 text-sm font-medium text-ink-800">Videos</p>
+              <p className="mb-3 text-xs text-ink-400">
+                Set a price up to ₦3,000. Each unlock lasts 30 days and is non-refundable.
+              </p>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {videos.map((video, index) => (
                   <div key={video.url} className="rounded-2xl border border-ink-100 p-2">
                     <div className="relative aspect-square w-full">
                       <VideoThumbnail src={resolveMediaUrl(video.url)} onClick={() => setPlayingVideo(resolveMediaUrl(video.url))} />
@@ -227,27 +229,15 @@ export function EditProfilePage() {
                       />
                     )}
                   </div>
-                ) : (
-                  <div key={video.url} className="relative size-20">
-                    <VideoThumbnail src={resolveMediaUrl(video.url)} onClick={() => setPlayingVideo(resolveMediaUrl(video.url))} />
-                    <button
-                      type="button"
-                      onClick={() => removeVideo(index)}
-                      aria-label="Remove video"
-                      className="absolute -right-1.5 -top-1.5 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
-                    >
-                      <X className="size-3" aria-hidden="true" />
-                    </button>
-                  </div>
-                ),
-              )}
-              <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
-                <VideoIcon className="size-5" aria-hidden="true" />
-                <span className="text-xs">{uploadingVideo ? 'Uploading' : 'Add'}</span>
-                <input type="file" accept="video/*" className="sr-only" onChange={handleAddVideo} disabled={uploadingVideo} />
-              </label>
+                ))}
+                <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
+                  <VideoIcon className="size-5" aria-hidden="true" />
+                  <span className="text-xs">{uploadingVideo ? 'Uploading' : 'Add'}</span>
+                  <input type="file" accept="video/*" className="sr-only" onChange={handleAddVideo} disabled={uploadingVideo} />
+                </label>
+              </div>
             </div>
-          </div>
+          )}
 
           <Field
             id="username"

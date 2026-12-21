@@ -315,7 +315,7 @@ def get_own_profile(
     row = db.execute(
         text(
             """
-            SELECT a.date_of_birth,
+            SELECT a.date_of_birth, a.gender,
                    p.username, p.username_changed_at, p.display_name_changed_at,
                    p.display_name, p.bio, p.photos, p.videos, p.age_range, p.area,
                    p.latitude, p.longitude,
@@ -346,6 +346,7 @@ def get_own_profile(
     db.commit()
     profile = dict(row)
     profile["id"] = account.account_id
+    profile["can_create_content"] = profile["gender"] == "woman"
     username_available_at = _change_available_at(
         profile["username_changed_at"], USERNAME_CHANGE_COOLDOWN
     )
@@ -494,10 +495,11 @@ def save_own_profile(
     profile_state = db.execute(
         text(
             """
-            SELECT username, username_changed_at, display_name, display_name_changed_at,
-                   onboarding_complete
-            FROM profiles
-            WHERE account_id = :account_id
+            SELECT p.username, p.username_changed_at, p.display_name,
+                   p.display_name_changed_at, p.onboarding_complete, a.gender
+            FROM profiles p
+            JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
             """
         ),
         {"account_id": account.account_id},
@@ -592,6 +594,12 @@ def save_own_profile(
                     400,
                 )
     if "videos" in changes and changes["videos"] is not None:
+        if profile_state["gender"] != "woman":
+            raise ApiException(
+                "CONTENT_CREATION_RESTRICTED",
+                "Only women can add videos to their profile.",
+                403,
+            )
         video_ids: list[str] = []
         for video in changes["videos"]:
             match = re.fullmatch(r"/media/([0-9a-f]{32})", video["url"])

@@ -133,6 +133,18 @@ def create_post(
     db: DbSession,
 ) -> PostResponse:
     _require_ready(account)
+    gender = db.execute(
+        text("SELECT gender FROM accounts WHERE id = :account_id"),
+        {"account_id": account.account_id},
+    ).scalar_one_or_none()
+    if gender is None:
+        raise ApiException("NO_PROFILE", "Finish onboarding before creating a post.", 404)
+    if gender != "woman":
+        raise ApiException(
+            "CONTENT_CREATION_RESTRICTED",
+            "Only women can create photo and video posts.",
+            403,
+        )
     if len(body.photos) < 3 and not body.video:
         raise ApiException("POST_MEDIA_REQUIRED", "Add at least 3 photos or 1 video to post.")
     _owned_profile_photo_ids(db, account.account_id, body.photos)

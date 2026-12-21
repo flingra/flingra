@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
-import { Circle, Compass, MessageCircle, MonitorPlay, Plus, Wallet } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { Circle, Compass, Crown, MessageCircle, MonitorPlay, Plus, Wallet } from 'lucide-react'
 import { CreatePostDrawer } from '@/features/profile/components/create-post-drawer'
+import { getOwnProfile } from '@/lib/api/profiles'
 
 const NAV_ITEMS = [
   { to: '/discover', icon: Compass, label: 'Discover', match: ['/discover', '/profiles'] },
@@ -14,6 +16,12 @@ const NAV_ITEMS = [
 export function BottomNav() {
   const [createOpen, setCreateOpen] = useState(false)
   const { pathname } = useLocation()
+  const { data: ownProfile } = useQuery({
+    queryKey: ['own-profile'],
+    queryFn: getOwnProfile,
+    retry: false,
+  })
+  const canCreatePosts = ownProfile?.canCreateContent === true
 
   return (
     <>
@@ -52,18 +60,37 @@ export function BottomNav() {
               </NavLink>
             ))}
           </nav>
-          <button
-            type="button"
-            onClick={() => setCreateOpen(true)}
-            aria-label="Create post"
-            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary-500 text-white shadow-soft transition-colors hover:bg-primary-600 sm:size-11"
-          >
-            <Plus className="size-5" aria-hidden="true" />
-          </button>
+          {canCreatePosts ? (
+            <button
+              type="button"
+              onClick={() => setCreateOpen(true)}
+              aria-label="Create post"
+              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary-500 text-white shadow-soft transition-colors hover:bg-primary-600 sm:size-11"
+            >
+              <Plus className="size-5" aria-hidden="true" />
+            </button>
+          ) : (
+            <NavLink
+              to="/vip"
+              viewTransition
+              aria-label="VIP"
+              title="VIP"
+              className={({ isActive }) =>
+                `flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors sm:h-11 ${
+                  isActive
+                    ? 'bg-primary-50 text-primary-700 sm:bg-white sm:text-ink-900'
+                    : 'bg-amber-400 text-amber-950 hover:bg-amber-300'
+                }`
+              }
+            >
+              <Crown className="size-4 shrink-0" aria-hidden="true" />
+              <span>VIP</span>
+            </NavLink>
+          )}
         </div>
       </div>
 
-      <CreatePostDrawer open={createOpen} onClose={() => setCreateOpen(false)} />
+      {canCreatePosts && <CreatePostDrawer open={createOpen} onClose={() => setCreateOpen(false)} />}
     </>
   )
 }
