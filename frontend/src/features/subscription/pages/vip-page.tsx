@@ -21,7 +21,6 @@ export function VipPage() {
   const [planDialogOpen, setPlanDialogOpen] = useState(false)
   const [selectedPlanId, setSelectedPlanId] = useState('')
   const [subscribing, setSubscribing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [insufficientBalance, setInsufficientBalance] = useState(false)
 
   const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
@@ -35,7 +34,6 @@ export function VipPage() {
   const isVip = ownProfile?.subscriptionTier === 'vip'
 
   async function handleSubscribe() {
-    setError(null)
     setInsufficientBalance(false)
     setSubscribing(true)
     try {
@@ -45,10 +43,15 @@ export function VipPage() {
       showToast({ title: 'Welcome to VIP', description: 'You can now interact with every VIP member.', variant: 'success' })
       setPlanDialogOpen(false)
     } catch (err) {
-      if (err instanceof ApiError && err.code === 'INSUFFICIENT_BALANCE') {
+      const insufficientFunds = err instanceof ApiError && err.code === 'INSUFFICIENT_BALANCE'
+      if (insufficientFunds) {
         setInsufficientBalance(true)
       }
-      setError(err instanceof ApiError ? err.message : 'Could not subscribe. Try again.')
+      showToast({
+        title: insufficientFunds ? 'Insufficient wallet balance' : 'Could not subscribe',
+        description: err instanceof ApiError ? err.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setSubscribing(false)
     }
@@ -77,7 +80,6 @@ export function VipPage() {
               variant="primary"
               className="mt-4 bg-ink-900 text-white hover:bg-ink-800"
               onClick={() => {
-                setError(null)
                 setInsufficientBalance(false)
                 setPlanDialogOpen(true)
               }}
@@ -96,7 +98,6 @@ export function VipPage() {
               variant="primary"
               className="mt-4 bg-ink-900 text-white hover:bg-ink-800"
               onClick={() => {
-                setError(null)
                 setInsufficientBalance(false)
                 setPlanDialogOpen(true)
               }}
@@ -132,7 +133,6 @@ export function VipPage() {
         open={planDialogOpen}
         onClose={() => {
           setPlanDialogOpen(false)
-          setError(null)
           setInsufficientBalance(false)
         }}
         title="Choose a VIP plan"
@@ -142,11 +142,6 @@ export function VipPage() {
           <p className="text-sm text-ink-500">
             Wallet balance: <span className="font-semibold text-ink-900">{formatNaira(balance ?? 0)}</span>
           </p>
-          {error && !insufficientBalance && (
-            <p role="alert" className="text-sm font-medium text-danger">
-              {error}
-            </p>
-          )}
           {insufficientBalance && (
             <div className="flex items-center justify-between gap-3 rounded-2xl bg-danger/10 p-3">
               <p className="text-sm font-medium text-danger">Not enough balance — fund your wallet to continue.</p>

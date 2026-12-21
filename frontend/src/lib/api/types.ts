@@ -188,6 +188,8 @@ export type WalletTransactionType =
   | 'payout'
   | 'payout-refund'
   | 'admin-adjustment'
+  | 'meetup-payment-reserved'
+  | 'meetup-payment-reservation-released'
   | 'meetup-payment-held'
   | 'meetup-payment-released'
   | 'meetup-payment-refunded'
@@ -228,9 +230,9 @@ export interface PayoutRequest {
 
 /**
  * A payment a male member proposes toward meeting a female member in person.
- * Nothing moves until she agrees: 'proposed' → (she accepts) 'held' → 'released',
- * or (she declines) 'declined' with no funds ever touched. While held, either side
- * can release it once the meetup happened, or the payer can ask for a refund.
+ * Funds are reserved from the payer when proposed. Acceptance moves the reservation
+ * into escrow; decline, cancellation, or expiry returns the reservation to the payer.
+ * While held, either side can release it once the meetup happened, or the payer can ask for a refund.
  * The server derives payer and recipient identity from the signed-in account.
  */
 export interface MeetupPayment {
@@ -240,9 +242,10 @@ export interface MeetupPayment {
   toId: string
   toName: string
   amountNaira: number
-  status: 'proposed' | 'held' | 'released' | 'refunded' | 'declined' | 'disputed'
+  status: 'proposed' | 'held' | 'released' | 'refunded' | 'declined' | 'disputed' | 'expired' | 'cancelled'
   createdAt: string
   resolvedAt?: string
+  expiresAt?: string | null
 }
 
 export interface AdminReviewRequest {

@@ -135,11 +135,12 @@ python -m uvicorn app.main:app --reload
 
 ### Run with Docker Compose
 
-Docker Compose runs the API and Redis. MySQL remains the database configured
-in `backend/.env`; copy your existing local settings there before starting:
+Docker Compose runs the API, background worker, and Redis. MySQL remains the
+database configured in `backend/.env`; copy your existing local settings there
+before starting:
 
 ```sh
-docker compose up --build api
+docker compose up --build api worker
 ```
 
 The API is available at `http://localhost:8000`. Compose points the API at its
@@ -154,6 +155,10 @@ completed. On startup, the Uvicorn terminal logs database connection and
 migration results; the API still starts if the database is unavailable so the
 process liveness endpoint remains usable.
 
+Meetup proposal funds are reserved immediately, then returned if the proposal
+is declined, cancelled, or expires after seven days. The background worker
+processes expiry and must run continuously in deployed environments.
+
 Run one background-worker cycle to process queued privacy jobs and lifecycle
 cleanup:
 
@@ -162,7 +167,8 @@ python -m app.privacy_worker
 ```
 
 In deployed environments, run it as a separate supervised service so call
-billing and stale-call/stream cleanup run continuously:
+billing, stale-call/stream cleanup, and pending meetup-payment reservation
+expiry run continuously:
 
 ```sh
 python -m app.privacy_worker --watch --interval 5

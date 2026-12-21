@@ -12,7 +12,7 @@ import { ErrorState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
 import { listMessages, listThreads, proposePaymentInChat, sendMessage, uploadChatAttachment } from '@/lib/api/chat'
 import { getOwnProfile, getProfile } from '@/lib/api/profiles'
-import { acceptMeetupPayment, declineMeetupPayment, listMeetupPayments } from '@/lib/api/wallet'
+import { acceptMeetupPayment, cancelMeetupPayment, declineMeetupPayment, listMeetupPayments } from '@/lib/api/wallet'
 import { useSessionStore } from '@/lib/stores/session-store'
 import { ApiError } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
@@ -36,7 +36,10 @@ export function ChatPage() {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [proposingPayment, setProposingPayment] = useState(false)
-  const [responding, setResponding] = useState<{ id: string; action: 'accept' | 'decline' } | null>(null)
+  const [responding, setResponding] = useState<{
+    id: string
+    action: 'accept' | 'decline' | 'cancel'
+  } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -160,6 +163,23 @@ export function ChatPage() {
     }
   }
 
+  async function handleCancelProposal(paymentId: string) {
+    setResponding({ id: paymentId, action: 'cancel' })
+    try {
+      await cancelMeetupPayment(paymentId)
+      await refreshPayments()
+      showToast({ title: 'Proposal cancelled', description: 'The reserved funds were returned to your wallet.', variant: 'info' })
+    } catch (error) {
+      showToast({
+        title: 'Could not cancel proposal',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setResponding(null)
+    }
+  }
+
   if (threadsLoading) return <PageSpinner label="Loading chat" />
   if (!thread) {
     return (
@@ -257,6 +277,7 @@ export function ChatPage() {
 
             if (payment) {
               const canRespond = payment.status === 'proposed' && payment.toId === accountId
+              const canCancel = payment.status === 'proposed' && payment.fromId === accountId
               return (
                 <div key={message.id} className={cn('flex w-full flex-col gap-1', fromOther ? 'items-start' : 'items-end')}>
                   <div className="flex max-w-[94%] items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 shadow-sm sm:max-w-[80%]">
@@ -264,6 +285,9 @@ export function ChatPage() {
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-ink-900">Meetup payment · {formatNaira(payment.amountNaira)}</p>
                       <p className="mt-0.5 text-xs font-medium capitalize text-amber-700">{payment.status}</p>
+                      {payment.status === 'proposed' && (
+                        <p className="mt-1 text-xs text-ink-500">Funds are reserved until you respond.</p>
+                      )}
                       {canRespond && (
                         <div className="mt-2 flex gap-2">
                           <Button
@@ -284,6 +308,18 @@ export function ChatPage() {
                             Decline
                           </Button>
                         </div>
+                      )}
+                      {canCancel && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="mt-2"
+                          loading={isRespondingToPayment && responding?.action === 'cancel'}
+                          disabled={isRespondingToPayment}
+                          onClick={() => handleCancelProposal(payment.id)}
+                        >
+                          Cancel proposal
+                        </Button>
                       )}
                     </div>
                   </div>
@@ -406,7 +442,7 @@ export function ChatPage() {
         open={paymentDialogOpen}
         onClose={() => setPaymentDialogOpen(false)}
         title={`Propose a payment to ${thread.otherName}`}
-        description="She has to accept before anything is charged — nothing moves until she agrees."
+        description="Funds are reserved from your wallet while she considers the proposal. If she declines, you cancel, or it expires in 7 days, they return to your wallet."
       >
         <div className="flex flex-col gap-4">
           <Field id="chat-payment-amount" label="Amount (₦)">

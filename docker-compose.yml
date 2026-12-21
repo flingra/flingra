@@ -25,6 +25,16 @@ services:
       retries: 3
       start_period: 10s
 
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./backend/.env
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "-m", "app.privacy_worker", "--watch", "--interval", "5"]
+
   redis:
     image: redis:7-alpine
     healthcheck:

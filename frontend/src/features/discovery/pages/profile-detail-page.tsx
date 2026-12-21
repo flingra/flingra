@@ -56,7 +56,6 @@ export function ProfileDetailPage() {
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [sendingPayment, setSendingPayment] = useState(false)
-  const [paymentError, setPaymentError] = useState<string | null>(null)
 
   const { data: profile, isLoading, isError, refetch } = useQuery({
     queryKey: ['profile', profileId],
@@ -130,20 +129,25 @@ export function ProfileDetailPage() {
 
   async function handleSendPayment() {
     if (!profile || locked || !chatThread) return
-    setPaymentError(null)
     setSendingPayment(true)
     try {
       const thread = await getOrCreateThread(profile.id)
       await proposePaymentInChat(thread.id, profile.id, profile.displayName, Number(paymentAmount))
       showToast({
         title: 'Proposal sent',
-        description: `Waiting for ${profile.displayName} to respond — nothing is charged until she agrees.`,
+        description: `Funds are reserved while ${profile.displayName} considers it. They return if she declines, you cancel, or it expires.`,
         variant: 'success',
       })
       setPaymentOpen(false)
       setPaymentAmount('')
     } catch (error) {
-      setPaymentError(error instanceof ApiError ? error.message : 'Could not send proposal. Try again.')
+      showToast({
+        title: error instanceof ApiError && error.code === 'INSUFFICIENT_BALANCE'
+          ? 'Insufficient wallet balance'
+          : 'Could not send proposal',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setSendingPayment(false)
     }
@@ -438,14 +442,9 @@ export function ProfileDetailPage() {
         open={paymentOpen}
         onClose={() => setPaymentOpen(false)}
         title={`Propose a payment to ${profile.displayName}`}
-        description="She has to accept before anything is charged — nothing moves until she agrees."
+        description="Funds are reserved from your wallet while she considers the proposal. If she declines, you cancel, or it expires in 7 days, they return to your wallet."
       >
         <div className="flex flex-col gap-4">
-          {paymentError && (
-            <p role="alert" className="text-sm font-medium text-danger">
-              {paymentError}
-            </p>
-          )}
           <Field id="payment-amount" label="Amount (₦)">
             <Input
               id="payment-amount"

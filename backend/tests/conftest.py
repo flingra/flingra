@@ -221,7 +221,9 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE meetup_payments (
                 id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, payer_id TEXT NOT NULL,
                 recipient_id TEXT NOT NULL, payer_name TEXT NOT NULL, recipient_name TEXT NOT NULL,
-                amount_kobo INTEGER NOT NULL, status TEXT NOT NULL, dispute_reason TEXT,
+                amount_kobo INTEGER NOT NULL, status TEXT NOT NULL,
+                funds_reserved BOOLEAN NOT NULL DEFAULT FALSE, expires_at DATETIME,
+                dispute_reason TEXT,
                 dispute_opened_by TEXT, resolution_reason TEXT, resolved_by_admin_id TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, resolved_at DATETIME

@@ -1,8 +1,8 @@
 import json
 import re
 import uuid
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from sqlalchemy import text
@@ -37,6 +37,7 @@ DbSession = Annotated[Session, Depends(db_session)]
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
 StorageDependency = Annotated[ObjectStorage, Depends(get_object_storage)]
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+MEETUP_PROPOSAL_TTL = timedelta(days=7)
 
 
 def _now() -> datetime:
@@ -892,17 +893,25 @@ def propose_meetup_payment(
     payment_id = uuid.uuid4().hex
     message_id = uuid.uuid4().hex
     now = _now()
+    expires_at = now + MEETUP_PROPOSAL_TTL
     amount_kobo = body.amount_naira * 100
+    debit_wallet(
+        db,
+        account.account_id,
+        amount_kobo,
+        transaction_type="meetup-payment-reserved",
+        description=f"Meetup payment reserved for {target.get('display_name') or 'Member'}",
+    )
     db.execute(
         text(
             """
             INSERT INTO meetup_payments (
                 id, thread_id, payer_id, recipient_id, payer_name, recipient_name,
-                amount_kobo, status, created_at, updated_at
+                amount_kobo, status, funds_reserved, expires_at, created_at, updated_at
             )
             VALUES (
                 :id, :thread_id, :payer_id, :recipient_id, :payer_name, :recipient_name,
-                :amount_kobo, 'proposed', :created_at, :created_at
+                :amount_kobo, 'proposed', TRUE, :expires_at, :created_at, :created_at
             )
             """
         ),
@@ -914,6 +923,7 @@ def propose_meetup_payment(
             "payer_name": str(viewer.get("display_name") or "Member")[:100],
             "recipient_name": str(target.get("display_name") or "Member")[:100],
             "amount_kobo": amount_kobo,
+            "expires_at": expires_at,
             "created_at": now,
         },
     )
@@ -960,6 +970,7 @@ def propose_meetup_payment(
         amount_naira=body.amount_naira,
         status="proposed",
         created_at=now,
+        expires_at=expires_at,
     )
     enqueue_realtime_event(
         db,
@@ -991,7 +1002,7 @@ def _meetup_payment(
         text(
             """
             SELECT id, thread_id, payer_id, recipient_id, payer_name, recipient_name,
-                   amount_kobo, status, created_at, resolved_at
+                   amount_kobo, status, funds_reserved, expires_at, created_at, resolved_at
             FROM meetup_payments
             WHERE id = :payment_id
               AND (:account_id IS NULL OR payer_id = :account_id OR recipient_id = :account_id)
@@ -1016,6 +1027,7 @@ def _meetup_response(row: dict[str, Any]) -> MeetupPaymentResponse:
         status=row["status"],
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
+        expires_at=row["expires_at"],
     )
 
 
@@ -1023,6 +1035,91 @@ def _enqueue_meetup_event(db: Session, payment: MeetupPaymentResponse) -> None:
     payload = payment.model_dump(by_alias=True)
     for recipient_id in {payment.from_id, payment.to_id}:
         enqueue_realtime_event(db, recipient_id, "meetup_payment.updated", payload)
+
+
+def _resolve_pending_meetup_payment(
+    db: Session,
+    payment: dict[str, Any],
+    *,
+    status: Literal["declined", "expired", "cancelled"],
+    now: datetime,
+    request: Request | None,
+    actor_type: Literal["user", "system"],
+    actor_id: str | None,
+) -> None:
+    if payment["funds_reserved"]:
+        credit_wallet(
+            db,
+            str(payment["payer_id"]),
+            int(payment["amount_kobo"]),
+            transaction_type="meetup-payment-reservation-released",
+            description=f"Reserved meetup payment returned after proposal {status}",
+        )
+
+    updated = db.execute(
+        text(
+            """
+            UPDATE meetup_payments
+            SET status = :status, funds_reserved = FALSE, resolved_at = :now, updated_at = :now
+            WHERE id = :id AND status = 'proposed'
+            """
+        ),
+        {"id": payment["id"], "status": status, "now": now},
+    )
+    if updated.rowcount != 1:
+        raise ApiException("PAYMENT_NOT_PROPOSED", "This proposal is no longer awaiting a response.", 409)
+
+    record_audit_event(
+        db,
+        request,
+        event_type=f"meetup_payment.{status}",
+        actor_type=actor_type,
+        actor_id=actor_id,
+        subject_account_id=str(payment["payer_id"]),
+        outcome="success",
+        metadata={"paymentId": str(payment["id"]), "amountKobo": int(payment["amount_kobo"])},
+    )
+    payment.update(status=status, funds_reserved=False, resolved_at=now)
+    _enqueue_meetup_event(db, _meetup_response(payment))
+
+
+def expire_pending_meetup_payments(
+    db: Session,
+    *,
+    limit: int = 25,
+    now: datetime | None = None,
+) -> int:
+    if not 1 <= limit <= 100:
+        raise ValueError("The worker limit must be between 1 and 100.")
+    current_time = now or _now()
+    suffix = " FOR UPDATE SKIP LOCKED" if db.get_bind().dialect.name != "sqlite" else ""
+    rows = db.execute(
+        text(
+            """
+            SELECT id, payer_id, recipient_id, payer_name, recipient_name,
+                   amount_kobo, status, funds_reserved, expires_at, created_at, resolved_at
+            FROM meetup_payments
+            WHERE status = 'proposed' AND funds_reserved = TRUE AND expires_at <= :now
+            ORDER BY expires_at, id
+            LIMIT :limit
+            """
+            + suffix
+        ),
+        {"now": current_time, "limit": limit},
+    ).mappings().all()
+    for row in rows:
+        _resolve_pending_meetup_payment(
+            db,
+            dict(row),
+            status="expired",
+            now=current_time,
+            request=None,
+            actor_type="system",
+            actor_id=None,
+        )
+    if rows:
+        db.commit()
+    return len(rows)
 
 
 @router.get(
@@ -1037,7 +1134,7 @@ def list_meetup_payments(
         text(
             """
             SELECT id, payer_id, recipient_id, payer_name, recipient_name,
-                   amount_kobo, status, created_at, resolved_at
+                   amount_kobo, status, expires_at, created_at, resolved_at
             FROM meetup_payments
             WHERE payer_id = :account_id OR recipient_id = :account_id
             ORDER BY created_at DESC, id
@@ -1078,24 +1175,52 @@ def accept_meetup_payment(
         raise ApiException("PAYMENT_ACTION_FORBIDDEN", "Only the recipient can accept this proposal.", 403)
     if payment["status"] != "proposed":
         raise ApiException("PAYMENT_NOT_PROPOSED", "This proposal is no longer awaiting acceptance.", 409)
-    debit_wallet(
-        db,
-        str(payment["payer_id"]),
-        int(payment["amount_kobo"]),
-        transaction_type="meetup-payment-held",
-        description=f"Meetup payment held for {payment['recipient_name']}",
-    )
     now = _now()
-    db.execute(
+    if (
+        payment["funds_reserved"]
+        and payment["expires_at"] is not None
+        and payment["expires_at"] <= now
+    ):
+        _resolve_pending_meetup_payment(
+            db,
+            payment,
+            status="expired",
+            now=now,
+            request=request,
+            actor_type="system",
+            actor_id=None,
+        )
+        db.commit()
+        raise ApiException("PAYMENT_EXPIRED", "This proposal expired and the reserved funds were returned.", 409)
+    if not payment["funds_reserved"]:
+        try:
+            debit_wallet(
+                db,
+                str(payment["payer_id"]),
+                int(payment["amount_kobo"]),
+                transaction_type="meetup-payment-held",
+                description=f"Meetup payment held for {payment['recipient_name']}",
+            )
+        except ApiException as exc:
+            if exc.code != "INSUFFICIENT_BALANCE":
+                raise
+            raise ApiException(
+                "PAYER_INSUFFICIENT_BALANCE",
+                "The payer no longer has enough wallet balance to fund this older proposal.",
+                409,
+            ) from exc
+    updated = db.execute(
         text(
             """
             UPDATE meetup_payments
-            SET status = 'held', updated_at = :now
+            SET status = 'held', funds_reserved = FALSE, updated_at = :now
             WHERE id = :id AND status = 'proposed'
             """
         ),
         {"id": payment_id, "now": now},
     )
+    if updated.rowcount != 1:
+        raise ApiException("PAYMENT_NOT_PROPOSED", "This proposal is no longer awaiting acceptance.", 409)
     record_audit_event(
         db,
         request,
@@ -1106,7 +1231,7 @@ def accept_meetup_payment(
         outcome="success",
         metadata={"paymentId": payment_id, "amountKobo": int(payment["amount_kobo"])},
     )
-    payment["status"] = "held"
+    payment.update(status="held", funds_reserved=False)
     _enqueue_meetup_event(db, _meetup_response(payment))
     db.commit()
     return _meetup_response(payment)
@@ -1129,28 +1254,77 @@ def decline_meetup_payment(
     if payment["status"] != "proposed":
         raise ApiException("PAYMENT_NOT_PROPOSED", "This proposal is no longer awaiting acceptance.", 409)
     now = _now()
-    db.execute(
-        text(
-            """
-            UPDATE meetup_payments
-            SET status = 'declined', resolved_at = :now, updated_at = :now
-            WHERE id = :id AND status = 'proposed'
-            """
-        ),
-        {"id": payment_id, "now": now},
-    )
-    record_audit_event(
+    if (
+        payment["funds_reserved"]
+        and payment["expires_at"] is not None
+        and payment["expires_at"] <= now
+    ):
+        _resolve_pending_meetup_payment(
+            db,
+            payment,
+            status="expired",
+            now=now,
+            request=request,
+            actor_type="system",
+            actor_id=None,
+        )
+        db.commit()
+        raise ApiException("PAYMENT_EXPIRED", "This proposal expired and the reserved funds were returned.", 409)
+    _resolve_pending_meetup_payment(
         db,
-        request,
-        event_type="meetup_payment.declined",
+        payment,
+        status="declined",
+        now=now,
+        request=request,
         actor_type="user",
         actor_id=account.account_id,
-        subject_account_id=str(payment["payer_id"]),
-        outcome="success",
-        metadata={"paymentId": payment_id},
     )
-    payment.update(status="declined", resolved_at=now)
-    _enqueue_meetup_event(db, _meetup_response(payment))
+    db.commit()
+    return _meetup_response(payment)
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/cancel",
+    response_model=MeetupPaymentResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def cancel_meetup_payment(
+    payment_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> MeetupPaymentResponse:
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["payer_id"] != account.account_id:
+        raise ApiException("PAYMENT_ACTION_FORBIDDEN", "Only the payer can cancel this proposal.", 403)
+    if payment["status"] != "proposed":
+        raise ApiException("PAYMENT_NOT_PROPOSED", "This proposal is no longer awaiting a response.", 409)
+    now = _now()
+    if (
+        payment["funds_reserved"]
+        and payment["expires_at"] is not None
+        and payment["expires_at"] <= now
+    ):
+        _resolve_pending_meetup_payment(
+            db,
+            payment,
+            status="expired",
+            now=now,
+            request=request,
+            actor_type="system",
+            actor_id=None,
+        )
+        db.commit()
+        raise ApiException("PAYMENT_EXPIRED", "This proposal expired and the reserved funds were returned.", 409)
+    _resolve_pending_meetup_payment(
+        db,
+        payment,
+        status="cancelled",
+        now=now,
+        request=request,
+        actor_type="user",
+        actor_id=account.account_id,
+    )
     db.commit()
     return _meetup_response(payment)
 

@@ -32,7 +32,6 @@ export function PayoutPage() {
 
   const [amount, setAmount] = useState('')
   const [requesting, setRequesting] = useState(false)
-  const [payoutError, setPayoutError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!bankAccount) return
@@ -60,7 +59,6 @@ export function PayoutPage() {
   }
 
   async function handleRequestPayout() {
-    setPayoutError(null)
     setRequesting(true)
     try {
       await requestPayout(Number(amount))
@@ -70,7 +68,13 @@ export function PayoutPage() {
       showToast({ title: 'Payout requested', description: "We'll send it to your bank account.", variant: 'success' })
       setAmount('')
     } catch (err) {
-      setPayoutError(err instanceof ApiError ? err.message : 'Could not request a payout. Try again.')
+      showToast({
+        title: err instanceof ApiError && err.code === 'INSUFFICIENT_BALANCE'
+          ? 'Insufficient wallet balance'
+          : 'Could not request a payout',
+        description: err instanceof ApiError ? err.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setRequesting(false)
     }
@@ -160,7 +164,6 @@ export function PayoutPage() {
           <Field id="payout-amount" label="Amount (₦)">
             <Input id="payout-amount" type="number" min={100} value={amount} onChange={(event) => setAmount(event.target.value)} />
           </Field>
-          {payoutError && <p role="alert" className="text-sm font-medium text-danger">{payoutError}</p>}
           <Button loading={requesting} disabled={!amount || Number(amount) <= 0} onClick={handleRequestPayout}>
             Request payout
           </Button>

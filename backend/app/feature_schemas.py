@@ -132,9 +132,19 @@ class MeetupPaymentResponse(BaseModel):
     to_id: str = Field(serialization_alias="toId")
     to_name: str = Field(serialization_alias="toName")
     amount_naira: int = Field(serialization_alias="amountNaira")
-    status: Literal["proposed", "held", "released", "refunded", "declined", "disputed"]
+    status: Literal[
+        "proposed",
+        "held",
+        "released",
+        "refunded",
+        "declined",
+        "disputed",
+        "expired",
+        "cancelled",
+    ]
     created_at: datetime = Field(serialization_alias="createdAt")
     resolved_at: datetime | None = Field(default=None, serialization_alias="resolvedAt")
+    expires_at: datetime | None = Field(default=None, serialization_alias="expiresAt")
 
 
 class LiveStreamStartRequest(BaseModel):

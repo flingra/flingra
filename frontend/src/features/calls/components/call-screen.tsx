@@ -356,7 +356,11 @@ export function CallScreen({
       await proposePaymentInChat(thread.id, profile.id, profile.displayName, Number(paymentAmount))
       setPaymentDialogOpen(false)
       setPaymentAmount('')
-      showToast({ title: 'Proposal sent', description: `Waiting for ${profile.displayName} to respond.`, variant: 'success' })
+      showToast({
+        title: 'Proposal sent',
+        description: `Funds are reserved while ${profile.displayName} considers it. They return if she declines, you cancel, or it expires.`,
+        variant: 'success',
+      })
     } catch (error) {
       showToast({
         title: 'Could not send proposal',
@@ -656,7 +660,7 @@ export function CallScreen({
       open={paymentDialogOpen}
       onClose={() => setPaymentDialogOpen(false)}
       title={`Propose a payment to ${profile.displayName}`}
-      description="She has to accept before anything is charged — nothing moves until she agrees."
+      description="Funds are reserved from your wallet while she considers the proposal. If she declines, you cancel, or it expires in 7 days, they return to your wallet."
     >
       <div className="flex flex-col gap-4">
         <Field id="call-payment-amount" label="Amount (₦)">

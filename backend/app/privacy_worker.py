@@ -13,6 +13,7 @@ from app.config import Settings, get_settings
 from app.database import get_engine
 from app.errors import ServiceUnavailable
 from app.routes.calls import process_call_lifecycle
+from app.routes.chat import expire_pending_meetup_payments
 from app.routes.livestreams import process_live_stream_lifecycle
 
 logger = logging.getLogger("uvicorn.error")
@@ -125,7 +126,17 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
             "safety_blocks": ("blocker_id", "blocked_id", "created_at"),
             "safety_reports": ("id", "reporter_id", "target_account_id", "reason", "description", "status", "created_at"),
             "received_gifts": ("id", "recipient_id", "sender_id", "gift_type_id", "value_kobo", "redeemed", "created_at"),
-            "meetup_payments": ("id", "payer_id", "recipient_id", "amount_kobo", "status", "created_at", "resolved_at"),
+            "meetup_payments": (
+                "id",
+                "payer_id",
+                "recipient_id",
+                "amount_kobo",
+                "status",
+                "funds_reserved",
+                "expires_at",
+                "created_at",
+                "resolved_at",
+            ),
             "referral_rewards": (
                 "referred_account_id",
                 "referrer_account_id",
@@ -386,6 +397,12 @@ def main() -> None:
     while True:
         with Session(engine, expire_on_commit=False) as db:
             processed = process_privacy_requests(db, settings, limit=args.limit)
+            expired_meetup_payments = 0
+            try:
+                expired_meetup_payments = expire_pending_meetup_payments(db, limit=args.limit)
+            except SQLAlchemyError:
+                db.rollback()
+                logger.exception("Meetup proposal expiry worker failed.")
             calls_processed = 0
             streams_processed = 0
             try:
@@ -397,8 +414,9 @@ def main() -> None:
             except ServiceUnavailable as exc:
                 logger.error("Livestream lifecycle worker failed: %s", exc.message)
         logger.info(
-            "Background worker completed: privacy_requests=%d calls=%d livestreams=%d",
+            "Background worker completed: privacy_requests=%d meetup_proposals_expired=%d calls=%d livestreams=%d",
             processed,
+            expired_meetup_payments,
             calls_processed,
             streams_processed,
         )

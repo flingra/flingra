@@ -1,8 +1,11 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
 from app.dependencies import db_session
+from app.routes.chat import expire_pending_meetup_payments
+from app.wallet import debit_wallet
 from test_admin_audit import admin_login, seed_admin, set_admin_role
 from test_discovery import _create_candidate, _create_viewer
 
@@ -10,6 +13,75 @@ from test_discovery import _create_candidate, _create_viewer
 def _session(client):
     generator = client.app.dependency_overrides[db_session]()
     return next(generator), generator
+
+
+def _create_payment_context(client, monkeypatch, balance_kobo: int):
+    payer_id = _create_viewer(client, monkeypatch)
+    recipient_id = _create_candidate(client)
+    csrf = client.cookies["flingra_csrf"]
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("INSERT INTO wallet_accounts (account_id, balance_kobo) VALUES (:id, :balance)"),
+            {"id": payer_id, "balance": balance_kobo},
+        )
+        db.commit()
+        session_id = db.execute(
+            text("SELECT id FROM sessions WHERE account_id = :account_id"),
+            {"account_id": payer_id},
+        ).scalar_one()
+    finally:
+        generator.close()
+
+    interest = client.post(
+        "/chat/interests",
+        headers={"X-CSRF-Token": csrf},
+        json={"targetId": recipient_id},
+    )
+    assert interest.status_code == 201
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE sessions SET account_id = :recipient_id WHERE id = :session_id"),
+            {"recipient_id": recipient_id, "session_id": session_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+    accepted = client.post(
+        f"/chat/interests/{interest.json()['id']}/accept",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert accepted.status_code == 200
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE sessions SET account_id = :payer_id WHERE id = :session_id"),
+            {"payer_id": payer_id, "session_id": session_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    thread = client.post(
+        "/chat/threads",
+        headers={"X-CSRF-Token": csrf},
+        json={"otherId": recipient_id},
+    )
+    assert thread.status_code == 200
+    return payer_id, recipient_id, csrf, session_id, thread.json()["id"]
+
+
+def _set_session_account(client, session_id: str, account_id: str) -> None:
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE sessions SET account_id = :account_id WHERE id = :session_id"),
+            {"account_id": account_id, "session_id": session_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
 
 
 def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, monkeypatch) -> None:
@@ -110,7 +182,14 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": payer_id},
-        ).scalar_one() == 250000
+        ).scalar_one() == 130000
+        debit_wallet(
+            db,
+            payer_id,
+            130000,
+            transaction_type="test-spend",
+            description="Spend the remaining available balance.",
+        )
         db.execute(
             text("UPDATE sessions SET account_id = :recipient_id WHERE id = :session_id"),
             {"recipient_id": recipient_id, "session_id": session_id},
@@ -130,7 +209,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": payer_id},
-        ).scalar_one() == 130000
+        ).scalar_one() == 0
         latest_event = db.execute(
             text(
                 """
@@ -189,7 +268,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": payer_id},
-        ).scalar_one() == 250000
+        ).scalar_one() == 120000
         assert db.execute(
             text("SELECT status FROM meetup_payments WHERE id = :id"),
             {"id": payment_id},
@@ -232,7 +311,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": payer_id},
-        ).scalar_one() == 200000
+        ).scalar_one() == 70000
     finally:
         generator.close()
 
@@ -258,7 +337,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": payer_id},
-        ).scalar_one() == 200000
+        ).scalar_one() == 70000
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": recipient_id},
@@ -268,7 +347,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
                 """
                 SELECT amount_kobo FROM wallet_transactions
                 WHERE account_id = :account_id
-                  AND transaction_type = 'meetup-payment-held'
+                  AND transaction_type = 'meetup-payment-reserved'
                   AND amount_kobo = -50000
                 """
             ),
@@ -285,5 +364,252 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
             ),
             {"account_id": recipient_id},
         ).scalar_one() == 50000
+    finally:
+        generator.close()
+
+
+def test_meetup_proposal_reservation_fails_atomically_without_enough_funds(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    payer_id, _, csrf, _, thread_id = _create_payment_context(client, monkeypatch, 49999)
+
+    proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+
+    assert proposal.status_code == 409
+    assert proposal.json()["error"]["code"] == "INSUFFICIENT_BALANCE"
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 49999
+        assert db.execute(text("SELECT COUNT(*) FROM meetup_payments")).scalar_one() == 0
+        assert db.execute(text("SELECT COUNT(*) FROM chat_messages WHERE payment_id IS NOT NULL")).scalar_one() == 0
+    finally:
+        generator.close()
+
+
+def test_meetup_reservation_is_returned_on_cancel_and_decline(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    payer_id, recipient_id, csrf, session_id, thread_id = _create_payment_context(
+        client,
+        monkeypatch,
+        200000,
+    )
+
+    cancelled_proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+    assert cancelled_proposal.status_code == 201
+    cancelled_id = cancelled_proposal.json()["id"]
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 150000
+    finally:
+        generator.close()
+
+    cancelled = client.post(
+        f"/chat/meetup-payments/{cancelled_id}/cancel",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert cancelled.json()["expiresAt"] is not None
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 200000
+    finally:
+        generator.close()
+
+    declined_proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+    assert declined_proposal.status_code == 201
+    declined_id = declined_proposal.json()["id"]
+    _set_session_account(client, session_id, recipient_id)
+    declined = client.post(
+        f"/chat/meetup-payments/{declined_id}/decline",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert declined.status_code == 200
+    assert declined.json()["status"] == "declined"
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 200000
+        assert db.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM wallet_transactions
+                WHERE account_id = :id
+                  AND transaction_type = 'meetup-payment-reservation-released'
+                """
+            ),
+            {"id": payer_id},
+        ).scalar_one() == 2
+    finally:
+        generator.close()
+
+
+def test_meetup_reservation_expires_and_is_returned_once(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    payer_id, _, csrf, _, thread_id = _create_payment_context(client, monkeypatch, 100000)
+    proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+    assert proposal.status_code == 201
+    payment_id = proposal.json()["id"]
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE meetup_payments SET expires_at = :expires_at WHERE id = :id"),
+            {"id": payment_id, "expires_at": now - timedelta(seconds=1)},
+        )
+        db.commit()
+        assert expire_pending_meetup_payments(db, now=now) == 1
+        assert expire_pending_meetup_payments(db, now=now) == 0
+        status, funds_reserved = db.execute(
+            text("SELECT status, funds_reserved FROM meetup_payments WHERE id = :id"),
+            {"id": payment_id},
+        ).one()
+        assert (status, funds_reserved) == ("expired", 0)
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 100000
+    finally:
+        generator.close()
+
+
+def test_legacy_unreserved_proposal_still_debits_payer_on_accept(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    payer_id, recipient_id, csrf, session_id, thread_id = _create_payment_context(
+        client,
+        monkeypatch,
+        100000,
+    )
+    payment_id = "legacy-meetup-payment"
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO meetup_payments (
+                    id, thread_id, payer_id, recipient_id, payer_name, recipient_name,
+                    amount_kobo, status, funds_reserved, expires_at, created_at, updated_at
+                )
+                VALUES (
+                    :id, :thread_id, :payer_id, :recipient_id, 'Payer', 'Recipient',
+                    50000, 'proposed', FALSE, NULL, :now, :now
+                )
+                """
+            ),
+            {
+                "id": payment_id,
+                "thread_id": thread_id,
+                "payer_id": payer_id,
+                "recipient_id": recipient_id,
+                "now": datetime.now(UTC).replace(tzinfo=None),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    _set_session_account(client, session_id, recipient_id)
+    accepted = client.post(
+        f"/chat/meetup-payments/{payment_id}/accept",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "held"
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 50000
+        assert db.execute(
+            text(
+                """
+                SELECT amount_kobo FROM wallet_transactions
+                WHERE account_id = :id AND transaction_type = 'meetup-payment-held'
+                """
+            ),
+            {"id": payer_id},
+        ).scalar_one() == -50000
+    finally:
+        generator.close()
+
+
+def test_legacy_unreserved_accept_error_identifies_payer_balance(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    payer_id, recipient_id, csrf, session_id, thread_id = _create_payment_context(
+        client,
+        monkeypatch,
+        25000,
+    )
+    payment_id = "legacy-unfunded-meetup-payment"
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO meetup_payments (
+                    id, thread_id, payer_id, recipient_id, payer_name, recipient_name,
+                    amount_kobo, status, funds_reserved, expires_at, created_at, updated_at
+                )
+                VALUES (
+                    :id, :thread_id, :payer_id, :recipient_id, 'Payer', 'Recipient',
+                    50000, 'proposed', FALSE, NULL, :now, :now
+                )
+                """
+            ),
+            {
+                "id": payment_id,
+                "thread_id": thread_id,
+                "payer_id": payer_id,
+                "recipient_id": recipient_id,
+                "now": datetime.now(UTC).replace(tzinfo=None),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    _set_session_account(client, session_id, recipient_id)
+    accepted = client.post(
+        f"/chat/meetup-payments/{payment_id}/accept",
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert accepted.status_code == 409
+    assert accepted.json()["error"]["code"] == "PAYER_INSUFFICIENT_BALANCE"
+    assert "payer" in accepted.json()["error"]["message"].lower()
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 25000
     finally:
         generator.close()

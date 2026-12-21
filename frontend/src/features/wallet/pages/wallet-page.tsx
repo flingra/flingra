@@ -13,6 +13,7 @@ import { useToast } from '@/components/ui/toast'
 import { formatNaira } from '@/lib/utils'
 import {
   acceptMeetupPayment,
+  cancelMeetupPayment,
   confirmMeetupPayment,
   declineMeetupPayment,
   fundWallet,
@@ -38,6 +39,8 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
   payout: 'Payout',
   'payout-refund': 'Payout refund',
   'admin-adjustment': 'Account adjustment',
+  'meetup-payment-reserved': 'Meetup payment reserved',
+  'meetup-payment-reservation-released': 'Meetup payment reservation returned',
   'meetup-payment-held': 'Meetup payment held',
   'meetup-payment-released': 'Meetup payment released',
   'meetup-payment-refunded': 'Meetup payment refunded',
@@ -70,7 +73,7 @@ export function WalletPage() {
 
   const [resolving, setResolving] = useState<{
     id: string
-    action: 'accept' | 'decline' | 'confirm' | 'refund'
+    action: 'accept' | 'decline' | 'cancel' | 'confirm' | 'refund'
   } | null>(null)
 
   const { data: balance, isLoading: balanceLoading } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
@@ -164,6 +167,23 @@ export function WalletPage() {
     }
   }
 
+  async function handleCancelMeetup(paymentId: string) {
+    setResolving({ id: paymentId, action: 'cancel' })
+    try {
+      await cancelMeetupPayment(paymentId)
+      await refreshWallet()
+      showToast({ title: 'Proposal cancelled', description: 'The reserved funds were returned to your wallet.', variant: 'info' })
+    } catch (error) {
+      showToast({
+        title: 'Could not cancel proposal',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setResolving(null)
+    }
+  }
+
   async function handleFund(amountNaira: number) {
     setError(null)
     setFunding(true)
@@ -251,8 +271,8 @@ export function WalletPage() {
         <div className="mt-8">
           <h2 className="text-lg font-bold text-ink-900">Meetup payments</h2>
           <p className="mt-1 text-sm text-ink-500">
-            A proposal only charges once she accepts it. Accepted amounts stay held until you both confirm the meetup
-            happened, then funds release.
+            Proposed amounts are reserved immediately and returned if declined, cancelled, or expired. Accepted amounts
+            stay held until the meetup is confirmed or disputed.
           </p>
           <ul className="mt-3 flex flex-col gap-3">
             {meetupPayments.map((payment) => {
@@ -311,7 +331,18 @@ export function WalletPage() {
                     </div>
                   )}
                   {payment.status === 'proposed' && !amIRecipient && (
-                    <p className="mt-3 text-xs font-medium text-ink-400">Waiting for {counterpart} to respond.</p>
+                    <div className="mt-3 flex items-center justify-between gap-3">
+                      <p className="text-xs font-medium text-ink-400">Funds reserved; waiting for {counterpart}.</p>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        loading={isResolvingPayment && resolving?.action === 'cancel'}
+                        disabled={isResolvingPayment}
+                        onClick={() => handleCancelMeetup(payment.id)}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
                   )}
                   {payment.status === 'held' && (
                     <div className="mt-3 flex gap-2">

@@ -100,6 +100,13 @@ export async function declineMeetupPayment(paymentId: string): Promise<void> {
   })
 }
 
+export async function cancelMeetupPayment(paymentId: string): Promise<MeetupPayment> {
+  return apiRequest<MeetupPayment>(`/chat/meetup-payments/${encodeURIComponent(paymentId)}/cancel`, {
+    method: 'POST',
+    headers: await ensureCsrfHeaders(),
+  })
+}
+
 export async function confirmMeetupPayment(paymentId: string): Promise<MeetupPayment> {
   return apiRequest<MeetupPayment>(`/chat/meetup-payments/${encodeURIComponent(paymentId)}/release`, {
     method: 'POST',
