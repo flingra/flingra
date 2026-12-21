@@ -101,7 +101,7 @@ def _visible_profile_rows(
         db.execute(
             text(
                 f"""
-                SELECT a.id, a.date_of_birth,
+                SELECT a.id, a.date_of_birth, a.gender,
                        p.username, p.display_name, p.bio, p.photos, p.videos, p.age_range, p.area,
                        p.latitude, p.longitude, p.live_latitude, p.live_longitude,
                        p.location_shared_at, p.interests, p.discoverable_by,
@@ -240,6 +240,7 @@ def _profile_coordinates(row: dict[str, Any]) -> tuple[float | None, float | Non
 def _member_profile(
     row: dict[str, Any],
     distance_km: float | None,
+    viewer_gender: str,
     *,
     include_video_previews: bool = False,
 ) -> DiscoveryProfileResponse:
@@ -272,6 +273,7 @@ def _member_profile(
         discoverable_by=row["discoverable_by"],
         wants_to_discover=row["wants_to_discover"],
         identity=row["identity"],
+        can_call=not (viewer_gender == "woman" and row["gender"] == "man"),
         show_identity=bool(row["show_identity"]),
         subscription_tier=_effective_subscription_tier(row["subscription_tier"], row["vip_expires_at"]),
         is_demo=row["demo_cohort_id"] is not None,
@@ -282,9 +284,10 @@ def _viewer_profile(db: Session, account_id: str) -> dict[str, Any]:
     row = db.execute(
         text(
             """
-            SELECT identity, subscription_tier, vip_expires_at, latitude, longitude
-            FROM profiles
-            WHERE account_id = :account_id
+            SELECT a.gender, p.identity, p.subscription_tier, p.vip_expires_at, p.latitude, p.longitude
+            FROM profiles p
+            JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
             """
         ),
         {"account_id": account_id},
@@ -829,7 +832,7 @@ def get_discovery_feed(
             _effective_subscription_tier(row["subscription_tier"], row["vip_expires_at"]) == "vip"
         )
         distance_waived = viewer_is_vip and target_is_vip
-        candidate = _member_profile(row, distance)
+        candidate = _member_profile(row, distance, viewer["gender"])
         all_matching_candidates.append(candidate)
         if (
             max_distance_km is not None
@@ -916,4 +919,4 @@ def get_discoverable_profile(
         outcome="success",
     )
     db.commit()
-    return _member_profile(row, distance, include_video_previews=True)
+    return _member_profile(row, distance, viewer["gender"], include_video_previews=True)

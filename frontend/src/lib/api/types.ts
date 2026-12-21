@@ -41,6 +41,7 @@ export interface MemberProfile {
   discoverableBy: AudiencePreference
   wantsToDiscover: AudiencePreference
   identity: 'man' | 'woman' | 'private'
+  canCall?: boolean
   showIdentity: boolean
   subscriptionTier: SubscriptionTier
   isDemo?: boolean

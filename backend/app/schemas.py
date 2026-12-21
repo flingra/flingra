@@ -226,6 +226,7 @@ class DiscoveryProfileResponse(BaseModel):
     discoverable_by: AudiencePreference = Field(serialization_alias="discoverableBy")
     wants_to_discover: AudiencePreference = Field(serialization_alias="wantsToDiscover")
     identity: Literal["man", "woman", "private"]
+    can_call: bool = Field(serialization_alias="canCall")
     show_identity: bool = Field(serialization_alias="showIdentity")
     subscription_tier: Literal["free", "vip"] = Field(serialization_alias="subscriptionTier")
     is_demo: bool = Field(default=False, serialization_alias="isDemo")

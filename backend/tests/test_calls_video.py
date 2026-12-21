@@ -216,6 +216,62 @@ def test_call_credit_purchase_and_server_billed_call_lifecycle(api_client, monke
         generator.close()
 
 
+def test_women_cannot_call_men_even_when_profile_identity_is_changed(api_client) -> None:
+    client, _ = api_client
+    caller_id = _create_candidate(
+        client,
+        username="woman-caller",
+        identity="woman",
+        discoverable_by="everyone",
+        wants_to_discover="everyone",
+    )
+    target_id = _create_candidate(
+        client,
+        username="man-target",
+        identity="man",
+        discoverable_by="everyone",
+        wants_to_discover="everyone",
+    )
+    caller = _login_as_candidate(client, caller_id)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE profiles SET identity = 'man' WHERE account_id = :account_id"),
+            {"account_id": caller_id},
+        )
+        db.execute(
+            text("UPDATE profiles SET identity = 'woman' WHERE account_id = :account_id"),
+            {"account_id": target_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    profile = caller.get(f"/profiles/{target_id}")
+    assert profile.status_code == 200, profile.json()
+    assert profile.json()["canCall"] is False
+
+    response = caller.post(
+        "/calls",
+        headers={
+            "X-CSRF-Token": caller.cookies["flingra_csrf"],
+            "Idempotency-Key": "woman-calling-man-0001",
+        },
+        json={"targetId": target_id, "callType": "audio"},
+    )
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CALL_NOT_ALLOWED"
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT COUNT(*) FROM call_sessions WHERE caller_id = :caller_id"),
+            {"caller_id": caller_id},
+        ).scalar_one() == 0
+    finally:
+        generator.close()
+    caller.close()
+
+
 def test_call_lifecycle_ends_stale_connecting_calls(api_client, monkeypatch) -> None:
     client, _ = api_client
     caller_id = _create_viewer(client, monkeypatch)

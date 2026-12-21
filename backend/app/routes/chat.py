@@ -117,8 +117,9 @@ def _discoverable_target(
     viewer = db.execute(
         text(
             """
-            SELECT p.identity, p.subscription_tier, p.vip_expires_at, p.display_name
+            SELECT a.gender, p.identity, p.subscription_tier, p.vip_expires_at, p.display_name
             FROM profiles p
+            JOIN accounts a ON a.id = p.account_id
             WHERE p.account_id = :account_id
             """
         ),
@@ -137,7 +138,7 @@ def _discoverable_target(
         raise ApiException("PROFILE_NOT_FOUND", "This member is unavailable.", 404)
     target = rows[0]
     viewer_tier = _effective_subscription_tier(viewer["subscription_tier"], viewer["vip_expires_at"])
-    target_profile = _member_profile(target, None)
+    target_profile = _member_profile(target, None, viewer["gender"])
     if target_profile.subscription_tier == "vip" and viewer_tier != "vip":
         raise ApiException("VIP_REQUIRED", "Upgrade to VIP to message this member.", 403)
     return dict(viewer), target_profile.model_dump(by_alias=False)

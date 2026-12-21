@@ -21,15 +21,21 @@ def _visible_rows(
     account: dict[str, Any],
     db: Session,
     settings: Settings,
-) -> list[dict[str, Any]]:
+) -> tuple[str, list[dict[str, Any]]]:
     _require_discovery_ready(account)
     viewer = db.execute(
-        text("SELECT identity FROM profiles WHERE account_id = :account_id"),
+        text(
+            """
+            SELECT a.gender, p.identity
+            FROM profiles p JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
+            """
+        ),
         {"account_id": account.account_id},
     ).mappings().first()
     if viewer is None:
         raise ApiException("NO_PROFILE", "Finish onboarding before browsing members.", 404)
-    return _visible_profile_rows(
+    return viewer["gender"], _visible_profile_rows(
         db,
         account.account_id,
         viewer["identity"],
@@ -43,11 +49,11 @@ def list_vip_profiles(
     db: DbSession,
     settings: SettingsDependency,
 ) -> list[dict[str, Any]]:
-    rows = _visible_rows(account, db, settings)
+    viewer_gender, rows = _visible_rows(account, db, settings)
     return [
         profile.model_dump(by_alias=True)
         for row in rows
-        if (profile := _member_profile(row, None)).subscription_tier == "vip"
+        if (profile := _member_profile(row, None, viewer_gender)).subscription_tier == "vip"
     ]
 
 
@@ -57,7 +63,7 @@ def list_nearby_videos(
     db: DbSession,
     settings: SettingsDependency,
 ) -> list[dict[str, str]]:
-    rows = _visible_rows(account, db, settings)
+    _, rows = _visible_rows(account, db, settings)
     videos: list[dict[str, str]] = []
     for row in rows:
         profile_videos = json.loads(row["videos"]) if isinstance(row["videos"], str) else row["videos"]

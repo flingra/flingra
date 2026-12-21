@@ -569,6 +569,19 @@ def start_call(
     if not targets:
         raise ApiException("PROFILE_NOT_FOUND", "This member is unavailable.", 404)
     target = targets[0]
+    genders = db.execute(
+        text(
+            """
+            SELECT caller.gender AS caller_gender, target.gender AS target_gender
+            FROM accounts caller
+            JOIN accounts target ON target.id = :target_id
+            WHERE caller.id = :caller_id
+            """
+        ),
+        {"caller_id": account.account_id, "target_id": body.target_id},
+    ).mappings().one()
+    if genders["caller_gender"] == "woman" and genders["target_gender"] == "man":
+        raise ApiException("CALL_NOT_ALLOWED", "Women cannot call men.", 403)
     target_tier = _effective_subscription_tier(target["subscription_tier"], target["vip_expires_at"])
     viewer_tier = _effective_subscription_tier(viewer["subscription_tier"], viewer["vip_expires_at"])
     if target_tier == "vip" and viewer_tier != "vip":

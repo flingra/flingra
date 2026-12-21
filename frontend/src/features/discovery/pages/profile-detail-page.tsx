@@ -387,12 +387,16 @@ export function ProfileDetailPage() {
                     <HeartHandshake className="size-4" aria-hidden="true" /> Propose a payment
                   </Button>
                 )}
-                <Button variant="outline" loading={startingCallMode === 'voice'} disabled={startingCallMode !== null} onClick={() => handleStartCall('voice')}>
-                  <Phone className="size-4" aria-hidden="true" /> Voice call
-                </Button>
-                <Button variant="outline" loading={startingCallMode === 'video'} disabled={startingCallMode !== null} onClick={() => handleStartCall('video')}>
-                  <VideoIcon className="size-4" aria-hidden="true" /> Video call
-                </Button>
+                {profile.canCall !== false && (
+                  <>
+                    <Button variant="outline" loading={startingCallMode === 'voice'} disabled={startingCallMode !== null} onClick={() => handleStartCall('voice')}>
+                      <Phone className="size-4" aria-hidden="true" /> Voice call
+                    </Button>
+                    <Button variant="outline" loading={startingCallMode === 'video'} disabled={startingCallMode !== null} onClick={() => handleStartCall('video')}>
+                      <VideoIcon className="size-4" aria-hidden="true" /> Video call
+                    </Button>
+                  </>
+                )}
               </>
             )}
             <Button variant="outline" onClick={() => setReportOpen(true)}>
