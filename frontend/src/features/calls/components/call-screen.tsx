@@ -475,184 +475,236 @@ export function CallScreen({
       role="dialog"
       aria-modal="true"
       aria-label={`${mode === 'video' ? 'Video' : 'Voice'} call with ${profile.displayName}`}
-      className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-ink-900 text-white"
+      className="fixed inset-0 z-50 flex flex-col items-center justify-between overflow-hidden bg-[#080808] text-white"
     >
       {mode === 'video' && remoteVideoTrack && (
         <div ref={remoteVideoRef} className="absolute inset-0 size-full [&_video]:size-full [&_video]:object-cover" />
       )}
-      {mode === 'video' && !remoteVideoTrack && profile.photos[0] && (
+      {!remoteVideoTrack && profile.photos[0] && (
         <div
-          className="absolute inset-0 scale-110 bg-cover bg-center opacity-50 blur-xl"
+          className={`absolute inset-0 scale-110 bg-cover bg-center ${mode === 'video' ? 'opacity-45 blur-xl' : 'opacity-35 blur-2xl'}`}
           style={{ backgroundImage: `url(${profile.photos[0]})` }}
           aria-hidden="true"
         />
       )}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/60" aria-hidden="true" />
+      {mode === 'voice' && (
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(255,140,100,0.18),transparent_32%),radial-gradient(circle_at_50%_100%,rgba(255,90,60,0.12),transparent_38%),#080808]" aria-hidden="true" />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-transparent to-black/75" aria-hidden="true" />
 
       {sharingScreen && (
-        <div className="absolute left-1/2 top-4 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-primary-500 px-3 py-1 text-xs font-semibold">
+        <div className="absolute left-1/2 top-[max(20px,env(safe-area-inset-top))] z-20 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-primary-500 px-3 py-1.5 text-xs font-semibold shadow-float">
           <MonitorUp className="size-3.5" aria-hidden="true" /> You're sharing your screen
         </div>
       )}
 
-      <div className="relative z-10 flex flex-col items-center gap-3 pt-20">
-        {(!remoteVideoTrack || mode === 'voice') && (
-          <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-28 ring-4 ring-white/20" />
-        )}
-        <p className="text-2xl font-bold">{profile.displayName}</p>
-        <p className="text-sm text-white/70">
-          {connected ? formatElapsed(elapsed) : status === 'connecting' ? mediaError ? 'Media connection failed' : mediaConnected ? 'Waiting for the other member…' : 'Connecting your camera and microphone…' : mode === 'video' ? 'Ringing video call…' : 'Ringing voice call…'}
-        </p>
-        {mediaError && <p role="alert" className="max-w-sm text-center text-sm text-red-200">{mediaError}</p>}
-        {mediaError && (
-          <button
-            type="button"
-            className="rounded-full bg-white/20 px-4 py-2 text-sm font-semibold"
-            onClick={() => setRetryConnection((value) => value + 1)}
-          >
-            Retry media connection
-          </button>
-        )}
+      <header className="relative z-20 flex w-full items-start justify-between px-4 pt-[max(18px,env(safe-area-inset-top))] sm:px-7 sm:pt-6">
+        <div className="rounded-2xl border border-white/10 bg-black/25 px-3 py-2 backdrop-blur-lg">
+          <p className="text-sm font-bold leading-tight">{profile.displayName}</p>
+          <p className="mt-1 text-[11px] font-medium text-white/65">
+            {connected ? `${mode === 'video' ? 'Video' : 'Voice'} · ${formatElapsed(elapsed)}` : status === 'connecting' ? 'Connecting…' : 'Ringing…'}
+          </p>
+        </div>
         {isPayingCaller && callCredits !== undefined && (
           <Link
             to="/credits/shop"
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
-              callCredits <= LOW_CREDIT_WARNING_THRESHOLD ? 'bg-danger/90 text-white hover:bg-danger' : 'bg-white/15 text-white hover:bg-white/25'
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold backdrop-blur-lg transition-colors ${
+              callCredits <= LOW_CREDIT_WARNING_THRESHOLD ? 'border-danger/30 bg-danger/90 text-white' : 'border-white/10 bg-black/25 text-white'
             }`}
           >
             <Coins className="size-3.5" aria-hidden="true" />
-            {callCredits} credit{callCredits === 1 ? '' : 's'} left
+            {callCredits}
           </Link>
         )}
-      </div>
+      </header>
+
+      {mode === 'voice' && (
+        <div className="absolute left-1/2 top-[42%] z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center">
+          <div className="relative mb-7">
+            <div className="absolute inset-[-28px] rounded-full border border-primary-300/20 animate-pulse" />
+            <div className="absolute inset-[-14px] rounded-full border border-white/10" />
+            <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-36 border-4 border-white/20 text-3xl shadow-float" />
+          </div>
+          <p className="text-2xl font-bold sm:text-3xl">{profile.displayName}</p>
+          <p className="mt-2 text-sm font-medium text-white/65">
+            {connected ? formatElapsed(elapsed) : status === 'connecting' ? mediaError ? 'Media connection failed' : mediaConnected ? 'Waiting to connect…' : 'Connecting…' : 'Calling…'}
+          </p>
+        </div>
+      )}
+
+      {mode === 'video' && !remoteVideoTrack && (
+        <div className="absolute left-1/2 top-[42%] z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center text-center">
+          <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-28 border-4 border-white/20 text-2xl shadow-float" />
+          <p className="mt-5 text-2xl font-bold">{profile.displayName}</p>
+          <p className="mt-2 text-sm font-medium text-white/65">
+            {connected ? 'Live' : status === 'connecting' ? 'Setting up your call…' : 'Ringing…'}
+          </p>
+        </div>
+      )}
+
+      {mediaError && (
+        <div className="absolute left-1/2 top-24 z-30 w-[calc(100%-32px)] max-w-sm -translate-x-1/2 rounded-2xl border border-red-300/20 bg-red-950/80 p-3 text-center backdrop-blur-lg">
+          <p role="alert" className="text-sm text-red-100">{mediaError}</p>
+        </div>
+      )}
+      {mediaError && (
+        <button
+          type="button"
+          className="absolute left-1/2 top-40 z-30 -translate-x-1/2 rounded-full border border-white/15 bg-white/15 px-4 py-2 text-sm font-semibold backdrop-blur-lg"
+          onClick={() => setRetryConnection((value) => value + 1)}
+        >
+          Retry media connection
+        </button>
+      )}
 
       {mode === 'video' && localVideoTrack && cameraOn && (
         <div
           ref={localVideoRef}
-          className="absolute bottom-28 right-4 z-10 aspect-video w-28 overflow-hidden rounded-xl border border-white/40 sm:bottom-32 sm:right-8 sm:w-40 [&_video]:size-full [&_video]:object-cover"
+          className="absolute bottom-36 right-4 z-10 aspect-[3/4] w-24 overflow-hidden rounded-2xl border-2 border-white/30 bg-black shadow-float sm:bottom-36 sm:right-8 sm:aspect-video sm:w-44 [&_video]:size-full [&_video]:object-cover"
         />
       )}
 
-      <div className="relative z-10 flex flex-wrap items-center justify-center gap-3 px-4 pb-10 sm:gap-5 sm:pb-12">
-        <button
-          type="button"
-          onClick={() => void toggleMicrophone()}
-          aria-label={muted ? 'Unmute' : 'Mute'}
-          aria-pressed={muted}
-          disabled={!mediaConnected}
-          className={`flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors sm:size-14 ${
-            muted ? 'bg-white text-ink-900' : 'bg-white/15 text-white hover:bg-white/25'
-          }`}
-        >
-          {muted ? <MicOff className="size-5" aria-hidden="true" /> : <Mic className="size-5" aria-hidden="true" />}
-        </button>
-
-        {mode === 'video' && (
-          <button
-            type="button"
-            onClick={() => void toggleCamera()}
-            aria-label={cameraOn ? 'Turn camera off' : 'Turn camera on'}
-            aria-pressed={!cameraOn}
-            disabled={!mediaConnected}
-            className={`flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors sm:size-14 ${
-              !cameraOn ? 'bg-white text-ink-900' : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            {cameraOn ? <Video className="size-5" aria-hidden="true" /> : <VideoOff className="size-5" aria-hidden="true" />}
-          </button>
-        )}
-
-        {mode === 'video' && (
-          <button
-            type="button"
-            onClick={() => void toggleScreenShare()}
-            aria-label={sharingScreen ? 'Stop sharing your screen' : 'Share your screen'}
-            aria-pressed={sharingScreen}
-            disabled={!mediaConnected}
-            className={`flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors sm:size-14 ${
-              sharingScreen ? 'bg-white text-ink-900' : 'bg-white/15 text-white hover:bg-white/25'
-            }`}
-          >
-            {sharingScreen ? <MonitorX className="size-5" aria-hidden="true" /> : <MonitorUp className="size-5" aria-hidden="true" />}
-          </button>
-        )}
-
-        {mode === 'video' && (
-          <div className="relative">
+      <div className="absolute inset-x-0 bottom-0 z-20 flex justify-center pb-[max(18px,env(safe-area-inset-bottom))] sm:pb-8">
+        <div className="flex items-end justify-center gap-2 rounded-[28px] border border-white/10 bg-black/35 px-2 py-2.5 shadow-float backdrop-blur-2xl sm:gap-3 sm:px-3">
+          <div className="flex flex-col items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setGiftPickerOpen((v) => !v)}
-              disabled={!connected}
-              aria-label="Send a gift"
-              aria-pressed={giftPickerOpen}
-              className="flex size-12 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-40 sm:size-14"
+              onClick={() => void toggleMicrophone()}
+              aria-label={muted ? 'Unmute' : 'Mute'}
+              aria-pressed={muted}
+              disabled={!mediaConnected}
+              className={`flex size-11 cursor-pointer items-center justify-center rounded-full transition-all sm:size-12 ${
+                muted ? 'bg-white text-ink-900' : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
             >
-              <Gift className="size-5" aria-hidden="true" />
+              {muted ? <MicOff className="size-5" aria-hidden="true" /> : <Mic className="size-5" aria-hidden="true" />}
             </button>
-            {giftPickerOpen && (
-              <div className="absolute bottom-full left-1/2 mb-3 w-56 -translate-x-1/2 rounded-2xl bg-white p-3 text-ink-900 shadow-float">
-                {ownedGifts.length === 0 ? (
-                  <Link to="/gifts/shop" onClick={() => setGiftPickerOpen(false)} className="block text-sm font-semibold text-primary-600 hover:underline">
-                    You have no gifts. Visit the gift shop →
-                  </Link>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {ownedGifts.map(({ gift, quantity }) => (
-                      <button
-                        key={gift.id}
-                        type="button"
-                        onClick={() => void handleSendGift(gift.id)}
-                        disabled={sendingGiftId !== null}
-                        aria-busy={sendingGiftId === gift.id}
-                        className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        {sendingGiftId === gift.id ? (
-                          <Loader2 className="size-5 animate-spin" aria-hidden="true" />
-                        ) : (
-                          <span className="text-xl">{gift.emoji}</span>
-                        )}
-                        <span className="text-[10px] font-semibold text-ink-500">×{quantity}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <span className="text-[9px] font-semibold text-white/65">{muted ? 'Unmute' : 'Mute'}</span>
           </div>
-        )}
 
-        {canProposePayment && (
-          <button
-            type="button"
-            onClick={() => setPaymentDialogOpen(true)}
-            disabled={!connected}
-            aria-label="Propose a meetup payment"
-            className="flex size-12 cursor-pointer items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25 disabled:cursor-not-allowed disabled:opacity-40 sm:size-14"
-          >
-            <HeartHandshake className="size-5" aria-hidden="true" />
-          </button>
-        )}
+          {mode === 'video' && (
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void toggleCamera()}
+                aria-label={cameraOn ? 'Turn camera off' : 'Turn camera on'}
+                aria-pressed={!cameraOn}
+                disabled={!mediaConnected}
+                className={`flex size-11 cursor-pointer items-center justify-center rounded-full transition-all sm:size-12 ${
+                  !cameraOn ? 'bg-white text-ink-900' : 'bg-white/12 text-white hover:bg-white/20'
+                }`}
+              >
+                {cameraOn ? <Video className="size-5" aria-hidden="true" /> : <VideoOff className="size-5" aria-hidden="true" />}
+              </button>
+              <span className="text-[9px] font-semibold text-white/65">{cameraOn ? 'Camera' : 'Start'}</span>
+            </div>
+          )}
 
-        <button
-          type="button"
-          onClick={() => void hangUp()}
-          aria-label="End call"
-          className="flex size-14 cursor-pointer items-center justify-center rounded-full bg-danger text-white shadow-float transition-colors hover:bg-danger/90 sm:size-16"
-        >
-          <PhoneOff className="size-6" aria-hidden="true" />
-        </button>
+          {mode === 'video' && (
+            <div className="hidden flex-col items-center gap-1.5 sm:flex">
+              <button
+                type="button"
+                onClick={() => void toggleScreenShare()}
+                aria-label={sharingScreen ? 'Stop sharing your screen' : 'Share your screen'}
+                aria-pressed={sharingScreen}
+                disabled={!mediaConnected}
+                className={`flex size-12 cursor-pointer items-center justify-center rounded-full transition-all ${
+                  sharingScreen ? 'bg-white text-ink-900' : 'bg-white/12 text-white hover:bg-white/20'
+                }`}
+              >
+                {sharingScreen ? <MonitorX className="size-5" aria-hidden="true" /> : <MonitorUp className="size-5" aria-hidden="true" />}
+              </button>
+              <span className="text-[9px] font-semibold text-white/65">Share</span>
+            </div>
+          )}
 
-        <button
-          type="button"
-          onClick={() => setSpeakerOn((v) => !v)}
-          aria-label={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
-          aria-pressed={!speakerOn}
-          className={`flex size-12 cursor-pointer items-center justify-center rounded-full transition-colors sm:size-14 ${
-            !speakerOn ? 'bg-white text-ink-900' : 'bg-white/15 text-white hover:bg-white/25'
-          }`}
-        >
-          {speakerOn ? <Volume2 className="size-5" aria-hidden="true" /> : <VolumeX className="size-5" aria-hidden="true" />}
-        </button>
+          {mode === 'video' && (
+            <div className="relative flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setGiftPickerOpen((v) => !v)}
+                disabled={!connected}
+                aria-label="Send a gift"
+                aria-pressed={giftPickerOpen}
+                className="flex size-11 cursor-pointer items-center justify-center rounded-full bg-white/12 text-white transition-all hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40 sm:size-12"
+              >
+                <Gift className="size-5" aria-hidden="true" />
+              </button>
+              <span className="text-[9px] font-semibold text-white/65">Gift</span>
+              {giftPickerOpen && (
+                <div className="absolute bottom-full left-1/2 mb-3 w-56 -translate-x-1/2 rounded-2xl bg-white p-3 text-ink-900 shadow-float">
+                  {ownedGifts.length === 0 ? (
+                    <Link to="/gifts/shop" onClick={() => setGiftPickerOpen(false)} className="block text-sm font-semibold text-primary-600 hover:underline">
+                      You have no gifts. Visit the gift shop →
+                    </Link>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {ownedGifts.map(({ gift, quantity }) => (
+                        <button
+                          key={gift.id}
+                          type="button"
+                          onClick={() => void handleSendGift(gift.id)}
+                          disabled={sendingGiftId !== null}
+                          aria-busy={sendingGiftId === gift.id}
+                          className="flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 hover:bg-ink-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {sendingGiftId === gift.id ? (
+                            <Loader2 className="size-5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <span className="text-xl">{gift.emoji}</span>
+                          )}
+                          <span className="text-[10px] font-semibold text-ink-500">×{quantity}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {canProposePayment && (
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPaymentDialogOpen(true)}
+                disabled={!connected}
+                aria-label="Propose a meetup payment"
+                className="flex size-11 cursor-pointer items-center justify-center rounded-full bg-white/12 text-white transition-all hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40 sm:size-12"
+              >
+                <HeartHandshake className="size-5" aria-hidden="true" />
+              </button>
+              <span className="text-[9px] font-semibold text-white/65">Meetup</span>
+            </div>
+          )}
+
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void hangUp()}
+              aria-label="End call"
+              className="flex size-14 cursor-pointer items-center justify-center rounded-full bg-danger text-white shadow-float transition-all hover:scale-105 active:scale-95 hover:bg-danger/90 sm:size-14"
+            >
+              <PhoneOff className="size-6" aria-hidden="true" />
+            </button>
+            <span className="text-[9px] font-semibold text-white/65">End</span>
+          </div>
+
+          <div className="flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSpeakerOn((v) => !v)}
+              aria-label={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
+              aria-pressed={!speakerOn}
+              className={`flex size-11 cursor-pointer items-center justify-center rounded-full transition-all sm:size-12 ${
+                !speakerOn ? 'bg-white text-ink-900' : 'bg-white/12 text-white hover:bg-white/20'
+              }`}
+            >
+              {speakerOn ? <Volume2 className="size-5" aria-hidden="true" /> : <VolumeX className="size-5" aria-hidden="true" />}
+            </button>
+            <span className="text-[9px] font-semibold text-white/65">{speakerOn ? 'Speaker' : 'Quiet'}</span>
+          </div>
+        </div>
       </div>
     </div>
 

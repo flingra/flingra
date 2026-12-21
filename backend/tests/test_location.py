@@ -1,7 +1,38 @@
+import asyncio
+
 import httpx
+import pytest
 
 from app.config import Settings
 from app.routes import auth, location
+
+
+@pytest.fixture(autouse=True)
+def reset_location_state(monkeypatch) -> None:
+    monkeypatch.setattr(
+        location,
+        "_search_cache",
+        location._TTLCache(
+            max_entries=location.SEARCH_CACHE_MAX_ENTRIES,
+            ttl_seconds=location.SEARCH_CACHE_TTL_S,
+        ),
+    )
+    monkeypatch.setattr(
+        location,
+        "_reverse_cache",
+        location._TTLCache(
+            max_entries=location.REVERSE_CACHE_MAX_ENTRIES,
+            ttl_seconds=location.REVERSE_CACHE_TTL_S,
+        ),
+    )
+    monkeypatch.setattr(location, "_search_flight", location._SingleFlight())
+    monkeypatch.setattr(location, "_reverse_flight", location._SingleFlight())
+    monkeypatch.setattr(location, "_cooldowns", location._ProviderCooldowns())
+    monkeypatch.setattr(
+        location,
+        "_nominatim_request_gate",
+        location._NominatimRequestGate(min_interval_s=0),
+    )
 
 
 def authenticated_location_client(api_client):
@@ -12,22 +43,26 @@ def authenticated_location_client(api_client):
     return client
 
 
-def mock_provider_responses(monkeypatch, responses: list[httpx.Response]) -> list[httpx.Request]:
+def mock_provider_responses(
+    client,
+    monkeypatch,
+    responses: list[httpx.Response],
+) -> list[httpx.Request]:
     requests: list[httpx.Request] = []
-    original_client = location.httpx.AsyncClient
 
-    def client_factory(**kwargs):
-        transport = httpx.MockTransport(
-            lambda request: requests.append(request) or responses.pop(0)
-        )
-        return original_client(transport=transport, **kwargs)
+    async def mock_get(url, *, params=None, headers=None, **_kwargs):
+        requests.append(httpx.Request("GET", url, params=params, headers=headers))
+        if not responses:
+            raise AssertionError("Unexpected location provider request.")
+        return responses.pop(0)
 
-    monkeypatch.setattr(location.httpx, "AsyncClient", client_factory)
+    monkeypatch.setattr(client.app.state.location_http_client, "get", mock_get)
     return requests
 
 
 def test_location_search_returns_nominatim_results_without_maps_key(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
+    client.app.state.settings = Settings(nominatim_user_agent="Flingra geocoder (geo@example.test)")
     response = httpx.Response(
         200,
         json=[
@@ -35,12 +70,16 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
                 "display_name": "Lekki Conservation Center, Lagos, Nigeria",
                 "lat": "6.436208",
                 "lon": "3.535577",
-                "address": {"park": "Lekki Conservation Center", "state": "Lagos"},
+                "address": {
+                    "park": "Lekki Conservation Center",
+                    "state": "Lagos",
+                    "country_code": "ng",
+                },
             }
         ],
         request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL),
     )
-    requests = mock_provider_responses(monkeypatch, [response])
+    requests = mock_provider_responses(client, monkeypatch, [response])
 
     result = client.get("/location/search", params={"q": "Lekki Conservation Center"})
 
@@ -49,7 +88,7 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
         "results": [
             {
                 "name": "Lekki Conservation Center, Lagos, Nigeria",
-                "area": "Lekki Conservation Center",
+                "area": "Lekki Conservation Center, Lagos",
                 "latitude": 6.436208,
                 "longitude": 3.535577,
             }
@@ -57,8 +96,15 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
     }
     assert len(requests) == 1
     assert requests[0].url.host == "nominatim.openstreetmap.org"
-    assert requests[0].headers["User-Agent"] == location.NOMINATIM_USER_AGENT
+    assert requests[0].headers["User-Agent"] == "Flingra geocoder (geo@example.test)"
     assert requests[0].url.params["countrycodes"] == "ng"
+    cached_result = client.get(
+        "/location/search",
+        params={"q": "Lekki   Conservation Center, Nigeria"},
+    )
+    assert cached_result.status_code == 200
+    assert cached_result.json() == result.json()
+    assert len(requests) == 1
 
 
 def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
@@ -79,14 +125,17 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
                             "state": "Lagos",
                             "country": "Nigeria",
                         },
-                        "geometry": {"coordinates": [3.535, 6.436]},
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [3.535, 6.436],
+                        },
                     }
                 ]
             },
             request=httpx.Request("GET", location.PHOTON_SEARCH_URL),
         ),
     ]
-    requests = mock_provider_responses(monkeypatch, responses)
+    requests = mock_provider_responses(client, monkeypatch, responses)
 
     result = client.get("/location/search", params={"q": "Lekki fallback test"})
 
@@ -94,7 +143,7 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
     assert result.json()["results"] == [
         {
             "name": "Lekki, Lagos, Nigeria",
-            "area": "Lekki",
+            "area": "Lekki, Lagos",
             "latitude": 6.436,
             "longitude": 3.535,
         }
@@ -105,9 +154,10 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
     ]
 
 
-def test_location_search_returns_empty_results_when_both_providers_fail(api_client, monkeypatch) -> None:
+def test_location_search_reports_error_when_both_providers_fail(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
     mock_provider_responses(
+        client,
         monkeypatch,
         [
             httpx.Response(429, request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL)),
@@ -117,8 +167,8 @@ def test_location_search_returns_empty_results_when_both_providers_fail(api_clie
 
     result = client.get("/location/search", params={"q": "Unavailable location test"})
 
-    assert result.status_code == 200
-    assert result.json() == {"results": []}
+    assert result.status_code == 503
+    assert result.json()["error"]["message"] == "Location search is temporarily unavailable."
 
 
 def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -> None:
@@ -140,7 +190,7 @@ def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -
         },
         request=httpx.Request("GET", location.OPENCAGE_REVERSE_URL),
     )
-    requests = mock_provider_responses(monkeypatch, [response])
+    requests = mock_provider_responses(client, monkeypatch, [response])
 
     result = client.get("/location/reverse", params={"latitude": 6.453, "longitude": 3.473})
 
@@ -168,7 +218,7 @@ def test_reverse_geocode_falls_back_to_nominatim(api_client, monkeypatch) -> Non
             request=httpx.Request("GET", location.NOMINATIM_REVERSE_URL),
         ),
     ]
-    requests = mock_provider_responses(monkeypatch, responses)
+    requests = mock_provider_responses(client, monkeypatch, responses)
 
     result = client.get("/location/reverse", params={"latitude": 6.45, "longitude": 3.47})
 
@@ -193,10 +243,62 @@ def test_reverse_geocode_uses_nominatim_without_opencage_key(api_client, monkeyp
         },
         request=httpx.Request("GET", location.NOMINATIM_REVERSE_URL),
     )
-    requests = mock_provider_responses(monkeypatch, [response])
+    requests = mock_provider_responses(client, monkeypatch, [response])
 
     result = client.get("/location/reverse", params={"latitude": 6.452, "longitude": 3.472})
 
     assert result.status_code == 200
     assert result.json() == {"area": "Lekki, Lagos"}
     assert [request.url.host for request in requests] == ["nominatim.openstreetmap.org"]
+
+
+def test_nominatim_request_gate_spaces_concurrent_requests() -> None:
+    async def check_spacing() -> None:
+        gate = location._NominatimRequestGate(min_interval_s=0.02)
+        starts: list[float] = []
+
+        async def make_request() -> None:
+            async with gate.slot():
+                starts.append(asyncio.get_running_loop().time())
+                await asyncio.sleep(0)
+
+        await asyncio.gather(make_request(), make_request())
+        assert starts[1] - starts[0] >= 0.02
+
+    asyncio.run(check_spacing())
+
+
+def test_nominatim_cooldown_skips_queued_requests() -> None:
+    class RateLimitedClient:
+        calls = 0
+
+        async def get(self, url, **_kwargs):
+            self.calls += 1
+            await asyncio.sleep(0)
+            return httpx.Response(
+                429,
+                headers={"Retry-After": "30"},
+                request=httpx.Request("GET", url),
+            )
+
+    async def check_cooldown() -> None:
+        client = RateLimitedClient()
+        request = lambda: location._provider_json(
+            client,
+            location.NOMINATIM_SEARCH_URL,
+            provider="nominatim",
+            service="Nominatim test",
+            timeout=location.SEARCH_TIMEOUT,
+            params={"q": "test"},
+        )
+        results = await asyncio.gather(request(), request())
+        assert client.calls == 1
+        assert all(not result.ok for result in results)
+
+    asyncio.run(check_cooldown())
+
+
+def test_coordinates_reject_booleans_and_invalid_numbers() -> None:
+    assert location._coordinates(True, 3.4) is None
+    assert location._coordinates("nan", 3.4) is None
+    assert location._coordinates("91", 3.4) is None

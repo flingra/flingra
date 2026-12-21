@@ -98,43 +98,6 @@ export function OnboardingPage() {
   const [locationResults, setLocationResults] = useState<LocationSearchResult[]>([])
   const [searchingLocation, setSearchingLocation] = useState(false)
   const [locationAccuracyMeters, setLocationAccuracyMeters] = useState<number | null>(null)
-  const [locationSearchLocked, setLocationSearchLocked] = useState(false)
-
-  useEffect(() => {
-    if (locationSearchLocked) return
-    const query = locationSearch.trim()
-    if (query.length < 2) {
-      setLocationResults([])
-      return
-    }
-
-    let cancelled = false
-    setLocationResults([])
-    setSearchingLocation(false)
-    const timeout = window.setTimeout(async () => {
-      setSearchingLocation(true)
-      setLocationError(null)
-      try {
-        const results = await searchLocations(query)
-        if (!cancelled) {
-          setLocationResults(results)
-          if (results.length === 0) setLocationError('No locations found. Try a nearby landmark or street.')
-        }
-      } catch {
-        if (!cancelled) {
-          setLocationResults([])
-          setLocationError('Location search is temporarily unavailable. Enter an area manually.')
-        }
-      } finally {
-        if (!cancelled) setSearchingLocation(false)
-      }
-    }, 1100)
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(timeout)
-    }
-  }, [locationSearch, locationSearchLocked])
 
   const [twoFactorMethod, setTwoFactorMethod] = useState<'email' | 'authenticator' | null>(null)
   const [authenticatorSetup, setAuthenticatorSetup] = useState<{ secret: string; qrDataUrl: string } | null>(null)
@@ -255,9 +218,9 @@ export function OnboardingPage() {
 
   async function handleLocationSearch() {
     if (locationSearch.trim().length < 2) return
-    setLocationSearchLocked(true)
     setSearchingLocation(true)
     setLocationError(null)
+    setLocationResults([])
     try {
       setLocationResults(await searchLocations(locationSearch))
     } catch {
@@ -269,7 +232,6 @@ export function OnboardingPage() {
   }
 
   function selectLocation(result: LocationSearchResult) {
-    setLocationSearchLocked(true)
     setSearchingLocation(false)
     setLocationError(null)
     setLocationResults([])
@@ -495,14 +457,13 @@ export function OnboardingPage() {
           <div className="flex gap-2">
             <Input
               aria-label="Search for an area"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={locationResults.length > 0}
+              role="searchbox"
               placeholder="Search a street, landmark, neighbourhood or city"
               value={locationSearch}
               onChange={(event) => {
-                setLocationSearchLocked(false)
                 setLocationSearch(event.target.value)
+                setLocationResults([])
+                setLocationError(null)
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') {
@@ -517,19 +478,32 @@ export function OnboardingPage() {
           </div>
           {searchingLocation && <p className="text-sm text-ink-500" role="status">Searching locations…</p>}
           {locationResults.length > 0 && (
-            <div className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
-              {locationResults.map((result) => (
-                <button
-                  key={`${result.latitude}-${result.longitude}-${result.name}`}
-                  type="button"
-                  onClick={() => selectLocation(result)}
-                  className="block w-full border-b border-ink-100 px-4 py-3 text-left text-sm hover:bg-ink-50 last:border-b-0"
+            <>
+              <div className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
+                {locationResults.map((result) => (
+                  <button
+                    key={`${result.latitude}-${result.longitude}-${result.name}`}
+                    type="button"
+                    onClick={() => selectLocation(result)}
+                    className="block w-full border-b border-ink-100 px-4 py-3 text-left text-sm hover:bg-ink-50 last:border-b-0"
+                  >
+                    <span className="block font-semibold text-ink-900">{result.area}</span>
+                    <span className="block truncate text-xs text-ink-500">{result.name}</span>
+                  </button>
+                ))}
+              </div>
+              <p className="text-xs text-ink-500">
+                Place data ©{' '}
+                <a
+                  href="https://www.openstreetmap.org/copyright"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
                 >
-                  <span className="block font-semibold text-ink-900">{result.area}</span>
-                  <span className="block truncate text-xs text-ink-500">{result.name}</span>
-                </button>
-              ))}
-            </div>
+                  OpenStreetMap contributors
+                </a>
+              </p>
+            </>
           )}
 
           <label className="flex items-center gap-3 text-sm text-ink-700">

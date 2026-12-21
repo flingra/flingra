@@ -138,7 +138,6 @@ function useLocationSearch() {
   const [results, setResults] = useState<LocationSearchResult[]>([])
   const [searching, setSearching] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [locked, setLocked] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const requestId = useRef(0)
 
@@ -160,20 +159,6 @@ function useLocationSearch() {
     }
   }, [])
 
-  useEffect(() => {
-    if (locked) return
-    const text = query.trim()
-    if (text.length < 2) {
-      requestId.current++
-      setResults([])
-      setError(null)
-      setSearching(false)
-      return
-    }
-    const timeout = window.setTimeout(() => void run(text), SEARCH_DEBOUNCE_MS)
-    return () => window.clearTimeout(timeout)
-  }, [query, locked, run])
-
   useEffect(() => setActiveIndex(-1), [results])
 
   const reset = useCallback(() => {
@@ -194,23 +179,21 @@ function useLocationSearch() {
     change(value: string) {
       requestId.current++
       setSearching(false)
-      setLocked(false)
+      setResults([])
+      setError(null)
       setQuery(value)
     },
     submit() {
       const text = query.trim()
       if (text.length < 2) return
-      setLocked(true)
       void run(text)
     },
     choose(label: string) {
-      setLocked(true)
       reset()
       setQuery(label)
     },
     dismiss: reset,
     clear() {
-      setLocked(false)
       setQuery('')
       reset()
     },
@@ -816,9 +799,9 @@ export function DiscoverPage() {
           <input
             ref={searchInputRef}
             type="text"
-            role="combobox"
+            role={searchMode === 'location' ? 'searchbox' : 'combobox'}
             aria-label={searchMode === 'location' ? 'Search locations' : 'Search by username or display name'}
-            aria-autocomplete="list"
+            aria-autocomplete={searchMode === 'location' ? undefined : 'list'}
             aria-expanded={activeSearch.isOpen}
             aria-controls={listboxId}
             aria-activedescendant={
@@ -829,7 +812,11 @@ export function DiscoverPage() {
             value={activeSearch.query}
             onChange={(event) => activeSearch.change(event.target.value)}
             onKeyDown={handleSearchKeyDown}
-            placeholder={searchMode === 'location' ? 'Search an area' : 'Search a username'}
+            placeholder={
+              searchMode === 'location'
+                ? 'Enter a place, then press Search'
+                : 'Search a username'
+            }
             className="min-w-0 flex-1 bg-transparent px-1 text-sm font-medium text-ink-900 outline-none placeholder:text-ink-400"
           />
           {activeSearch.query && (
@@ -909,6 +896,19 @@ export function DiscoverPage() {
                     </li>
                   ))}
             </ul>
+            {searchMode === 'location' && search.results.length > 0 && (
+              <p className="px-3 pb-2 text-xs text-ink-500">
+                Place data ©{' '}
+                <a
+                  href="https://www.openstreetmap.org/copyright"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  OpenStreetMap contributors
+                </a>
+              </p>
+            )}
           </div>
         )}
       </div>

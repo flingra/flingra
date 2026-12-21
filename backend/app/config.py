@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     max_request_bytes: int = Field(default=1_048_576, ge=1)
     google_client_id: str | None = None
     opencage_api_key: SecretStr | None = None
+    nominatim_user_agent: str | None = None
     payment_provider: str | None = None
     paystack_secret_key: SecretStr | None = None
     termii_api_key: SecretStr | None = None

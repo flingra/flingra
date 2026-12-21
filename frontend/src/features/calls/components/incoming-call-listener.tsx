@@ -79,30 +79,69 @@ export function IncomingCallListener() {
   if (!ringingCall) return null
 
   return (
-    <div className="fixed inset-x-4 top-20 z-50 mx-auto flex max-w-sm items-center gap-3 rounded-3xl border border-ink-100 bg-white p-4 shadow-float">
-      <Avatar name={ringingCall.callerName} src={ringingCall.callerPhoto ?? undefined} size="md" />
-      <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold text-ink-900">{ringingCall.callerName}</p>
-        <p className="text-xs text-ink-500">Incoming {ringingCall.callType === 'video' ? 'video' : 'voice'} call…</p>
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-[#080808]/85 p-0 backdrop-blur-xl sm:items-center sm:p-6">
+      <div className="relative h-[min(680px,100dvh)] w-full overflow-hidden bg-[#171717] text-white shadow-float sm:h-[620px] sm:max-w-[390px] sm:rounded-[32px] sm:border sm:border-white/10">
+        {ringingCall.callerPhoto ? (
+          <img
+            src={ringingCall.callerPhoto}
+            alt=""
+            className="absolute inset-0 size-full object-cover"
+          />
+        ) : (
+          <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_28%,#5b3b32_0%,#201815_38%,#111111_72%)]" />
+        )}
+        <div className="absolute inset-0 bg-gradient-to-b from-black/55 via-black/5 to-black/90" aria-hidden="true" />
+
+        <div className="relative z-10 flex h-full flex-col items-center px-6 pb-[max(24px,env(safe-area-inset-bottom))] pt-[max(24px,env(safe-area-inset-top))]">
+          <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/25 px-3 py-1.5 text-xs font-semibold backdrop-blur-md">
+            <span className="size-2 rounded-full bg-primary-400 animate-pulse" />
+            Incoming {ringingCall.callType === 'video' ? 'video' : 'voice'} call
+          </div>
+
+          <div className="mt-auto mb-8 flex flex-col items-center">
+            <div className="relative mb-5">
+              <div className="absolute inset-[-18px] rounded-full border border-white/15 animate-pulse" />
+              <Avatar
+                name={ringingCall.callerName}
+                src={ringingCall.callerPhoto ?? undefined}
+                size="xl"
+                className="size-32 border-4 border-white/25 text-2xl shadow-float"
+              />
+            </div>
+            <p className="text-center text-[28px] font-bold leading-tight">{ringingCall.callerName}</p>
+            <p className="mt-2 text-sm font-medium text-white/65">
+              {ringingCall.callType === 'video' ? 'Video call from Flingra' : 'Voice call from Flingra'}
+            </p>
+          </div>
+
+          <div className="flex w-full max-w-[280px] items-end justify-between">
+            <div className="flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDecline}
+                disabled={responding}
+                aria-label="Decline call"
+                className="flex size-16 cursor-pointer items-center justify-center rounded-full bg-danger text-white shadow-float transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              >
+                <PhoneOff className="size-6" aria-hidden="true" />
+              </button>
+              <span className="text-xs font-semibold text-white/80">Decline</span>
+            </div>
+            <div className="flex flex-col items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAccept}
+                disabled={responding}
+                aria-label="Accept call"
+                className="flex size-16 cursor-pointer items-center justify-center rounded-full bg-[#22a66a] text-white shadow-float transition-transform hover:scale-105 active:scale-95 disabled:opacity-50"
+              >
+                {ringingCall.callType === 'video' ? <VideoIcon className="size-6" aria-hidden="true" /> : <Phone className="size-6" aria-hidden="true" />}
+              </button>
+              <span className="text-xs font-semibold text-white/80">Accept</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <button
-        type="button"
-        onClick={handleDecline}
-        disabled={responding}
-        aria-label="Decline call"
-        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-danger text-white transition-colors hover:bg-danger/90 disabled:opacity-50"
-      >
-        <PhoneOff className="size-4" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        onClick={handleAccept}
-        disabled={responding}
-        aria-label="Accept call"
-        className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-success text-white transition-colors hover:bg-success/90 disabled:opacity-50"
-      >
-        {ringingCall.callType === 'video' ? <VideoIcon className="size-4" aria-hidden="true" /> : <Phone className="size-4" aria-hidden="true" />}
-      </button>
     </div>
   )
 }

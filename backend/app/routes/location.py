@@ -45,6 +45,7 @@ REVERSE_CACHE_MAX_ENTRIES = 4096
 
 SEARCH_TIMEOUT = httpx.Timeout(connect=2.0, read=4.0, write=2.0, pool=1.0)
 REVERSE_TIMEOUT = httpx.Timeout(connect=1.5, read=3.0, write=1.5, pool=1.0)
+NOMINATIM_MIN_INTERVAL_S = 1.0
 
 _MIN_COOLDOWN_S = 1.0
 _MAX_COOLDOWN_S = 120.0
@@ -265,6 +266,22 @@ class _ProviderCooldowns:
             self._until[provider] = deadline
 
 
+class _NominatimRequestGate:
+    def __init__(self, *, min_interval_s: float = NOMINATIM_MIN_INTERVAL_S) -> None:
+        self._min_interval_s = min_interval_s
+        self._next_allowed_at = 0.0
+        self._lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def slot(self) -> AsyncIterator[None]:
+        async with self._lock:
+            delay = self._next_allowed_at - time.monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            self._next_allowed_at = time.monotonic() + self._min_interval_s
+            yield
+
+
 _search_cache: _TTLCache[tuple[LocationResult, ...]] = _TTLCache(
     max_entries=SEARCH_CACHE_MAX_ENTRIES,
     ttl_seconds=SEARCH_CACHE_TTL_S,
@@ -276,6 +293,7 @@ _reverse_cache: _TTLCache[str | None] = _TTLCache(
 _search_flight = _SingleFlight()
 _reverse_flight = _SingleFlight()
 _cooldowns = _ProviderCooldowns()
+_nominatim_request_gate = _NominatimRequestGate()
 
 
 # --------------------------------------------------------------------------- #
@@ -333,32 +351,46 @@ async def _provider_json(
 ) -> _FetchResult:
     if _cooldowns.is_active(provider):
         return _FetchResult(ok=False)
-    try:
-        response = await client.get(url, params=params, headers=headers, timeout=timeout)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status_code = exc.response.status_code
-        if status_code in (429, 503):
-            default_s = (
-                _DEFAULT_429_COOLDOWN_S if status_code == 429 else _DEFAULT_503_COOLDOWN_S
-            )
-            delay = _parse_retry_after(
-                exc.response.headers.get("Retry-After"),
-                default_seconds=default_s,
-            )
-            _cooldowns.trip(provider, delay)
-            logger.warning(
-                "%s returned HTTP %d; cooling down for %.1fs.",
-                service,
-                status_code,
-                delay,
-            )
-        else:
-            logger.warning("%s returned HTTP %d.", service, status_code)
-        return _FetchResult(ok=False)
-    except httpx.HTTPError as exc:
-        # Log only the exception class so query credentials are never emitted.
-        logger.warning("%s failed (%s).", service, type(exc).__name__)
+    async def request_response() -> httpx.Response | None:
+        try:
+            response = await client.get(url, params=params, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            return response
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code
+            if status_code in (429, 503):
+                default_s = (
+                    _DEFAULT_429_COOLDOWN_S
+                    if status_code == 429
+                    else _DEFAULT_503_COOLDOWN_S
+                )
+                delay = _parse_retry_after(
+                    exc.response.headers.get("Retry-After"),
+                    default_seconds=default_s,
+                )
+                _cooldowns.trip(provider, delay)
+                logger.warning(
+                    "%s returned HTTP %d; cooling down for %.1fs.",
+                    service,
+                    status_code,
+                    delay,
+                )
+            else:
+                logger.warning("%s returned HTTP %d.", service, status_code)
+            return None
+        except httpx.HTTPError as exc:
+            # Log only the exception class so query credentials are never emitted.
+            logger.warning("%s failed (%s).", service, type(exc).__name__)
+            return None
+
+    if provider == "nominatim":
+        async with _nominatim_request_gate.slot():
+            if _cooldowns.is_active(provider):
+                return _FetchResult(ok=False)
+            response = await request_response()
+    else:
+        response = await request_response()
+    if response is None:
         return _FetchResult(ok=False)
     try:
         return _FetchResult(ok=True, payload=response.json())
@@ -368,6 +400,8 @@ async def _provider_json(
 
 
 def _coordinates(latitude: object, longitude: object) -> tuple[float, float] | None:
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        return None
     if not isinstance(latitude, (str, int, float)) or not isinstance(
         longitude, (str, int, float)
     ):
@@ -546,14 +580,14 @@ def _parse_nominatim_results(payload: list[Any]) -> list[LocationResult]:
             "city",
             "village",
             "municipality",
-            "county",
-            "state_district",
-            "state",
             "road",
             "amenity",
             "building",
             "park",
             "shop",
+            "county",
+            "state_district",
+            "state",
         )
         area = _format_area(
             primary,
@@ -629,10 +663,10 @@ def _parse_photon_results(features: list[Any]) -> list[LocationResult]:
             "suburb",
             "neighbourhood",
             "neighborhood",
+            "name",
             "city",
             "county",
             "state",
-            "name",
         )
         area = _format_area(
             primary,

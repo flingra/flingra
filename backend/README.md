@@ -56,6 +56,14 @@ Optional settings include:
 - `FLINGRA_OPENCAGE_API_KEY` — optional server-side OpenCage key for reverse
   geocoding. Location search uses OpenStreetMap Nominatim with Photon fallback;
   reverse geocoding falls back to Nominatim when OpenCage is unavailable.
+- `FLINGRA_NOMINATIM_USER_AGENT` — optional identifying User-Agent for requests
+  to the public Nominatim service. Set a real app name and contact URL or email
+  for production. Location lookup is explicitly user-triggered (not
+  autocomplete); the public service permits at most one request per second per
+  application. The in-process limiter requires a single API worker when using
+  this public endpoint; use a shared limiter or another geocoder when scaling
+  out. Search results should retain the OpenStreetMap attribution shown in the
+  frontend.
 - `FLINGRA_PAYMENT_PROVIDER` — currently `paystack`.
 - `FLINGRA_PAYSTACK_SECRET_KEY` — Paystack secret key. Keep it server-side;
   Paystack webhook signatures are verified using this key.
