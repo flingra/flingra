@@ -8,7 +8,7 @@ const POLLABLE_PATHS = [
   /^\/live-streams\/[A-Za-z0-9_-]+\/(?:participants|viewers|messages|join-requests)$/,
   /^\/admin\/live-streams$/,
 ]
-const POLLING_API_URL = 'https://flingra-zeae.onrender.com'
+const POLLING_API_URL = 'https://flingra.onrender.com'
 
 function errorResponse(status, code, message) {
   return Response.json({ error: { code, message } }, { status })
