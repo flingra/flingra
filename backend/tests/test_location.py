@@ -105,7 +105,7 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
     ]
 
 
-def test_location_search_reports_error_when_both_providers_fail(api_client, monkeypatch) -> None:
+def test_location_search_returns_empty_results_when_both_providers_fail(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
     mock_provider_responses(
         monkeypatch,
@@ -117,8 +117,8 @@ def test_location_search_reports_error_when_both_providers_fail(api_client, monk
 
     result = client.get("/location/search", params={"q": "Unavailable location test"})
 
-    assert result.status_code == 503
-    assert result.json()["error"]["message"] == "Location search is temporarily unavailable."
+    assert result.status_code == 200
+    assert result.json() == {"results": []}
 
 
 def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -> None:

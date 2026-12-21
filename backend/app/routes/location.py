@@ -189,7 +189,7 @@ def _parse_search_results(payload: object) -> list[LocationResult]:
 
 def _photon_results(payload: object) -> list[dict[str, Any]]:
     if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
-        raise ServiceUnavailable("Location search is temporarily unavailable.")
+        return []
     results: list[dict[str, Any]] = []
     for feature in payload["features"]:
         if not isinstance(feature, dict):
@@ -382,9 +382,7 @@ async def reverse_geocode(
             },
             headers={"User-Agent": NOMINATIM_USER_AGENT},
         )
-        if not isinstance(payload, dict):
-            raise ServiceUnavailable("Location lookup is temporarily unavailable.")
-        address = payload.get("address")
+        address = payload.get("address") if isinstance(payload, dict) else None
         if isinstance(address, dict):
             area = _place_area(address)
 

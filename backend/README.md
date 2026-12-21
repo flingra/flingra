@@ -247,8 +247,8 @@ Implemented endpoints:
 - `/realtime/ws` — authenticated WebSocket; event cursor uses `?after=<id>`
 - `POST /chat/threads/{thread_id}/payment-proposals`
 - `GET /chat/meetup-payments/{payment_id}`
-- `POST /chat/meetup-payments/{payment_id}/accept`, `/decline`, `/release`,
-  `/refund`, `/disputes`
+- `POST /chat/meetup-payments/{payment_id}/accept`, `/decline`, `/cancel`,
+  `/release`, `/refund`, `/disputes`
 - `GET /admin/meetup-payments/disputes`,
   `POST /admin/meetup-payments/{payment_id}/resolve` (super admin only)
 - `GET /wallet/gifts/catalog`, `/wallet/gifts/owned`, `/wallet/gifts/received`

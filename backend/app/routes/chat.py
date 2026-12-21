@@ -1013,7 +1013,10 @@ def _meetup_payment(
     ).mappings().first()
     if row is None:
         raise ApiException("PAYMENT_NOT_FOUND", "This meetup payment is unavailable.", 404)
-    return dict(row)
+    payment = dict(row)
+    if isinstance(payment["expires_at"], str):
+        payment["expires_at"] = datetime.fromisoformat(payment["expires_at"])
+    return payment
 
 
 def _meetup_response(row: dict[str, Any]) -> MeetupPaymentResponse:
