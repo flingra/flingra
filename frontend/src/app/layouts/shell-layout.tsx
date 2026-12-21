@@ -16,21 +16,30 @@ export function ShellLayout() {
   const signedIn = session?.stage === 'active'
   const location = useLocation()
   const fullscreen = FULLSCREEN_ROUTES.has(location.pathname)
+  const conversation = location.pathname.startsWith('/messages/')
+    && location.pathname !== '/messages/calls'
 
   return (
     <div className={cn('flex min-h-dvh flex-col bg-ink-50', fullscreen && 'h-dvh overflow-hidden')}>
       <Header minimal={fullscreen} />
-      <main className={cn('flex-1', signedIn && 'pb-28', fullscreen && 'overflow-hidden')}>
+      <main
+        className={cn(
+          'flex-1',
+          signedIn && !conversation && 'pb-28',
+          (fullscreen || conversation) && 'overflow-hidden',
+          conversation && 'min-h-0',
+        )}
+      >
         <div
           key={location.pathname}
           style={{ viewTransitionName: 'route-content' }}
-          className={cn(fullscreen && 'h-full')}
+          className={cn(fullscreen && 'h-full', conversation && 'h-[calc(100dvh-4rem)]')}
         >
           <Outlet />
         </div>
       </main>
       {!signedIn && !fullscreen && <Footer />}
-      {signedIn && <BottomNav />}
+      {signedIn && !conversation && <BottomNav />}
       {signedIn && <IncomingCallListener />}
     </div>
   )

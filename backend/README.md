@@ -133,6 +133,21 @@ Run the API with:
 python -m uvicorn app.main:app --reload
 ```
 
+### Run with Docker Compose
+
+Docker Compose runs the API and Redis. MySQL remains the database configured
+in `backend/.env`; copy your existing local settings there before starting:
+
+```sh
+docker compose up --build api
+```
+
+The API is available at `http://localhost:8000`. Compose points the API at its
+Redis service for rate limiting. If MySQL is running on the host machine rather
+than a remote provider, set `FLINGRA_DB_HOST=host.docker.internal` in
+`backend/.env` instead of `localhost`. Stop the services with
+`docker compose down`.
+
 `GET /health/live` checks that the process is running. `GET /health/ready`
 checks that the database is configured, reachable, and its migrations have
 completed. On startup, the Uvicorn terminal logs database connection and
