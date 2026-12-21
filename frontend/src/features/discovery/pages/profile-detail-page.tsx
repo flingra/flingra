@@ -49,7 +49,7 @@ export function ProfileDetailPage() {
   const [interestStatus, setInterestStatus] = useState<'idle' | 'pending' | 'declined'>('idle')
   const [activePhoto, setActivePhoto] = useState(0)
   const [call, setCall] = useState<{ callId: string; mode: 'video' | 'voice' } | null>(null)
-  const [startingCall, setStartingCall] = useState(false)
+  const [startingCallMode, setStartingCallMode] = useState<'video' | 'voice' | null>(null)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
   const [unlockTarget, setUnlockTarget] = useState<ProfileVideo | null>(null)
   const [unlocking, setUnlocking] = useState(false)
@@ -79,6 +79,7 @@ export function ProfileDetailPage() {
   const { data: callCredits } = useQuery({ queryKey: ['call-credits'], queryFn: getCallCreditBalance, enabled: isPayingCaller })
 
   async function handleStartCall(mode: 'video' | 'voice') {
+    if (startingCallMode) return
     if (isPayingCaller && (callCredits ?? 0) <= 0) {
       showToast({
         title: 'No call credits left',
@@ -89,7 +90,7 @@ export function ProfileDetailPage() {
       return
     }
     if (!profile) return
-    setStartingCall(true)
+    setStartingCallMode(mode)
     try {
       const session = await startCall(profile.id, mode === 'video' ? 'video' : 'audio')
       setCall({ callId: session.callId, mode })
@@ -100,7 +101,7 @@ export function ProfileDetailPage() {
         variant: 'error',
       })
     } finally {
-      setStartingCall(false)
+      setStartingCallMode(null)
     }
   }
 
@@ -386,10 +387,10 @@ export function ProfileDetailPage() {
                     <HeartHandshake className="size-4" aria-hidden="true" /> Propose a payment
                   </Button>
                 )}
-                <Button variant="outline" loading={startingCall} disabled={startingCall} onClick={() => handleStartCall('voice')}>
+                <Button variant="outline" loading={startingCallMode === 'voice'} disabled={startingCallMode !== null} onClick={() => handleStartCall('voice')}>
                   <Phone className="size-4" aria-hidden="true" /> Voice call
                 </Button>
-                <Button variant="outline" loading={startingCall} disabled={startingCall} onClick={() => handleStartCall('video')}>
+                <Button variant="outline" loading={startingCallMode === 'video'} disabled={startingCallMode !== null} onClick={() => handleStartCall('video')}>
                   <VideoIcon className="size-4" aria-hidden="true" /> Video call
                 </Button>
               </>
