@@ -68,7 +68,10 @@ export function WalletPage() {
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const paymentReference = searchParams.get('reference') ?? searchParams.get('trxref')
 
-  const [resolvingId, setResolvingId] = useState<string | null>(null)
+  const [resolving, setResolving] = useState<{
+    id: string
+    action: 'accept' | 'decline' | 'confirm' | 'refund'
+  } | null>(null)
 
   const { data: balance, isLoading: balanceLoading } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
   const { data: transactions, isLoading: transactionsLoading } = useQuery({ queryKey: ['wallet-transactions'], queryFn: listTransactions })
@@ -112,29 +115,29 @@ export function WalletPage() {
   }
 
   async function handleConfirmMeetup(paymentId: string) {
-    setResolvingId(paymentId)
+    setResolving({ id: paymentId, action: 'confirm' })
     try {
       await confirmMeetupPayment(paymentId)
       await refreshWallet()
       showToast({ title: 'Meetup confirmed', description: 'The held payment has been released.', variant: 'success' })
     } finally {
-      setResolvingId(null)
+      setResolving(null)
     }
   }
 
   async function handleRefundMeetup(paymentId: string) {
-    setResolvingId(paymentId)
+    setResolving({ id: paymentId, action: 'refund' })
     try {
       await refundMeetupPayment(paymentId)
       await refreshWallet()
       showToast({ title: 'Payment refunded', variant: 'success' })
     } finally {
-      setResolvingId(null)
+      setResolving(null)
     }
   }
 
   async function handleAcceptMeetup(paymentId: string) {
-    setResolvingId(paymentId)
+    setResolving({ id: paymentId, action: 'accept' })
     try {
       await acceptMeetupPayment(paymentId)
       await refreshWallet()
@@ -146,18 +149,18 @@ export function WalletPage() {
         variant: 'error',
       })
     } finally {
-      setResolvingId(null)
+      setResolving(null)
     }
   }
 
   async function handleDeclineMeetup(paymentId: string) {
-    setResolvingId(paymentId)
+    setResolving({ id: paymentId, action: 'decline' })
     try {
       await declineMeetupPayment(paymentId)
       await refreshWallet()
       showToast({ title: 'Proposal declined', variant: 'info' })
     } finally {
-      setResolvingId(null)
+      setResolving(null)
     }
   }
 
@@ -255,6 +258,7 @@ export function WalletPage() {
             {meetupPayments.map((payment) => {
               const amIRecipient = payment.toId === accountId
               const counterpart = amIRecipient ? payment.fromName : payment.toName
+              const isResolvingPayment = resolving?.id === payment.id
               return (
                 <li key={payment.id} className="rounded-2xl border border-ink-100 bg-white p-4 shadow-soft">
                   <div className="flex items-start justify-between gap-3">
@@ -289,7 +293,8 @@ export function WalletPage() {
                       <Button
                         size="sm"
                         className="flex-1"
-                        loading={resolvingId === payment.id}
+                        loading={isResolvingPayment && resolving?.action === 'accept'}
+                        disabled={isResolvingPayment}
                         onClick={() => handleAcceptMeetup(payment.id)}
                       >
                         Accept
@@ -297,7 +302,8 @@ export function WalletPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        loading={resolvingId === payment.id}
+                        loading={isResolvingPayment && resolving?.action === 'decline'}
+                        disabled={isResolvingPayment}
                         onClick={() => handleDeclineMeetup(payment.id)}
                       >
                         Decline
@@ -312,7 +318,8 @@ export function WalletPage() {
                       <Button
                         size="sm"
                         className="flex-1"
-                        loading={resolvingId === payment.id}
+                        loading={isResolvingPayment && resolving?.action === 'confirm'}
+                        disabled={isResolvingPayment}
                         onClick={() => handleConfirmMeetup(payment.id)}
                       >
                         Confirm meetup &amp; release
@@ -321,7 +328,8 @@ export function WalletPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          loading={resolvingId === payment.id}
+                          loading={isResolvingPayment && resolving?.action === 'refund'}
+                          disabled={isResolvingPayment}
                           onClick={() => handleRefundMeetup(payment.id)}
                         >
                           Request refund

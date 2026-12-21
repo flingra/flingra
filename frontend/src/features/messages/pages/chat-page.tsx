@@ -36,7 +36,7 @@ export function ChatPage() {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [proposingPayment, setProposingPayment] = useState(false)
-  const [respondingId, setRespondingId] = useState<string | null>(null)
+  const [responding, setResponding] = useState<{ id: string; action: 'accept' | 'decline' } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -133,7 +133,7 @@ export function ChatPage() {
   }
 
   async function handleAccept(paymentId: string) {
-    setRespondingId(paymentId)
+    setResponding({ id: paymentId, action: 'accept' })
     try {
       await acceptMeetupPayment(paymentId)
       await refreshPayments()
@@ -145,18 +145,18 @@ export function ChatPage() {
         variant: 'error',
       })
     } finally {
-      setRespondingId(null)
+      setResponding(null)
     }
   }
 
   async function handleDecline(paymentId: string) {
-    setRespondingId(paymentId)
+    setResponding({ id: paymentId, action: 'decline' })
     try {
       await declineMeetupPayment(paymentId)
       await refreshPayments()
       showToast({ title: 'Proposal declined', variant: 'info' })
     } finally {
-      setRespondingId(null)
+      setResponding(null)
     }
   }
 
@@ -253,6 +253,7 @@ export function ChatPage() {
           messages.map((message) => {
             const fromOther = message.authorId === thread.otherId
             const payment = message.paymentId ? meetupPayments.find((item) => item.id === message.paymentId) : undefined
+            const isRespondingToPayment = payment && responding?.id === payment.id
 
             if (payment) {
               const canRespond = payment.status === 'proposed' && payment.toId === accountId
@@ -265,13 +266,19 @@ export function ChatPage() {
                       <p className="mt-0.5 text-xs font-medium capitalize text-amber-700">{payment.status}</p>
                       {canRespond && (
                         <div className="mt-2 flex gap-2">
-                          <Button size="sm" loading={respondingId === payment.id} onClick={() => handleAccept(payment.id)}>
+                          <Button
+                            size="sm"
+                            loading={isRespondingToPayment && responding?.action === 'accept'}
+                            disabled={isRespondingToPayment}
+                            onClick={() => handleAccept(payment.id)}
+                          >
                             Accept
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
-                            loading={respondingId === payment.id}
+                            loading={isRespondingToPayment && responding?.action === 'decline'}
+                            disabled={isRespondingToPayment}
                             onClick={() => handleDecline(payment.id)}
                           >
                             Decline

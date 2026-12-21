@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, MessageCircle, Search, ShieldCheck, Sparkles } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { PageSpinner } from '@/components/ui/spinner'
 import { useToast } from '@/components/ui/toast'
+import { CallHistoryPanel } from '@/features/calls/pages/call-history-page'
 import {
   acceptInterestRequest,
   declineInterestRequest,
@@ -14,7 +15,7 @@ import {
   listThreads,
 } from '@/lib/api/chat'
 import { ApiError } from '@/lib/api/types'
-import { MessagesTabs } from '@/features/messages/components/messages-tabs'
+import { MessagesTabs, type MessagesTab } from '@/features/messages/components/messages-tabs'
 
 function formatThreadDate(value: string) {
   const date = new Date(value)
@@ -39,7 +40,12 @@ function formatThreadDate(value: string) {
 export function MessagesInboxPage() {
   const queryClient = useQueryClient()
   const { showToast } = useToast()
+  const location = useLocation()
   const [search, setSearch] = useState('')
+  const [activeTab, setActiveTab] = useState<MessagesTab>(() => {
+    const state = location.state as { messagesTab?: unknown } | null
+    return state?.messagesTab === 'calls' ? 'calls' : 'chats'
+  })
   const [responding, setResponding] = useState<{ id: string; action: 'accept' | 'decline' } | null>(null)
   const {
     data: threads = [],
@@ -92,7 +98,9 @@ export function MessagesInboxPage() {
     }
   }
 
-  if (threadsLoading || requestsLoading) return <PageSpinner label="Loading messages" />
+  if (activeTab === 'chats' && (threadsLoading || requestsLoading)) {
+    return <PageSpinner label="Loading messages" />
+  }
 
   return (
     <section className="mx-auto max-w-6xl px-4 pb-8 pt-6 sm:px-6 sm:pt-9">
@@ -105,10 +113,16 @@ export function MessagesInboxPage() {
           <h1 className="text-3xl font-extrabold tracking-tight text-ink-900 sm:text-4xl">Messages</h1>
           <p className="mt-2 text-sm text-ink-500 sm:text-base">Good connections start with a conversation.</p>
         </div>
-        <MessagesTabs className="mb-0" />
+        <MessagesTabs activeTab={activeTab} onTabChange={setActiveTab} className="mb-0" />
       </header>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(260px,0.8fr)] lg:items-start">
+      <div
+        className={
+          activeTab === 'chats'
+            ? 'grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(260px,0.8fr)] lg:items-start'
+            : 'hidden'
+        }
+      >
         <div className="min-w-0 space-y-6">
           {requestsError && (
             <ErrorState
@@ -279,6 +293,7 @@ export function MessagesInboxPage() {
           </div>
         </aside>
       </div>
+      {activeTab === 'calls' && <CallHistoryPanel />}
     </section>
   )
 }

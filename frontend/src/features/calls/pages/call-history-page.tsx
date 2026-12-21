@@ -7,7 +7,6 @@ import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { PageSpinner } from '@/components/ui/spinner'
 import { useToast } from '@/components/ui/toast'
 import { CallScreen } from '@/features/calls/components/call-screen'
-import { MessagesTabs } from '@/features/messages/components/messages-tabs'
 import { ApiError } from '@/lib/api/types'
 import { listCallHistory, startCall, type CallHistoryItem } from '@/lib/api/calls'
 
@@ -31,7 +30,7 @@ function formatDuration(seconds: number) {
   return `${minutes}:${remainder.toString().padStart(2, '0')}`
 }
 
-export function CallHistoryPage() {
+export function CallHistoryPanel() {
   const { showToast } = useToast()
   const [callingId, setCallingId] = useState<string | null>(null)
   const [activeCall, setActiveCall] = useState<{ callId: string; profile: CallHistoryItem; mode: 'video' | 'voice' } | null>(null)
@@ -61,14 +60,8 @@ export function CallHistoryPage() {
   }
 
   return (
-    <section className="mx-auto max-w-3xl px-4 py-6 sm:px-6">
-      <header className="mb-5">
-        <h1 className="text-2xl font-bold text-ink-900">Messages</h1>
-        <p className="mt-1 text-sm text-ink-500">Your conversations and call history.</p>
-      </header>
-      <MessagesTabs />
-      <h2 className="mb-3 text-lg font-semibold text-ink-900">Call history</h2>
-
+    <section aria-labelledby="call-history-heading">
+      <h2 id="call-history-heading" className="mb-3 text-lg font-semibold text-ink-900">Call history</h2>
       {isLoading && <PageSpinner label="Loading call history" />}
       {isError && (
         <ErrorState title="Couldn't load call history" action={{ label: 'Try again', onClick: () => void refetch() }} />

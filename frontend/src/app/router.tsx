@@ -1,4 +1,4 @@
-import { Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes } from 'react-router-dom'
 import { ShellLayout } from './layouts/shell-layout'
 import { OnboardingLayout } from './layouts/onboarding-layout'
 import { ProtectedRoute, PublicOnlyRoute } from './protected-route'
@@ -17,7 +17,6 @@ import { DiscoverPage } from '@/features/discovery/pages/discover-page'
 import { ProfileDetailPage } from '@/features/discovery/pages/profile-detail-page'
 import { ChatPage } from '@/features/messages/pages/chat-page'
 import { MessagesInboxPage } from '@/features/messages/pages/messages-inbox-page'
-import { CallHistoryPage } from '@/features/calls/pages/call-history-page'
 import { EditProfilePage } from '@/features/profile/pages/edit-profile-page'
 import { SettingsPage } from '@/features/settings/pages/settings-page'
 import { VerificationPage } from '@/features/settings/pages/verification-page'
@@ -105,11 +104,7 @@ export function AppRouter() {
         />
         <Route
           path="messages/calls"
-          element={
-            <ProtectedRoute allow={['active']}>
-              <CallHistoryPage />
-            </ProtectedRoute>
-          }
+          element={<Navigate to="/messages" replace state={{ messagesTab: 'calls' }} />}
         />
         <Route
           path="messages/:threadId"

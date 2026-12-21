@@ -17,7 +17,6 @@ export function ShellLayout() {
   const location = useLocation()
   const fullscreen = FULLSCREEN_ROUTES.has(location.pathname)
   const conversation = location.pathname.startsWith('/messages/')
-    && location.pathname !== '/messages/calls'
 
   return (
     <div className={cn('flex min-h-dvh flex-col bg-ink-50', fullscreen && 'h-dvh overflow-hidden')}>
