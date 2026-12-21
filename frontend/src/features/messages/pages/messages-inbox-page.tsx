@@ -105,7 +105,7 @@ export function MessagesInboxPage() {
           <h1 className="text-3xl font-extrabold tracking-tight text-ink-900 sm:text-4xl">Messages</h1>
           <p className="mt-2 text-sm text-ink-500 sm:text-base">Good connections start with a conversation.</p>
         </div>
-        <MessagesTabs />
+        <MessagesTabs className="mb-0" />
       </header>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(260px,0.8fr)] lg:items-start">

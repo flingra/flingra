@@ -1,10 +1,11 @@
 import { NavLink } from 'react-router-dom'
+import { cn } from '@/lib/utils'
 
-export function MessagesTabs() {
+export function MessagesTabs({ className }: { className?: string }) {
   return (
     <nav
       aria-label="Messages sections"
-      className="mb-5 inline-flex w-full max-w-[260px] rounded-full bg-ink-100 p-1 sm:mb-0"
+      className={cn('mb-5 inline-flex w-full max-w-[260px] rounded-full bg-ink-100 p-1 sm:mb-0', className)}
     >
       <NavLink
         to="/messages"
