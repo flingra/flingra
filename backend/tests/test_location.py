@@ -283,15 +283,17 @@ def test_nominatim_cooldown_skips_queued_requests() -> None:
 
     async def check_cooldown() -> None:
         client = RateLimitedClient()
-        request = lambda: location._provider_json(
-            client,
-            location.NOMINATIM_SEARCH_URL,
-            provider="nominatim",
-            service="Nominatim test",
-            timeout=location.SEARCH_TIMEOUT,
-            params={"q": "test"},
-        )
-        results = await asyncio.gather(request(), request())
+        async def make_request():
+            return await location._provider_json(
+                client,
+                location.NOMINATIM_SEARCH_URL,
+                provider="nominatim",
+                service="Nominatim test",
+                timeout=location.SEARCH_TIMEOUT,
+                params={"q": "test"},
+            )
+
+        results = await asyncio.gather(make_request(), make_request())
         assert client.calls == 1
         assert all(not result.ok for result in results)
 

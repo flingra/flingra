@@ -452,6 +452,17 @@ export function OnboardingPage() {
           <div>
             <h1 className="text-xl font-bold text-ink-900">Location</h1>
             <p className="mt-1 text-sm text-ink-500">We only ever show an approximate area or distance.</p>
+            <p className="mt-1 text-xs text-ink-500">
+              Place data ©{' '}
+              <a
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                OpenStreetMap contributors
+              </a>
+            </p>
           </div>
 
           <div className="flex gap-2">
@@ -478,32 +489,19 @@ export function OnboardingPage() {
           </div>
           {searchingLocation && <p className="text-sm text-ink-500" role="status">Searching locations…</p>}
           {locationResults.length > 0 && (
-            <>
-              <div className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
-                {locationResults.map((result) => (
-                  <button
-                    key={`${result.latitude}-${result.longitude}-${result.name}`}
-                    type="button"
-                    onClick={() => selectLocation(result)}
-                    className="block w-full border-b border-ink-100 px-4 py-3 text-left text-sm hover:bg-ink-50 last:border-b-0"
-                  >
-                    <span className="block font-semibold text-ink-900">{result.area}</span>
-                    <span className="block truncate text-xs text-ink-500">{result.name}</span>
-                  </button>
-                ))}
-              </div>
-              <p className="text-xs text-ink-500">
-                Place data ©{' '}
-                <a
-                  href="https://www.openstreetmap.org/copyright"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline"
+            <div className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
+              {locationResults.map((result) => (
+                <button
+                  key={`${result.latitude}-${result.longitude}-${result.name}`}
+                  type="button"
+                  onClick={() => selectLocation(result)}
+                  className="block w-full border-b border-ink-100 px-4 py-3 text-left text-sm hover:bg-ink-50 last:border-b-0"
                 >
-                  OpenStreetMap contributors
-                </a>
-              </p>
-            </>
+                  <span className="block font-semibold text-ink-900">{result.area}</span>
+                  <span className="block truncate text-xs text-ink-500">{result.name}</span>
+                </button>
+              ))}
+            </div>
           )}
 
           <label className="flex items-center gap-3 text-sm text-ink-700">

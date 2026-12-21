@@ -45,7 +45,7 @@ REVERSE_CACHE_MAX_ENTRIES = 4096
 
 SEARCH_TIMEOUT = httpx.Timeout(connect=2.0, read=4.0, write=2.0, pool=1.0)
 REVERSE_TIMEOUT = httpx.Timeout(connect=1.5, read=3.0, write=1.5, pool=1.0)
-NOMINATIM_MIN_INTERVAL_S = 1.0
+NOMINATIM_MIN_INTERVAL_S = 1.1
 
 _MIN_COOLDOWN_S = 1.0
 _MAX_COOLDOWN_S = 120.0
