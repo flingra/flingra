@@ -159,6 +159,8 @@ export function NotificationBell() {
         reportedFailure = false
       } catch (error) {
         if (error instanceof ApiError && ['UNAUTHENTICATED', 'ACCOUNT_SUSPENDED', 'ACCOUNT_DELETION_PENDING'].includes(error.code)) {
+          disposed = true
+          socket?.close()
           window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT))
           return
         }

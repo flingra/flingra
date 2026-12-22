@@ -1,6 +1,8 @@
-import uuid
-import json
+from __future__ import annotations
+
 import asyncio
+import json
+import uuid
 
 import pytest
 from sqlalchemy import text
@@ -45,6 +47,27 @@ class FakeRealtimeRedis(FakeTicketRedis):
 
     async def eval(self, _script: str, _key_count: int, key: str) -> str | None:
         return self.values.pop(key, None)
+
+
+class FakePublishPipeline:
+    def __init__(self) -> None:
+        self.channels: list[str] = []
+
+    def publish(self, channel: str, _message: str) -> FakePublishPipeline:
+        self.channels.append(channel)
+        return self
+
+    async def execute(self) -> list[int]:
+        return [1] * len(self.channels)
+
+
+class FakePublishRedis:
+    def __init__(self) -> None:
+        self.pipeline_instance = FakePublishPipeline()
+
+    def pipeline(self, *, transaction: bool) -> FakePublishPipeline:
+        assert not transaction
+        return self.pipeline_instance
 
 
 def test_realtime_origin_uses_same_origin_when_no_allowlist_is_configured() -> None:
@@ -227,6 +250,16 @@ def test_realtime_notifications_publish_only_after_commit(api_client) -> None:
         generator.close()
 
 
+def test_realtime_publish_batches_account_wakeups() -> None:
+    redis_client = FakePublishRedis()
+    asyncio.run(realtime.publish_realtime_notifications(redis_client, ("account-1", "account-2")))
+
+    assert redis_client.pipeline_instance.channels == [
+        f"{realtime._WS_CHANNEL_PREFIX}account-1",
+        f"{realtime._WS_CHANNEL_PREFIX}account-2",
+    ]
+
+
 def test_websocket_uses_single_use_ticket_and_catches_up_from_cursor(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)
@@ -234,6 +267,7 @@ def test_websocket_uses_single_use_ticket_and_catches_up_from_cursor(api_client,
     client.app.state.rate_limit_redis = redis_client
     generator = client.app.dependency_overrides[db_session]()
     db = next(generator)
+    engine = db.get_bind()
     try:
         db.execute(
             text(
@@ -258,6 +292,7 @@ def test_websocket_uses_single_use_ticket_and_catches_up_from_cursor(api_client,
         db.commit()
     finally:
         generator.close()
+    monkeypatch.setattr(realtime, "get_engine", lambda _settings: engine)
 
     ticket_response = client.post(
         "/realtime/ws-ticket",

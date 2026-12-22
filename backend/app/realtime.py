@@ -95,8 +95,10 @@ def enqueue_realtime_event(
 
 async def publish_realtime_notifications(redis_client: Any, recipient_ids: tuple[str, ...]) -> None:
     try:
+        pipeline = redis_client.pipeline(transaction=False)
         for recipient_id in recipient_ids:
-            await redis_client.publish(f"{_WS_CHANNEL_PREFIX}{recipient_id}", "changed")
+            pipeline.publish(f"{_WS_CHANNEL_PREFIX}{recipient_id}", "changed")
+        await pipeline.execute()
     except RedisError:
         logger.exception("Realtime event notification publish failed.")
 
@@ -323,8 +325,8 @@ async def realtime_events(websocket: WebSocket) -> None:
             ticket_payload = json.loads(ticket_data) if ticket_data else {}
         except json.JSONDecodeError:
             ticket_payload = {}
-        account_id = ticket_payload.get("accountId")
-        session_id = ticket_payload.get("sessionId")
+        account_id = ticket_payload.get("accountId") if isinstance(ticket_payload, dict) else None
+        session_id = ticket_payload.get("sessionId") if isinstance(ticket_payload, dict) else None
         if not isinstance(account_id, str) or not isinstance(session_id, str):
             await websocket.close(code=4401)
             return
