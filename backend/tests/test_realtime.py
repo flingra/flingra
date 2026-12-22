@@ -1,5 +1,6 @@
 import uuid
 import json
+import asyncio
 
 import pytest
 from sqlalchemy import text
@@ -23,6 +24,27 @@ class FakeTicketRedis:
             return None
         self.values[key] = value
         return "OK"
+
+
+class FakeRealtimePubSub:
+    async def subscribe(self, _channel: str) -> None:
+        return None
+
+    async def get_message(self, *, ignore_subscribe_messages: bool, timeout: int) -> None:
+        assert ignore_subscribe_messages
+        await asyncio.sleep(min(timeout, 0.01))
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeRealtimeRedis(FakeTicketRedis):
+    def pubsub(self) -> FakeRealtimePubSub:
+        return FakeRealtimePubSub()
+
+    async def eval(self, _script: str, _key_count: int, key: str) -> str | None:
+        return self.values.pop(key, None)
 
 
 def test_realtime_origin_uses_same_origin_when_no_allowlist_is_configured() -> None:
@@ -203,3 +225,54 @@ def test_realtime_notifications_publish_only_after_commit(api_client) -> None:
         assert published == [("account-1",)]
     finally:
         generator.close()
+
+
+def test_websocket_uses_single_use_ticket_and_catches_up_from_cursor(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    redis_client = FakeRealtimeRedis()
+    client.app.state.rate_limit_redis = redis_client
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO realtime_events (recipient_id, event_type, payload_json, created_at)
+                VALUES (:recipient_id, 'chat.message', '{}', '2025-01-01')
+                """
+            ),
+            {"recipient_id": account_id},
+        )
+        db.commit()
+        cursor = client.get("/realtime/events").json()["cursor"]
+        db.execute(
+            text(
+                """
+                INSERT INTO realtime_events (recipient_id, event_type, payload_json, created_at)
+                VALUES (:recipient_id, 'chat.message', '{"id":"next"}', '2025-01-01')
+                """
+            ),
+            {"recipient_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    ticket_response = client.post(
+        "/realtime/ws-ticket",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+    )
+    ticket = ticket_response.json()["ticket"]
+
+    with client.websocket_connect(
+        f"/realtime/ws?after={cursor}",
+        headers={"Origin": "http://testserver"},
+        subprotocols=["flingra.realtime.v1", f"ticket.{ticket}"],
+    ) as websocket:
+        assert websocket.accepted_subprotocol == "flingra.realtime.v1"
+        event = websocket.receive_json()
+
+    assert event["type"] == "chat.message"
+    assert event["data"] == {"id": "next"}
+    assert f"{realtime._WS_TICKET_PREFIX}{hash_token(ticket)}" not in redis_client.values

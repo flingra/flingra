@@ -26,6 +26,7 @@ SENSITIVE_ROUTE_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("POST", "/auth/2fa/email/verify"): (20, 15 * 60),
     ("POST", "/auth/2fa/authenticator/setup"): (10, 60 * 60),
     ("POST", "/auth/2fa/authenticator/verify"): (15, 15 * 60),
+    ("POST", "/realtime/ws-ticket"): (60, 60),
     ("POST", "/admin/auth/login"): (5, 15 * 60),
     ("POST", "/admin/auth/mfa/setup"): (10, 60 * 60),
     ("POST", "/admin/auth/mfa/enable"): (10, 15 * 60),
