@@ -32,11 +32,12 @@ CSRF validation. Local development should continue using the direct backend
 URL, such as `http://localhost:8000`.
 
 Polling reads can be sent from a Vercel Function directly to the separate
-Render polling backend, `https://flingra-zeae.onrender.com`, without going
-through the main backend. The polling service URL is hardcoded in
-`api/polling.js`; the Vercel Function serves `/api/polling`, forwards the
-allowlisted reads, and passes the session cookie along. API routing works
-without Vercel API environment variables. Local development defaults to
+Render polling backend, `https://flingra-poll.pxxl.click`, without going
+through the main backend. The Vercel Function serves `/api/polling`, forwards
+allowlisted reads, and passes the session cookie along. Set the server-side
+Vercel environment variable `POLLING_API_URL` to the polling service's HTTPS
+base URL (no endpoint path, query, or fragment); it defaults to
+`https://flingra-poll.pxxl.click`. Local development defaults to
 `http://localhost:8000` and can override it with `VITE_API_URL`.
 
 Onboarding maps use Google Maps. Location search uses OpenStreetMap Nominatim
