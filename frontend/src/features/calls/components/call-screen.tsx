@@ -90,7 +90,8 @@ export function CallScreen({
   const { data: call } = useQuery({
     queryKey: ['call', callId],
     queryFn: () => getCall(callId),
-    refetchInterval: 2000,
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   })
   const status = call?.status
   const connected = status === 'active'

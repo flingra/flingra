@@ -5,8 +5,16 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Drawer } from '@/components/ui/drawer'
 import { useToast } from '@/components/ui/toast'
-import { listRealtimeEvents } from '@/lib/api/realtime'
+import {
+  createRealtimeWebSocketTicket,
+  getRealtimeEventCursor,
+  listRealtimeEvents,
+  realtimeWebSocketProtocols,
+  realtimeWebSocketUrl,
+  type RealtimeEvent,
+} from '@/lib/api/realtime'
 import { ApiError } from '@/lib/api/types'
+import { SESSION_INVALIDATED_EVENT } from '@/lib/api/client'
 import { useSessionStore } from '@/lib/stores/session-store'
 
 type NotificationItem = {
@@ -32,94 +40,126 @@ export function NotificationBell() {
     setUnreadCount(0)
     if (!accountId) return
 
-    let pollTimer: number | undefined
-    let retryDelay = 5000
+    let fallbackTimer: number | undefined
+    let reconnectTimer: number | undefined
+    let reconnectDelay = 1000
     let cursor: number | undefined
     let disposed = false
     let reportedFailure = false
+    let fallbackInFlight = false
+    let socket: WebSocket | undefined
 
-    async function poll() {
+    function consumeEvent(event: RealtimeEvent) {
+      if (cursor !== undefined && event.id <= cursor) return
+      cursor = event.id
+
+      if (event.type.startsWith('chat.')) {
+        void queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
+        void queryClient.invalidateQueries({ queryKey: ['chat-messages'] })
+        void queryClient.invalidateQueries({ queryKey: ['chat-interests'] })
+      } else if (event.type.startsWith('call.')) {
+        void queryClient.invalidateQueries({ queryKey: ['incoming-calls'] })
+        void queryClient.invalidateQueries({ queryKey: ['call'] })
+      } else if (event.type === 'livestream.message') {
+        void queryClient.invalidateQueries({ queryKey: ['live-messages'] })
+      } else if (event.type === 'livestream.participant_joined') {
+        void queryClient.invalidateQueries({ queryKey: ['live-participants'] })
+        void queryClient.invalidateQueries({ queryKey: ['live-viewers'] })
+        void queryClient.invalidateQueries({ queryKey: ['live-messages'] })
+      } else if (event.type === 'livestream.join_request' || event.type === 'livestream.join_request_updated') {
+        void queryClient.invalidateQueries({ queryKey: ['live-join-requests'] })
+      } else if (event.type === 'livestream.ended') {
+        void queryClient.invalidateQueries({ queryKey: ['live-stream'] })
+      }
+
+      let notification: NotificationItem | null = null
+      if (
+        event.type === 'wallet.gift_received'
+        && typeof event.data.giftId === 'string'
+        && typeof event.data.giftName === 'string'
+        && typeof event.data.giftEmoji === 'string'
+        && typeof event.data.senderName === 'string'
+      ) {
+        notification = {
+          id: `gift-${event.id}`,
+          icon: Gift,
+          title: 'Gift received',
+          body: `${event.data.senderName} sent you ${event.data.giftEmoji} ${event.data.giftName}.`,
+        }
+      } else if (event.type === 'meetup_payment.updated') {
+        const status = typeof event.data.status === 'string' ? event.data.status : 'updated'
+        notification = {
+          id: `meetup-${event.id}`,
+          icon: HeartHandshake,
+          title: 'Meetup payment updated',
+          body: `Your meetup payment is now ${status}.`,
+        }
+        void Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['meetup-payments'] }),
+          queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+          queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+        ])
+      } else if (
+        event.type === 'chat.interest_received'
+        && typeof event.data.interestId === 'string'
+        && typeof event.data.senderName === 'string'
+      ) {
+        notification = {
+          id: `interest-${event.id}`,
+          icon: MessageCircle,
+          title: 'New interest request',
+          body: `${event.data.senderName} wants to connect. Review the request in Messages.`,
+          href: '/messages',
+        }
+      } else if (
+        event.type === 'chat.interest_accepted'
+        && typeof event.data.threadId === 'string'
+        && typeof event.data.recipientName === 'string'
+      ) {
+        notification = {
+          id: `interest-accepted-${event.id}`,
+          icon: MessageCircle,
+          title: 'Interest accepted',
+          body: `${event.data.recipientName} accepted your request. You can start chatting.`,
+          href: `/messages/${encodeURIComponent(event.data.threadId)}`,
+        }
+      }
+      if (!notification) return
+
+      setNotifications((current) => [notification, ...current].slice(0, 20))
+      setUnreadCount((current) => current + 1)
+      showToast({
+        title: notification.title,
+        description: event.type === 'wallet.gift_received'
+          ? `${notification.body} Redeem it from your wallet.`
+          : notification.body,
+        variant: event.type === 'wallet.gift_received' ? 'success' : 'info',
+      })
+    }
+
+    function scheduleFallbackPoll(delay = (document.hidden ? 60_000 : 15_000)) {
+      if (disposed || fallbackTimer !== undefined || socket?.readyState === WebSocket.OPEN) return
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = undefined
+        void pollFallback()
+      }, delay)
+    }
+
+    async function pollFallback() {
+      if (disposed || fallbackInFlight || socket?.readyState === WebSocket.OPEN) return
+      fallbackInFlight = true
       try {
         const batch = await listRealtimeEvents(cursor)
-        const isInitialCursor = cursor === undefined
-        cursor = batch.cursor
-        retryDelay = 5000
-        reportedFailure = false
-        if (!isInitialCursor) {
-          for (const event of batch.events) {
-            let notification: NotificationItem | null = null
-            if (
-              event.type === 'wallet.gift_received'
-              && typeof event.data.giftId === 'string'
-              && typeof event.data.giftName === 'string'
-              && typeof event.data.giftEmoji === 'string'
-              && typeof event.data.senderName === 'string'
-            ) {
-              notification = {
-                id: `gift-${event.id}`,
-                icon: Gift,
-                title: 'Gift received',
-                body: `${event.data.senderName} sent you ${event.data.giftEmoji} ${event.data.giftName}.`,
-              }
-            } else if (event.type === 'meetup_payment.updated') {
-              const status = typeof event.data.status === 'string' ? event.data.status : 'updated'
-              notification = {
-                id: `meetup-${event.id}`,
-                icon: HeartHandshake,
-                title: 'Meetup payment updated',
-                body: `Your meetup payment is now ${status}.`,
-              }
-              void Promise.all([
-                queryClient.invalidateQueries({ queryKey: ['meetup-payments'] }),
-                queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
-                queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
-              ])
-            } else if (event.type === 'chat.message') {
-              void queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
-              void queryClient.invalidateQueries({ queryKey: ['chat-messages'] })
-            } else if (
-              event.type === 'chat.interest_received'
-              && typeof event.data.interestId === 'string'
-              && typeof event.data.senderName === 'string'
-            ) {
-              notification = {
-                id: `interest-${event.id}`,
-                icon: MessageCircle,
-                title: 'New interest request',
-                body: `${event.data.senderName} wants to connect. Review the request in Messages.`,
-                href: '/messages',
-              }
-              void queryClient.invalidateQueries({ queryKey: ['chat-interests'] })
-            } else if (
-              event.type === 'chat.interest_accepted'
-              && typeof event.data.threadId === 'string'
-              && typeof event.data.recipientName === 'string'
-            ) {
-              notification = {
-                id: `interest-accepted-${event.id}`,
-                icon: MessageCircle,
-                title: 'Interest accepted',
-                body: `${event.data.recipientName} accepted your request. You can start chatting.`,
-                href: `/messages/${encodeURIComponent(event.data.threadId)}`,
-              }
-              void queryClient.invalidateQueries({ queryKey: ['chat-threads'] })
-            }
-            if (!notification) continue
-
-            setNotifications((current) => [notification, ...current].slice(0, 20))
-            setUnreadCount((current) => current + 1)
-            showToast({
-              title: notification.title,
-              description: event.type === 'wallet.gift_received'
-                ? `${notification.body} Redeem it from your wallet.`
-                : notification.body,
-              variant: event.type === 'wallet.gift_received' ? 'success' : 'info',
-            })
-          }
+        if (cursor === undefined) {
+          cursor = batch.cursor
+        } else {
+          for (const event of batch.events) consumeEvent(event)
+          cursor = Math.max(cursor, batch.cursor)
         }
+        reportedFailure = false
       } catch (error) {
         if (error instanceof ApiError && ['UNAUTHENTICATED', 'ACCOUNT_SUSPENDED', 'ACCOUNT_DELETION_PENDING'].includes(error.code)) {
-          disposed = true
+          window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT))
           return
         }
         if (!reportedFailure) {
@@ -130,16 +170,89 @@ export function NotificationBell() {
             variant: 'error',
           })
         }
-        retryDelay = Math.min(retryDelay * 2, 60_000)
       } finally {
-        if (!disposed) pollTimer = window.setTimeout(() => void poll(), retryDelay)
+        fallbackInFlight = false
+        scheduleFallbackPoll()
       }
     }
 
-    void poll()
+    function scheduleReconnect() {
+      if (disposed || reconnectTimer !== undefined) return
+      const delay = reconnectDelay
+      reconnectDelay = Math.min(reconnectDelay * 2, 30_000)
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = undefined
+        void connect()
+      }, delay)
+    }
+
+    async function connect() {
+      if (disposed) return
+      try {
+        if (cursor === undefined) cursor = await getRealtimeEventCursor()
+        const ticket = await createRealtimeWebSocketTicket()
+        const nextSocket = new WebSocket(
+          realtimeWebSocketUrl(cursor),
+          realtimeWebSocketProtocols(ticket),
+        )
+        socket = nextSocket
+        nextSocket.onopen = () => {
+          reconnectDelay = 1000
+          reportedFailure = false
+          if (fallbackTimer !== undefined) {
+            window.clearTimeout(fallbackTimer)
+            fallbackTimer = undefined
+          }
+        }
+        nextSocket.onmessage = (message) => {
+          try {
+            const event = JSON.parse(String(message.data)) as RealtimeEvent
+            if (
+              typeof event.id === 'number'
+              && typeof event.type === 'string'
+              && typeof event.data === 'object'
+              && event.data !== null
+            ) {
+              consumeEvent(event)
+            }
+          } catch (error) {
+            console.error('Could not read a realtime event.', error)
+          }
+        }
+        nextSocket.onclose = (event) => {
+          if (disposed) return
+          if (event.code === 4401) {
+            window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT))
+            return
+          }
+          scheduleFallbackPoll(0)
+          scheduleReconnect()
+        }
+        nextSocket.onerror = () => nextSocket.close()
+      } catch {
+        scheduleFallbackPoll(0)
+        scheduleReconnect()
+      }
+    }
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && socket?.readyState !== WebSocket.OPEN) {
+        if (fallbackTimer !== undefined) {
+          window.clearTimeout(fallbackTimer)
+          fallbackTimer = undefined
+        }
+        scheduleFallbackPoll(0)
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    void connect()
     return () => {
       disposed = true
-      if (pollTimer !== undefined) window.clearTimeout(pollTimer)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      socket?.close()
     }
   }, [accountId, queryClient, showToast])
 

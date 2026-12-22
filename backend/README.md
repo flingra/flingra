@@ -51,7 +51,8 @@ Optional settings include:
   Configure only proxies that strip or append forwarding headers correctly.
 - `FLINGRA_SESSION_COOKIE_SECURE` — keep enabled outside local HTTP development.
 - `FLINGRA_SESSION_TTL_HOURS` — session lifetime.
-- `FLINGRA_RATE_LIMIT_REDIS_URL` — Redis URL used by shared auth-abuse limits.
+- `FLINGRA_RATE_LIMIT_REDIS_URL` — Redis URL used by shared auth-abuse limits
+  and realtime WebSocket notifications.
 - `FLINGRA_RATE_LIMITING_ENABLED` — leave enabled outside isolated tests.
 - `FLINGRA_DEMO_PROFILES_ENABLED` — default `false`; enable only on a private
   environment to make explicitly tagged synthetic Discover profiles visible.
@@ -126,6 +127,12 @@ also reports the service as unavailable. Do not disable rate limiting in a
 deployed environment. When running behind a reverse proxy, configure Uvicorn's
 `--proxy-headers` and `--forwarded-allow-ips` only for the actual proxy addresses
 so clients cannot spoof the IP used by rate limits.
+
+Realtime updates are stored in MySQL and signaled to connected WebSocket
+clients through Redis Pub/Sub. The frontend uses a short-lived, single-use
+WebSocket ticket; keep Redis configured on the API service. If Redis is
+temporarily unavailable, WebSocket clients fall back to slower database
+polling.
 
 The API automatically applies pending SQL migrations during startup when the
 MySQL database is reachable. Applied filenames are recorded in

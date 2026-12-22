@@ -12,8 +12,7 @@ import { startRingingTone } from '@/lib/ringtone'
 /**
  * Surfaces a real incoming call from the backend (`GET /calls/incoming`) as a private
  * accept/decline prompt, mounted once near the app root so it can interrupt any page.
- * Polling, not a push channel — the backend doesn't document a call event over the
- * existing notification websocket, so this sticks to the one documented contract.
+ * Realtime call events invalidate this query; slower polling remains as a fallback.
  */
 export function IncomingCallListener() {
   const signedIn = useSessionStore((state) => state.session?.stage === 'active')
@@ -26,7 +25,8 @@ export function IncomingCallListener() {
     queryKey: ['incoming-calls'],
     queryFn: listIncomingCalls,
     enabled: signedIn && !activeCall,
-    refetchInterval: 4000,
+    refetchInterval: 30000,
+    refetchIntervalInBackground: false,
   })
   const ringingCall = incoming.find((call) => call.status === 'ringing')
 

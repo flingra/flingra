@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -37,7 +38,10 @@ from app.routes.payouts import router as payouts_router
 from app.routes.meetup_admin import router as meetup_admin_router
 from app.routes.referrals import router as referrals_router
 from app.routes.livestreams import router as livestreams_router
-from app.realtime import router as realtime_router
+from app.realtime import (
+    publish_realtime_notifications,
+    router as realtime_router,
+)
 from app.routes.calls import router as calls_router
 from app.routes.videos import router as videos_router
 from app.routes.identity_verification import router as identity_verification_router
@@ -60,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         redis_client = app.state.rate_limit_redis
+        app.state.realtime_event_loop = asyncio.get_running_loop()
         try:
             install_log_redaction()
             app.state.database_schema_ready = None
@@ -81,20 +86,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     elif get_engine(app_settings).dialect.name == "mysql":
                         logger.info("Database schema is up to date.")
 
-            if app_settings.rate_limiting_enabled:
-                if redis_client is None:
-                    logger.error(
-                        "Rate-limit storage is not configured; sensitive routes will fail closed."
-                    )
+            if app_settings.rate_limiting_enabled and redis_client is None:
+                logger.error(
+                    "Rate-limit storage is not configured; sensitive routes will fail closed."
+                )
+            if redis_client is not None:
+                try:
+                    await redis_client.ping()
+                except RedisError:
+                    logger.error("Redis is unavailable; realtime push and Redis-backed limits may fail.")
                 else:
-                    try:
-                        await redis_client.ping()
-                    except RedisError:
-                        logger.error(
-                            "Rate-limit storage is unavailable; sensitive routes will fail closed."
-                        )
-                    else:
-                        logger.info("Rate-limit storage connection succeeded.")
+                    logger.info("Redis connection succeeded.")
 
             async with create_location_http_client() as location_http_client:
                 app.state.location_http_client = location_http_client
@@ -103,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 finally:
                     app.state.location_http_client = None
         finally:
+            app.state.realtime_event_loop = None
             if redis_client is not None:
                 await redis_client.aclose()
 
@@ -125,9 +128,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             socket_timeout=1,
             health_check_interval=30,
         )
-        if app_settings.rate_limiting_enabled and app_settings.rate_limit_redis_url
+        if app_settings.rate_limit_redis_url
         else None
     )
+
+    def publish_realtime(recipient_ids: tuple[str, ...]) -> None:
+        redis_client = application.state.rate_limit_redis
+        event_loop = getattr(application.state, "realtime_event_loop", None)
+        if redis_client is None or event_loop is None or event_loop.is_closed():
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(
+                publish_realtime_notifications(redis_client, recipient_ids),
+                event_loop,
+            )
+        except RuntimeError:
+            logger.exception("Realtime event notification could not be scheduled.")
+
+    application.state.realtime_publisher = publish_realtime
     application.add_middleware(RedisRateLimitMiddleware)
     application.add_middleware(
         ApiHardeningMiddleware,

@@ -31,6 +31,14 @@ for example `["https://dev.flingra.com","https://flingra.com"]`, for origin and
 CSRF validation. Local development should continue using the direct backend
 URL, such as `http://localhost:8000`.
 
+Realtime updates connect directly to the backend WebSocket endpoint, bypassing
+the polling proxy. The frontend defaults to `wss://flingra.onrender.com`; if
+the backend has a different public URL, set the Vercel build-time environment
+variable `VITE_API_WS_URL` to its HTTPS origin (for example,
+`https://api.example.com`) and redeploy. The backend must allow the frontend
+origin and have `FLINGRA_RATE_LIMIT_REDIS_URL` configured. Clients retain
+slower polling as a fallback if WebSockets or Redis are unavailable.
+
 Polling reads can be sent from a Vercel Function directly to the separate
 Render polling backend, `https://flingra-poll.pxxl.click`, without going
 through the main backend. The Vercel Function serves `/api/polling`, forwards

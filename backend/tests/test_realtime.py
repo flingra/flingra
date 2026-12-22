@@ -1,14 +1,28 @@
 import uuid
+import json
 
 import pytest
 from sqlalchemy import text
 from starlette.websockets import WebSocketDisconnect
 
 from app.dependencies import db_session
-from app.realtime import is_origin_allowed
+from app.realtime import enqueue_realtime_event, is_origin_allowed
 from app.security import hash_token
 from app import realtime
 from test_discovery import _create_viewer
+
+
+class FakeTicketRedis:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    async def set(self, key: str, value: str, *, ex: int, nx: bool) -> str | None:
+        assert ex == realtime.WS_TICKET_TTL_SECONDS
+        assert nx
+        if key in self.values:
+            return None
+        self.values[key] = value
+        return "OK"
 
 
 def test_realtime_origin_uses_same_origin_when_no_allowlist_is_configured() -> None:
@@ -151,3 +165,41 @@ def test_realtime_polling_returns_only_the_signed_in_members_events(api_client, 
     }
     initial = client.get("/realtime/events")
     assert initial.json() == {"events": [], "cursor": own_event_id}
+
+
+def test_realtime_ticket_is_short_lived_and_bound_to_the_authenticated_session(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    redis_client = FakeTicketRedis()
+    client.app.state.rate_limit_redis = redis_client
+
+    response = client.post(
+        "/realtime/ws-ticket",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+    )
+
+    assert response.status_code == 200
+    ticket = response.json()["ticket"]
+    assert response.json()["expiresIn"] == realtime.WS_TICKET_TTL_SECONDS
+    ticket_data = redis_client.values[f"{realtime._WS_TICKET_PREFIX}{hash_token(ticket)}"]
+    assert json.loads(ticket_data)["accountId"] == account_id
+    assert json.loads(ticket_data)["sessionId"]
+
+
+def test_realtime_notifications_publish_only_after_commit(api_client) -> None:
+    client, _ = api_client
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    published: list[tuple[str, ...]] = []
+    db.info["realtime_publisher"] = published.append
+    try:
+        enqueue_realtime_event(db, "account-1", "chat.message", {"id": "message-1"})
+        assert published == []
+        db.commit()
+        assert published == [("account-1",)]
+
+        enqueue_realtime_event(db, "account-2", "chat.message", {"id": "message-2"})
+        db.rollback()
+        assert published == [("account-1",)]
+    finally:
+        generator.close()

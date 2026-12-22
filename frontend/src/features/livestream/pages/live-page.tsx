@@ -71,7 +71,8 @@ export function LivePage() {
   const { data: stream, isLoading, isError } = useQuery({
     queryKey: ['live-stream', streamId],
     queryFn: () => getLiveStream(streamId),
-    refetchInterval: 2500,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
     retry: false,
   })
   const isHost = stream?.hostId === session?.accountId
@@ -80,7 +81,8 @@ export function LivePage() {
   const { data: participants = [] } = useQuery({
     queryKey: ['live-participants', streamId],
     queryFn: () => listParticipants(streamId),
-    refetchInterval: 2500,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
   const isGuest = participants.some((participant) => participant.id === session?.accountId)
@@ -89,19 +91,22 @@ export function LivePage() {
   const { data: viewers = [] } = useQuery({
     queryKey: ['live-viewers', streamId],
     queryFn: () => listStreamViewers(streamId),
-    refetchInterval: 2500,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
   const { data: messages = [] } = useQuery({
     queryKey: ['live-messages', streamId],
     queryFn: () => listStreamMessages(streamId),
-    refetchInterval: 2500,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
   const { data: joinRequests = [] } = useQuery({
     queryKey: ['live-join-requests', streamId],
     queryFn: () => listJoinRequests(streamId),
-    refetchInterval: 2500,
+    refetchInterval: 10000,
+    refetchIntervalInBackground: false,
     enabled: Boolean(stream) && isHost,
   })
   const { data: ownedGifts = [] } = useQuery({

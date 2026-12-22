@@ -58,7 +58,8 @@ export function ChatPage() {
     queryKey: ['chat-messages', threadId],
     queryFn: () => listMessages(threadId),
     enabled: !!thread,
-    refetchInterval: 2000,
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   })
   const { data: meetupPayments = [] } = useQuery({
     queryKey: ['meetup-payments'],
