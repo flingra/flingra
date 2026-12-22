@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import json
 import logging
 import uuid
@@ -21,20 +22,37 @@ SENSITIVE_ROUTE_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("POST", "/auth/resend-code"): (10, 60 * 60),
     ("POST", "/auth/password/forgot"): (10, 60 * 60),
     ("POST", "/auth/password/reset"): (20, 60 * 60),
+    ("POST", "/auth/2fa/email/request"): (10, 60 * 60),
+    ("POST", "/auth/2fa/email/verify"): (20, 15 * 60),
+    ("POST", "/auth/2fa/authenticator/setup"): (10, 60 * 60),
+    ("POST", "/auth/2fa/authenticator/verify"): (15, 15 * 60),
     ("POST", "/admin/auth/login"): (5, 15 * 60),
+    ("POST", "/admin/auth/mfa/setup"): (10, 60 * 60),
+    ("POST", "/admin/auth/mfa/enable"): (10, 15 * 60),
+    ("POST", "/admin/auth/mfa/disable"): (10, 15 * 60),
+    ("POST", "/admin/auth/password"): (10, 60 * 60),
     ("POST", "/media/photos"): (30, 60 * 60),
     ("POST", "/media/documents"): (5, 24 * 60 * 60),
+    ("POST", "/identity-verification/dojah/start"): (5, 24 * 60 * 60),
+    ("POST", "/webhooks/dojah"): (120, 60),
+    ("POST", "/webhooks/paystack"): (120, 60),
     ("POST", "/media/videos"): (20, 60 * 60),
     ("POST", "/chat/attachments"): (30, 60 * 60),
+    ("POST", "/chat/interests"): (60, 60 * 60),
     ("POST", "/calls"): (20, 60 * 60),
     ("POST", "/calls/credits/purchase"): (10, 60 * 60),
     ("POST", "/videos/unlock"): (20, 60 * 60),
     ("POST", "/wallet/top-ups"): (10, 60 * 60),
     ("POST", "/wallet/top-ups/verify"): (30, 15 * 60),
     ("POST", "/safety/check-ins"): (5, 60 * 60),
+    ("POST", "/safety/reports"): (20, 60 * 60),
+    ("POST", "/safety/emergency-contacts"): (20, 60 * 60),
+    ("POST", "/settings/data-export"): (5, 24 * 60 * 60),
+    ("POST", "/settings/account/delete"): (5, 24 * 60 * 60),
     ("PUT", "/payout/bank-account"): (10, 60 * 60),
     ("POST", "/payouts"): (5, 60 * 60),
     ("POST", "/live-streams"): (5, 60 * 60),
+    ("GET", "/discovery"): (180, 60),
 }
 
 _FIXED_WINDOW_SCRIPT = """
@@ -56,6 +74,59 @@ _SECURITY_HEADERS = (
     (b"cache-control", b"no-store"),
 )
 MAX_CHAT_ATTACHMENT_REQUEST_BYTES = 25 * 1024 * 1024 + 65_536
+
+
+def _trusted_client_address(
+    scope: dict[str, Any],
+    trusted_proxy_cidrs: list[str],
+) -> str:
+    client = scope.get("client")
+    direct_address = client[0] if client else "unknown"
+    if direct_address == "unknown" or not trusted_proxy_cidrs:
+        return direct_address
+    try:
+        direct_ip = ipaddress.ip_address(direct_address)
+    except ValueError:
+        return direct_address
+    trusted = False
+    for cidr in trusted_proxy_cidrs:
+        try:
+            if direct_ip in ipaddress.ip_network(cidr, strict=False):
+                trusted = True
+                break
+        except ValueError:
+            continue
+    if not trusted:
+        return direct_address
+    forwarded_for_values = [
+        value.decode("latin-1")
+        for key, value in scope.get("headers", [])
+        if key.lower() == b"x-forwarded-for"
+    ]
+    if not forwarded_for_values:
+        return direct_address
+    candidates = [
+        candidate.strip()
+        for value in forwarded_for_values
+        for candidate in value.split(",")
+        if candidate.strip()
+    ]
+    if not candidates:
+        return direct_address
+    try:
+        candidate_ips = [ipaddress.ip_address(candidate) for candidate in candidates]
+    except ValueError:
+        return direct_address
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for cidr in trusted_proxy_cidrs:
+        try:
+            trusted_networks.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
+            continue
+    for candidate, candidate_ip in zip(reversed(candidates), reversed(candidate_ips), strict=True):
+        if not any(candidate_ip in network for network in trusted_networks):
+            return candidate
+    return direct_address
 
 
 class RequestTooLarge(Exception):
@@ -210,6 +281,9 @@ class RedisRateLimitMiddleware:
         if limits is None and route[0] == "POST" and route[1].startswith("/chat/meetup-payments/"):
             limits = (20, 60 * 60)
             route_key = "/chat/meetup-payments/{payment_id}"
+        if limits is None and route[0] == "POST" and route[1].startswith("/chat/threads/") and route[1].endswith("/messages"):
+            limits = (180, 60)
+            route_key = "/chat/threads/{thread_id}/messages"
         if limits is None:
             await self.app(scope, receive, send)
             return
@@ -220,8 +294,10 @@ class RedisRateLimitMiddleware:
             return
 
         limit, window_seconds = limits
-        client = scope.get("client")
-        remote_address = client[0] if client else "unknown"
+        remote_address = _trusted_client_address(
+            scope,
+            settings.trusted_proxy_cidrs,
+        )
         address_digest = hashlib.sha256(remote_address.encode("utf-8")).hexdigest()
         key = f"flingra:rate-limit:v1:{route_key}:{address_digest}"
         try:

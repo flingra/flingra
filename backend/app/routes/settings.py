@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit_event
+from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException
 from app.feature_schemas import (
@@ -15,16 +16,20 @@ from app.feature_schemas import (
     PasswordChangeRequest,
     PrivacyRequestResponse,
     PrivacyRequestStatusResponse,
+    StepUpAuthRequest,
 )
 from app.routes.auth import (
     CurrentAccount,
     _clear_session_cookies,
+    get_app_settings,
     require_csrf,
+    verify_step_up_auth,
 )
 from app.security import hash_password, verify_password
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 DbSession = Annotated[Session, Depends(db_session)]
+SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
 
 
 def _now() -> datetime:
@@ -231,10 +236,20 @@ def _queue_privacy_request(
     dependencies=[Depends(require_csrf)],
 )
 def request_data_export(
+    body: StepUpAuthRequest,
     request: Request,
     account: CurrentAccount,
     db: DbSession,
+    settings: SettingsDependency,
 ) -> PrivacyRequestResponse:
+    verify_step_up_auth(
+        db,
+        request,
+        account_id=account.account_id,
+        current_password=body.current_password,
+        mfa_code=body.mfa_code,
+        settings=settings,
+    )
     result = _queue_privacy_request(request, account, db, "data_export")
     db.commit()
     return result
@@ -276,10 +291,20 @@ def get_data_export(
     dependencies=[Depends(require_csrf)],
 )
 def request_account_deletion(
+    body: StepUpAuthRequest,
     request: Request,
     account: CurrentAccount,
     db: DbSession,
+    settings: SettingsDependency,
 ) -> PrivacyRequestResponse:
+    verify_step_up_auth(
+        db,
+        request,
+        account_id=account.account_id,
+        current_password=body.current_password,
+        mfa_code=body.mfa_code,
+        settings=settings,
+    )
     result = _queue_privacy_request(request, account, db, "account_deletion")
     db.execute(
         text("UPDATE accounts SET account_state = 'deletion_requested' WHERE id = :account_id"),

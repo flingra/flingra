@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+import secrets
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -19,7 +20,7 @@ def ensure_referral_code(db: Session, account_id: str) -> str:
     ).scalar_one_or_none()
     if existing is not None:
         return str(existing)
-    code = account_id.replace("-", "")[-16:].upper()
+    code = secrets.token_hex(8).upper()
     db.execute(
         text(
             """

@@ -40,12 +40,17 @@ from app.routes.livestreams import router as livestreams_router
 from app.realtime import router as realtime_router
 from app.routes.calls import router as calls_router
 from app.routes.videos import router as videos_router
+from app.routes.identity_verification import router as identity_verification_router
 
 logger = logging.getLogger("uvicorn.error")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or get_settings()
+    if app_settings.require_origin_allowlist and not app_settings.allowed_origins:
+        raise ValueError(
+            "FLINGRA_REQUIRE_ORIGIN_ALLOWLIST requires FLINGRA_ALLOWED_ORIGINS."
+        )
 
     def apply_pending_migrations() -> list[str]:
         if get_engine(app_settings).dialect.name == "mysql":
@@ -101,7 +106,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if redis_client is not None:
                 await redis_client.aclose()
 
-    application = FastAPI(title="Flingra API", version="0.1.0", lifespan=lifespan)
+    docs_enabled = not app_settings.require_origin_allowlist
+    application = FastAPI(
+        title="Flingra API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
     application.state.settings = app_settings
     application.state.media_storage = None
     application.state.location_http_client = None
@@ -144,6 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(safety_router)
     application.include_router(chat_router)
     application.include_router(settings_router)
+    application.include_router(identity_verification_router)
 
     if app_settings.allowed_origins:
         if "*" in app_settings.allowed_origins:

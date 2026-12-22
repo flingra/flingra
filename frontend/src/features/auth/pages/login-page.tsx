@@ -35,6 +35,8 @@ export function LoginPage() {
   const setSession = useSessionStore((state) => state.setSession)
   const [formError, setFormError] = useState<string | null>(null)
   const [googleLoading, setGoogleLoading] = useState(false)
+  const [requiresMfa, setRequiresMfa] = useState(false)
+  const [mfaCode, setMfaCode] = useState('')
   const {
     register,
     handleSubmit,
@@ -44,12 +46,21 @@ export function LoginPage() {
   async function onSubmit(values: FormValues) {
     setFormError(null)
     try {
-      const session = await signIn(values)
+      const session = await signIn({
+        ...values,
+        ...(requiresMfa ? { mfaCode } : {}),
+      })
       queryClient.clear()
       setSession(session)
       const from = (location.state as { from?: string } | null)?.from
       navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === 'TWO_FACTOR_REQUIRED' || error.code === 'TWO_FACTOR_INVALID')
+      ) {
+        setRequiresMfa(true)
+      }
       setFormError(error instanceof ApiError ? error.message : 'Something went wrong. Try again.')
     }
   }
@@ -58,12 +69,18 @@ export function LoginPage() {
     setFormError(null)
     setGoogleLoading(true)
     try {
-      const session = await continueWithGoogle()
+      const session = await continueWithGoogle(requiresMfa ? { mfaCode } : {})
       queryClient.clear()
       setSession(session)
       const from = (location.state as { from?: string } | null)?.from
       navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        (error.code === 'TWO_FACTOR_REQUIRED' || error.code === 'TWO_FACTOR_INVALID')
+      ) {
+        setRequiresMfa(true)
+      }
       setFormError(error instanceof ApiError ? error.message : 'Google sign-in failed. Try again.')
     } finally {
       setGoogleLoading(false)
@@ -114,6 +131,20 @@ export function LoginPage() {
               Forgot password?
             </Link>
           </div>
+
+          {requiresMfa && (
+            <Field id="mfa-code" label="Two-factor code">
+              <Input
+                id="mfa-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={mfaCode}
+                onChange={(event) => setMfaCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                required
+              />
+            </Field>
+          )}
 
           <Button type="submit" loading={isSubmitting}>
             Sign in

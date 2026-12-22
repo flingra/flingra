@@ -61,7 +61,8 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 wants_to_discover TEXT NOT NULL DEFAULT 'everyone', identity TEXT NOT NULL,
                 show_identity BOOLEAN NOT NULL DEFAULT FALSE, subscription_tier TEXT NOT NULL DEFAULT 'free',
                 moderation_status TEXT NOT NULL DEFAULT 'pending', two_factor_enabled BOOLEAN,
-                two_factor_method TEXT, onboarding_complete BOOLEAN NOT NULL DEFAULT FALSE,
+                two_factor_method TEXT, totp_secret TEXT, totp_last_used_step INTEGER,
+                onboarding_complete BOOLEAN NOT NULL DEFAULT FALSE,
                 document_verification TEXT, document_type TEXT, vip_expires_at DATETIME,
                 latitude REAL, longitude REAL, live_latitude REAL, live_longitude REAL,
                 location_shared_at DATETIME, demo_cohort_id TEXT,
@@ -113,6 +114,21 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
         )
         connection.exec_driver_sql(
             """
+            CREATE TABLE dojah_verifications (
+                id TEXT PRIMARY KEY, account_id TEXT NOT NULL,
+                local_reference TEXT UNIQUE NOT NULL, dojah_reference TEXT UNIQUE,
+                ucode TEXT, document_type TEXT NOT NULL, status TEXT NOT NULL,
+                provider_status TEXT, result_reason TEXT,
+                previous_document_status TEXT NOT NULL, previous_document_type TEXT,
+                consent_version TEXT NOT NULL, consented_at DATETIME NOT NULL,
+                document_media_id TEXT, document_back_media_id TEXT, selfie_media_id TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, completed_at DATETIME
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
             CREATE TABLE admin_users (
                 id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'reviewer',
@@ -120,7 +136,8 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 disabled_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 totp_secret TEXT, totp_pending_secret TEXT,
-                totp_enabled BOOLEAN NOT NULL DEFAULT FALSE
+                totp_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                totp_last_used_step INTEGER
             )
             """
         )
@@ -482,6 +499,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
         database_url="sqlite://",
         session_cookie_secure=False,
         rate_limiting_enabled=False,
+        require_origin_allowlist=False,
         allowed_origins=[],
         brevo_api_key="test-key",
         brevo_sender_email="noreply@example.test",

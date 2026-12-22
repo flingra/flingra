@@ -96,6 +96,31 @@ def list_wallet_transactions(
         )
         for row in rows
     ]
+    pending_top_ups = db.execute(
+        text(
+            """
+            SELECT id, reference, amount_kobo, created_at
+            FROM wallet_payment_intents
+            WHERE account_id = :account_id AND status IN ('initializing', 'pending')
+            ORDER BY created_at DESC, id DESC
+            LIMIT 200
+            """
+        ),
+        {"account_id": account.account_id},
+    ).mappings()
+    transactions.extend(
+        WalletTransactionResponse(
+            id=str(row["id"]),
+            type="wallet-top-up",
+            amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
+            description=f"Wallet top-up awaiting confirmation · reference {row['reference']}",
+            status="pending",
+            created_at=row["created_at"],
+        )
+        for row in pending_top_ups
+    )
+    transactions.sort(key=lambda transaction: (transaction.created_at, transaction.id), reverse=True)
+    transactions = transactions[:200]
     record_audit_event(
         db,
         request,
@@ -156,13 +181,19 @@ def create_wallet_top_up(
         },
     )
     db.commit()
+    origin = request.headers.get("origin")
+    callback_base = (
+        origin
+        if origin and origin in settings.allowed_origins
+        else settings.frontend_url
+    )
     try:
         authorization_url = initialize_transaction(
             settings,
             email=str(contact),
             amount_kobo=amount_kobo,
             reference=reference,
-            callback_url=f"{settings.frontend_url.rstrip('/')}/wallet",
+            callback_url=f"{callback_base.rstrip('/')}/wallet",
         )
     except ServiceUnavailable:
         db.execute(
@@ -234,15 +265,48 @@ def _settle_wallet_payment(
         return False
     if intent["status"] not in {"pending", "initializing"}:
         return False
-    if (
-        verified_payment.get("status") != "success"
-        or verified_payment.get("reference") != reference
-        or verified_payment.get("currency") != intent["currency"]
-        or verified_payment.get("amount") != int(intent["amount_kobo"])
-    ):
+    mismatches: list[str] = []
+    provider_reference = verified_payment.get("reference")
+    provider_currency = verified_payment.get("currency")
+    provider_amount = verified_payment.get("amount")
+    if verified_payment.get("status") != "success":
+        mismatches.append("status")
+    if provider_reference != reference:
+        mismatches.append("reference")
+    if provider_currency != intent["currency"]:
+        mismatches.append("currency")
+    if provider_amount != int(intent["amount_kobo"]):
+        mismatches.append("amount")
+    if mismatches:
+        record_audit_event(
+            db,
+            request,
+            event_type="wallet.top_up_verification_mismatch",
+            actor_type="system",
+            actor_id=None,
+            subject_account_id=str(intent["account_id"]),
+            outcome="failure",
+            metadata={
+                "reference": reference,
+                "mismatches": mismatches,
+                "expectedAmountKobo": int(intent["amount_kobo"]),
+                "providerAmountKobo": (
+                    provider_amount
+                    if isinstance(provider_amount, (int, str)) and not isinstance(provider_amount, bool)
+                    else None
+                ),
+                "expectedCurrency": str(intent["currency"]),
+                "providerCurrency": provider_currency if isinstance(provider_currency, str) else None,
+                "providerReference": (
+                    provider_reference[:100] if isinstance(provider_reference, str) else None
+                ),
+            },
+        )
+        db.commit()
         raise ApiException(
             "PAYMENT_VERIFICATION_FAILED",
-            "The payment could not be verified against this wallet top-up.",
+            "Paystack reports a successful charge, but its details do not match this wallet top-up. "
+            "It has not been credited. Do not pay again; contact support with the payment reference.",
             409,
         )
 

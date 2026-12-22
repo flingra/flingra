@@ -67,6 +67,7 @@ export async function signUp(input: SignUpInput): Promise<{ stage: AccountStage 
 export interface SignInInput {
   identifier: string
   password: string
+  mfaCode?: string
 }
 
 interface GoogleIdentityServices {
@@ -105,6 +106,7 @@ interface GoogleAuthInput {
   dateOfBirth?: string
   acceptedTerms?: boolean
   referralCode?: string
+  mfaCode?: string
 }
 
 function googleNonce(): string {
@@ -242,7 +244,11 @@ export async function signIn(input: SignInInput): Promise<Session> {
   const session = await apiRequest<Session>('/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      identifier: input.identifier,
+      password: input.password,
+      ...(input.mfaCode ? { mfaCode: input.mfaCode } : {}),
+    }),
   })
   setCachedSession(session)
   return session

@@ -17,6 +17,8 @@ from app.security import hash_token
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter(tags=["realtime"])
 EVENT_RETENTION = timedelta(days=7)
+MAX_WS_PER_ACCOUNT = 5
+_active_ws_counts: dict[str, int] = {}
 DbSession = Annotated[Session, Depends(db_session)]
 
 
@@ -26,7 +28,10 @@ def is_origin_allowed(
     *,
     request_scheme: str,
     request_netloc: str,
+    require_allowlist: bool = False,
 ) -> bool:
+    if require_allowlist:
+        return origin is not None and origin in allowed_origins
     expected_scheme = "https" if request_scheme in {"https", "wss"} else "http"
     same_origin = origin == f"{expected_scheme}://{request_netloc}"
     return same_origin or origin in allowed_origins
@@ -132,6 +137,7 @@ async def realtime_events(websocket: WebSocket) -> None:
         settings.allowed_origins,
         request_scheme=websocket.url.scheme,
         request_netloc=websocket.url.netloc,
+        require_allowlist=settings.require_origin_allowlist,
     ):
         await websocket.close(code=4403)
         return
@@ -155,6 +161,10 @@ async def realtime_events(websocket: WebSocket) -> None:
                 ).scalar_one()
             )
 
+    if _active_ws_counts.get(account_id, 0) >= MAX_WS_PER_ACCOUNT:
+        await websocket.close(code=4429)
+        return
+    _active_ws_counts[account_id] = _active_ws_counts.get(account_id, 0) + 1
     await websocket.accept()
     try:
         while True:
@@ -187,7 +197,7 @@ async def realtime_events(websocket: WebSocket) -> None:
                     }
                 )
             if not rows:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(1.0)
     except WebSocketDisconnect:
         return
     except (SQLAlchemyError, json.JSONDecodeError):
@@ -196,3 +206,9 @@ async def realtime_events(websocket: WebSocket) -> None:
             await websocket.close(code=1011)
         except RuntimeError:
             return
+    finally:
+        remaining = _active_ws_counts.get(account_id, 1) - 1
+        if remaining <= 0:
+            _active_ws_counts.pop(account_id, None)
+        else:
+            _active_ws_counts[account_id] = remaining

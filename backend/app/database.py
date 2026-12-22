@@ -232,6 +232,8 @@ def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
                 _apply_chat_interest_approval_migration(connection, path)
             elif path.name == "000030_repair_two_factor_challenges.sql":
                 _apply_two_factor_challenge_repair_migration(connection, path)
+            elif path.name == "000035_dojah_identity_verification.sql":
+                _apply_dojah_identity_verification_migration(connection, path)
             else:
                 statements = [
                     statement.strip()
@@ -292,10 +294,68 @@ def _apply_two_factor_challenge_repair_migration(
         connection.exec_driver_sql(statement)
 
 
+def _apply_dojah_identity_verification_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000035",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    media_character_set, media_collation = _get_column_character_set_and_collation(
+        connection,
+        "000035",
+        table_name="media_objects",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, media_replacements = re.subn(
+        r"CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"CHAR(32) CHARACTER SET {media_character_set} COLLATE {media_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 1 or media_replacements != 4:
+        raise RuntimeError(
+            "Migration 000035 expected one account ID and four media ID collation definitions."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
 def _get_account_id_character_set_and_collation(
     connection: Connection, migration_version: str
 ) -> tuple[str, str]:
-    account_id = connection.execute(
+    return _get_column_character_set_and_collation(
+        connection,
+        migration_version,
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+
+
+def _get_column_character_set_and_collation(
+    connection: Connection,
+    migration_version: str,
+    *,
+    table_name: str,
+    column_name: str,
+    expected_column_type: str,
+) -> tuple[str, str]:
+    column = connection.execute(
         text(
             """
             SELECT
@@ -304,19 +364,20 @@ def _get_account_id_character_set_and_collation(
                 COLLATION_NAME AS collation
             FROM information_schema.COLUMNS
             WHERE TABLE_SCHEMA = DATABASE()
-                AND TABLE_NAME = 'accounts'
-                AND COLUMN_NAME = 'id'
+                AND TABLE_NAME = :table_name
+                AND COLUMN_NAME = :column_name
             """
-        )
+        ),
+        {"table_name": table_name, "column_name": column_name},
     ).mappings().one_or_none()
-    if account_id is None or str(account_id["column_type"]).lower() != "varchar(64)":
+    if column is None or str(column["column_type"]).lower() != expected_column_type:
         raise RuntimeError(
-            f"Migration {migration_version} requires accounts.id to be VARCHAR(64) with a "
-            "character set and collation."
+            f"Migration {migration_version} requires {table_name}.{column_name} to be "
+            f"{expected_column_type.upper()} with a character set and collation."
         )
 
-    character_set = account_id["character_set"]
-    collation = account_id["collation"]
+    character_set = column["character_set"]
+    collation = column["collation"]
     if not isinstance(character_set, str) or not isinstance(collation, str):
         raise RuntimeError(
             f"Migration {migration_version} could not determine the character set and collation "

@@ -369,8 +369,8 @@ def list_live_streams_nearby(
         ):
             distance = round(
                 _distance_km(
-                    host_latitude,
-                    host_longitude,
+                    round(host_latitude, 2),
+                    round(host_longitude, 2),
                     origin_latitude,
                     origin_longitude,
                 ),
@@ -407,8 +407,10 @@ def start_live_stream(
     profile = db.execute(
         text(
             """
-            SELECT identity, display_name, photos
-            FROM profiles WHERE account_id = :account_id
+            SELECT p.identity, p.display_name, p.photos, a.gender
+            FROM profiles p
+            JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
             """
             + (" FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else "")
         ),
@@ -416,7 +418,7 @@ def start_live_stream(
     ).mappings().first()
     if profile is None:
         raise ApiException("NO_PROFILE", "Finish your profile before going live.", 404)
-    if profile["identity"] != "woman":
+    if profile["gender"] != "woman":
         raise ApiException("LIVESTREAM_RESTRICTED", "Livestreaming is available for female accounts only.", 403)
     existing = db.execute(
         text("SELECT id FROM live_streams WHERE host_account_id = :account_id AND status = 'live'"),

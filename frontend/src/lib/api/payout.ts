@@ -9,7 +9,12 @@ export async function listPayoutBanks(): Promise<{ code: string; name: string }[
   return apiRequest<{ code: string; name: string }[]>('/payout/banks')
 }
 
-export async function saveBankAccount(account: { accountNumber: string; bankCode: string }): Promise<BankAccount> {
+export async function saveBankAccount(account: {
+  accountNumber: string
+  bankCode: string
+  currentPassword?: string
+  mfaCode?: string
+}): Promise<BankAccount> {
   return apiRequest<BankAccount>('/payout/bank-account', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
@@ -29,11 +34,14 @@ export async function listPayoutRequests(): Promise<PayoutRequest[]> {
   return apiRequest<PayoutRequest[]>('/payouts')
 }
 
-export async function requestPayout(amountNaira: number): Promise<PayoutRequest> {
+export async function requestPayout(
+  amountNaira: number,
+  auth: { currentPassword?: string; mfaCode?: string } = {},
+): Promise<PayoutRequest> {
   const key = crypto.randomUUID()
   return apiRequest<PayoutRequest>('/payouts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...(await ensureCsrfHeaders()) },
-    body: JSON.stringify({ amountNaira }),
+    body: JSON.stringify({ amountNaira, ...auth }),
   })
 }

@@ -175,7 +175,10 @@ def test_admin_mfa_and_password_change_flow(api_client) -> None:
     setup = client.post("/admin/auth/mfa/setup", headers=csrf)
     assert setup.status_code == 200
     secret = setup.json()["secret"]
-    code = pyotp.TOTP(secret).now()
+    import time
+    totp = pyotp.TOTP(secret)
+    base_time = int(time.time())
+    code = totp.at(base_time - 30)
     enabled = client.post("/admin/auth/mfa/enable", headers=csrf, json={"code": code})
     assert enabled.status_code == 200
     assert enabled.json() == {"enabled": True}
@@ -186,7 +189,7 @@ def test_admin_mfa_and_password_change_flow(api_client) -> None:
     assert required.json()["error"]["code"] == "ADMIN_MFA_REQUIRED"
     authenticated = client.post(
         "/admin/auth/login",
-        json={"email": "reviewer@example.test", "password": "a-very-long-admin-password", "mfaCode": pyotp.TOTP(secret).now()},
+        json={"email": "reviewer@example.test", "password": "a-very-long-admin-password", "mfaCode": totp.at(base_time)},
     )
     assert authenticated.status_code == 200
 
@@ -206,7 +209,7 @@ def test_admin_mfa_and_password_change_flow(api_client) -> None:
         json={
             "email": "reviewer@example.test",
             "password": "an-even-longer-new-admin-password",
-            "mfaCode": pyotp.TOTP(secret).now(),
+            "mfaCode": totp.at(base_time + 30),
         },
     ).status_code == 200
     assert admin_id

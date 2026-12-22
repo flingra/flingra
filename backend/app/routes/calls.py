@@ -448,7 +448,11 @@ def purchase_call_credits(
             {"id": account.account_id},
         ).first()
     profile = _account_profile(db, account.account_id)
-    if profile["identity"] != "man":
+    account_gender = db.execute(
+        text("SELECT gender FROM accounts WHERE id = :account_id"),
+        {"account_id": account.account_id},
+    ).scalar_one_or_none()
+    if account_gender != "man":
         raise ApiException("BUYER_RESTRICTED", "Only male accounts can buy call credits.", 403)
     if body.coins not in CALL_PACKAGES:
         raise ApiException("INVALID_AMOUNT", "Choose one of the available call-credit packages.", 400)
@@ -602,8 +606,8 @@ def start_call(
 
     payer_id = (
         account.account_id
-        if viewer["identity"] == "man"
-        else body.target_id if target["identity"] == "man" else None
+        if genders["caller_gender"] == "man"
+        else body.target_id if genders["target_gender"] == "man" else None
     )
     if payer_id and _credit_balance(db, str(payer_id)) < 1:
         raise ApiException("CALL_CREDIT_REQUIRED", "Buy at least one call credit before starting a call.", 409)

@@ -147,6 +147,19 @@ def _persist_upload(
             db.execute(
                 text(
                     """
+                    UPDATE dojah_verifications
+                    SET status = 'abandoned',
+                        result_reason = 'superseded_by_manual_submission',
+                        completed_at = CURRENT_TIMESTAMP
+                    WHERE account_id = :account_id
+                      AND status IN ('starting', 'ongoing', 'pending')
+                    """
+                ),
+                {"account_id": account_id},
+            )
+            db.execute(
+                text(
+                    """
                     UPDATE profiles
                     SET document_type = :document_type, document_verification = 'pending'
                     WHERE account_id = :account_id
@@ -553,6 +566,19 @@ def get_media(
         raise ApiException("MEDIA_NOT_FOUND", "This media is unavailable.", 404)
 
     is_owner = item["account_id"] == account.account_id
+    if str(item["purpose"]).startswith("dojah-identity-"):
+        record_audit_event(
+            db,
+            request,
+            event_type="media.access",
+            actor_type="user",
+            actor_id=account.account_id,
+            subject_account_id=str(item["account_id"]),
+            outcome="denied",
+            metadata={"mediaId": media_id, "purpose": item["purpose"]},
+        )
+        db.commit()
+        raise ApiException("MEDIA_NOT_FOUND", "This media is unavailable.", 404)
     is_approved_public_photo = (
         item["purpose"] == "profile-photo"
         and item["moderation_status"] == "approved"

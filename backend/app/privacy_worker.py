@@ -2,6 +2,7 @@ import json
 import logging
 import argparse
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,6 +16,8 @@ from app.errors import ServiceUnavailable
 from app.routes.calls import process_call_lifecycle
 from app.routes.chat import expire_pending_meetup_payments
 from app.routes.livestreams import process_live_stream_lifecycle
+from app.routes.payouts import reconcile_initiating_payouts
+from app.storage import CloudinaryObjectStorage, ObjectStorage
 
 logger = logging.getLogger("uvicorn.error")
 PROCESSING_TIMEOUT = timedelta(minutes=15)
@@ -26,7 +29,24 @@ EXPORT_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "member_posts": ("author_id", ("id", "photos", "video_url", "caption", "created_at")),
     "member_statuses": ("author_id", ("id", "media_url", "media_kind", "created_at", "expires_at")),
-    "media_objects": ("account_id", ("id", "purpose", "object_key", "content_type", "size_bytes", "created_at")),
+    "media_objects": ("account_id", ("id", "purpose", "content_type", "size_bytes", "created_at")),
+    "dojah_verifications": (
+        "account_id",
+        (
+            "id",
+            "document_type",
+            "status",
+            "provider_status",
+            "result_reason",
+            "consent_version",
+            "consented_at",
+            "document_media_id",
+            "document_back_media_id",
+            "selfie_media_id",
+            "created_at",
+            "completed_at",
+        ),
+    ),
     "wallet_accounts": ("account_id", ("balance_kobo", "updated_at")),
     "wallet_transactions": (
         "account_id",
@@ -61,6 +81,40 @@ EXPORT_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         ("stream_id", "role", "joined_at", "last_seen_at"),
     ),
 }
+PROFILE_EXPORT_COLUMNS = (
+    "account_id",
+    "username",
+    "username_changed_at",
+    "display_name_changed_at",
+    "display_name",
+    "bio",
+    "photos",
+    "videos",
+    "age_range",
+    "area",
+    "distance_km",
+    "interests",
+    "discoverable_by",
+    "wants_to_discover",
+    "identity",
+    "show_identity",
+    "subscription_tier",
+    "moderation_status",
+    "two_factor_enabled",
+    "two_factor_method",
+    "onboarding_complete",
+    "document_verification",
+    "document_type",
+    "vip_expires_at",
+    "created_at",
+    "updated_at",
+    "latitude",
+    "longitude",
+    "live_latitude",
+    "live_longitude",
+    "location_shared_at",
+    "demo_cohort_id",
+)
 
 
 def _now() -> datetime:
@@ -81,12 +135,16 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
     if account is None:
         raise ValueError("The account associated with this export no longer exists.")
     profile = db.execute(
-        text("SELECT * FROM profiles WHERE account_id = :account_id"),
+        text(
+            f"SELECT {', '.join(PROFILE_EXPORT_COLUMNS)} "
+            "FROM profiles WHERE account_id = :account_id"
+        ),
         {"account_id": account_id},
     ).mappings().one_or_none()
+    profile_export = dict(profile) if profile is not None else None
     export: dict[str, Any] = {
         "account": dict(account),
-        "profile": dict(profile) if profile is not None else None,
+        "profile": profile_export,
         "data": {},
     }
 
@@ -104,8 +162,9 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
         export["data"][table] = [dict(row) for row in rows]
 
     for table, where in {
-        "safety_blocks": "blocker_id = :account_id OR blocked_id = :account_id",
-        "safety_reports": "reporter_id = :account_id OR target_account_id = :account_id",
+        # Export only records authored by the requester so reporter/blocker identities stay private.
+        "safety_blocks": "blocker_id = :account_id",
+        "safety_reports": "reporter_id = :account_id",
         "received_gifts": "sender_id = :account_id OR recipient_id = :account_id",
         "meetup_payments": "payer_id = :account_id OR recipient_id = :account_id",
         "referral_rewards": (
@@ -228,10 +287,157 @@ def _process_export(db: Session, request: dict[str, Any]) -> None:
 def _process_deletion(
     db: Session,
     request: dict[str, Any],
+    settings: Settings,
+    media_storage: ObjectStorage | None,
 ) -> None:
     account_id = str(request["account_id"])
     tables = set(inspect(db.get_bind()).get_table_names())
     now = _now()
+    for table, statement in {
+        "sessions": "UPDATE sessions SET revoked_at = :now WHERE account_id = :account_id AND revoked_at IS NULL",
+        "email_verification_tokens": "DELETE FROM email_verification_tokens WHERE account_id = :account_id",
+        "password_reset_tokens": "DELETE FROM password_reset_tokens WHERE account_id = :account_id",
+        "two_factor_challenges": "DELETE FROM two_factor_challenges WHERE account_id = :account_id",
+        "payout_bank_accounts": "DELETE FROM payout_bank_accounts WHERE account_id = :account_id",
+        "realtime_events": "DELETE FROM realtime_events WHERE recipient_id = :account_id",
+    }.items():
+        if table in tables:
+            db.execute(text(statement), {"account_id": account_id, "now": now})
+    if "profiles" in tables:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET totp_secret = NULL, two_factor_enabled = FALSE,
+                    two_factor_method = NULL, display_name = '', username = :username,
+                    bio = '', photos = '[]', videos = NULL, interests = '[]',
+                    area = '', latitude = NULL, longitude = NULL,
+                    live_latitude = NULL, live_longitude = NULL, location_shared_at = NULL,
+                    identity = 'private', show_identity = FALSE,
+                    document_verification = 'unverified', document_type = NULL
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": account_id, "username": f"deleted_{account_id[:20]}"},
+        )
+    if "chat_messages" in tables:
+        db.execute(
+            text(
+                """
+                DELETE FROM chat_messages
+                WHERE author_id = :account_id
+                   OR thread_id IN (
+                       SELECT id FROM chat_threads
+                       WHERE participant_a_id = :account_id OR participant_b_id = :account_id
+                   )
+                """
+            ),
+            {"account_id": account_id},
+        )
+    if "chat_threads" in tables:
+        db.execute(
+            text(
+                """
+                UPDATE chat_threads SET last_message_at = created_at
+                WHERE participant_a_id = :account_id OR participant_b_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        )
+    if "chat_interest_requests" in tables:
+        db.execute(
+            text(
+                "DELETE FROM chat_interest_requests "
+                "WHERE sender_id = :account_id OR recipient_id = :account_id"
+            ),
+            {"account_id": account_id},
+        )
+    for table in (
+        "member_posts",
+        "member_statuses",
+        "emergency_contacts",
+        "safety_check_ins",
+        "safety_blocks",
+        "live_stream_messages",
+    ):
+        if table not in tables:
+            continue
+        owner_column = {
+            "member_posts": "author_id",
+            "member_statuses": "author_id",
+            "emergency_contacts": "account_id",
+            "safety_check_ins": "account_id",
+            "safety_blocks": "blocker_id",
+            "live_stream_messages": "author_id",
+        }[table]
+        if table == "safety_blocks":
+            db.execute(
+                text(
+                    "DELETE FROM safety_blocks "
+                    "WHERE blocker_id = :account_id OR blocked_id = :account_id"
+                ),
+                {"account_id": account_id},
+            )
+        else:
+            db.execute(
+                text(f"DELETE FROM {table} WHERE {owner_column} = :account_id"),
+                {"account_id": account_id},
+            )
+    if "media_objects" in tables:
+        all_media = db.execute(
+            text("SELECT object_key, content_type FROM media_objects WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).mappings().all()
+        if all_media:
+            storage = media_storage or CloudinaryObjectStorage(settings)
+            for media in all_media:
+                storage.delete(media["object_key"], media["content_type"])
+        db.execute(
+            text("DELETE FROM media_objects WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
+    if "privacy_requests" in tables:
+        db.execute(
+            text(
+                """
+                UPDATE privacy_requests
+                SET status = 'cancelled', result_json = NULL, updated_at = :now
+                WHERE account_id = :account_id AND id != :request_id
+                """
+            ),
+            {"account_id": account_id, "request_id": request["id"], "now": now},
+        )
+    if "live_streams" in tables:
+        db.execute(
+            text(
+                "UPDATE live_streams SET title = 'Deleted account stream' "
+                "WHERE host_account_id = :account_id"
+            ),
+            {"account_id": account_id},
+        )
+    if "safety_reports" in tables:
+        db.execute(
+            text(
+                """
+                UPDATE safety_reports
+                SET description = CASE WHEN reporter_id = :account_id THEN NULL ELSE description END
+                WHERE reporter_id = :account_id OR target_account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        )
+    if "meetup_payments" in tables:
+        db.execute(
+            text(
+                """
+                UPDATE meetup_payments
+                SET payer_name = CASE WHEN payer_id = :account_id THEN 'Deleted account' ELSE payer_name END,
+                    recipient_name = CASE WHEN recipient_id = :account_id THEN 'Deleted account' ELSE recipient_name END
+                WHERE payer_id = :account_id OR recipient_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        )
     if "call_sessions" in tables:
         db.execute(
             text(
@@ -277,14 +483,78 @@ def _process_deletion(
                 ),
                 {"account_id": account_id},
             )
+    if "media_objects" in tables:
+        dojah_media = db.execute(
+            text(
+                """
+                SELECT object_key, content_type
+                FROM media_objects
+                WHERE account_id = :account_id
+                  AND purpose IN (
+                      'dojah-identity-document',
+                      'dojah-identity-document-back',
+                      'dojah-identity-selfie'
+                  )
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().all()
+        if dojah_media:
+            storage = media_storage or CloudinaryObjectStorage(settings)
+            for media in dojah_media:
+                storage.delete(media["object_key"], media["content_type"])
+        if "dojah_verifications" in tables:
+            db.execute(
+                text(
+                    """
+                    UPDATE dojah_verifications
+                    SET local_reference = id, dojah_reference = NULL, ucode = NULL,
+                        document_media_id = NULL, document_back_media_id = NULL,
+                        selfie_media_id = NULL, status = 'abandoned',
+                        result_reason = 'account_deleted'
+                    WHERE account_id = :account_id
+                    """
+                ),
+                {"account_id": account_id},
+            )
+        db.execute(
+            text(
+                """
+                DELETE FROM media_objects
+                WHERE account_id = :account_id
+                  AND purpose IN (
+                      'dojah-identity-document',
+                      'dojah-identity-document-back',
+                      'dojah-identity-selfie'
+                  )
+                """
+            ),
+            {"account_id": account_id},
+        )
     db.execute(
         text(
             """
-            UPDATE accounts SET account_state = 'deleted'
+            UPDATE accounts
+            SET account_state = 'deleted',
+                email = NULL,
+                identifier = :identifier,
+                identifier_type = 'email',
+                google_sub = NULL,
+                password_hash = :invalid_password_hash,
+                date_of_birth = '1970-01-01',
+                gender = 'man',
+                emergency_contact_name = NULL,
+                emergency_contact_phone_e164 = NULL,
+                login_failed_attempts = 0,
+                locked_until = NULL
             WHERE id = :account_id AND account_state = 'deletion_requested'
             """
         ),
-        {"account_id": account_id},
+        {
+            "account_id": account_id,
+            "identifier": f"deleted-{uuid.uuid4().hex}",
+            "invalid_password_hash": "deleted-account",
+        },
     )
     db.execute(
         text(
@@ -304,6 +574,7 @@ def process_privacy_requests(
     settings: Settings,
     *,
     limit: int = 25,
+    media_storage: ObjectStorage | None = None,
 ) -> int:
     if not 1 <= limit <= 100:
         raise ValueError("The worker limit must be between 1 and 100.")
@@ -347,7 +618,7 @@ def process_privacy_requests(
             if request["request_type"] == "data_export":
                 _process_export(db, request)
             elif request["request_type"] == "account_deletion":
-                _process_deletion(db, request)
+                _process_deletion(db, request, settings, media_storage)
             else:
                 raise ValueError(f"Unknown privacy request type: {request['request_type']}")
         except ServiceUnavailable as exc:
@@ -405,6 +676,7 @@ def main() -> None:
                 logger.exception("Meetup proposal expiry worker failed.")
             calls_processed = 0
             streams_processed = 0
+            payouts_reconciled = 0
             try:
                 calls_processed = process_call_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
@@ -413,12 +685,21 @@ def main() -> None:
                 streams_processed = process_live_stream_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
                 logger.error("Livestream lifecycle worker failed: %s", exc.message)
+            if settings.payment_provider == "paystack" and settings.paystack_secret_key is not None:
+                try:
+                    payouts_reconciled = reconcile_initiating_payouts(db, settings, limit=args.limit)
+                except ServiceUnavailable as exc:
+                    logger.error("Payout reconciliation worker failed: %s", exc.message)
+                except SQLAlchemyError:
+                    db.rollback()
+                    logger.exception("Payout reconciliation worker failed.")
         logger.info(
-            "Background worker completed: privacy_requests=%d meetup_proposals_expired=%d calls=%d livestreams=%d",
+            "Background worker completed: privacy_requests=%d meetup_proposals_expired=%d calls=%d livestreams=%d payouts_reconciled=%d",
             processed,
             expired_meetup_payments,
             calls_processed,
             streams_processed,
+            payouts_reconciled,
         )
         if not args.watch:
             break

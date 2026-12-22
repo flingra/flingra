@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -80,7 +81,7 @@ def verify_transaction(settings: Settings, reference: str) -> dict[str, Any]:
     try:
         with httpx.Client(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
             response = client.get(
-                f"{PAYSTACK_API_URL}/transaction/verify/{reference}",
+                f"{PAYSTACK_API_URL}/transaction/verify/{quote(reference, safe='')}",
                 headers={"Authorization": f"Bearer {secret}"},
             )
             response.raise_for_status()
@@ -222,6 +223,34 @@ def initiate_transfer(
     if not isinstance(data, dict) or data.get("reference") != reference:
         raise ServiceUnavailable("Paystack returned an incomplete transfer response.")
     return data
+
+
+def verify_transfer(settings: Settings, reference: str) -> dict[str, Any] | None:
+    secret = _secret(settings)
+    try:
+        with httpx.Client(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
+            response = client.get(
+                f"{PAYSTACK_API_URL}/transfer/verify/{quote(reference, safe='')}",
+                headers={"Authorization": f"Bearer {secret}"},
+            )
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        logger.warning("Paystack transfer verification returned HTTP %d.", exc.response.status_code)
+        raise ServiceUnavailable("Paystack is temporarily unavailable.") from exc
+    except httpx.HTTPError as exc:
+        logger.warning("Paystack transfer verification failed: %s.", type(exc).__name__)
+        raise ServiceUnavailable("Paystack is temporarily unavailable.") from exc
+    except ValueError as exc:
+        logger.warning("Paystack transfer verification returned invalid JSON.")
+        raise ServiceUnavailable("Paystack is temporarily unavailable.") from exc
+
+    if not isinstance(payload, dict) or payload.get("status") is not True:
+        return None
+    data = payload.get("data")
+    return data if isinstance(data, dict) else None
 
 
 def verify_webhook_signature(settings: Settings, body: bytes, signature: str | None) -> bool:

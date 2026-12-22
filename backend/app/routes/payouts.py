@@ -1,6 +1,6 @@
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Request
@@ -19,8 +19,9 @@ from app.paystack import (
     initiate_transfer,
     list_nigerian_banks,
     resolve_bank_account,
+    verify_transfer,
 )
-from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf
+from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf, verify_step_up_auth
 from app.wallet import credit_wallet, debit_wallet, require_wallet_ready
 
 router = APIRouter(tags=["payouts"])
@@ -99,6 +100,14 @@ def save_payout_bank_account(
 ) -> dict[str, str]:
     require_wallet_ready(account)
     ensure_configured(settings)
+    verify_step_up_auth(
+        db,
+        request,
+        account_id=account.account_id,
+        current_password=body.current_password,
+        mfa_code=body.mfa_code,
+        settings=settings,
+    )
     banks = list_nigerian_banks(settings)
     bank = next((item for item in banks if str(item.get("code")) == body.bank_code), None)
     if bank is None or not isinstance(bank.get("name"), str):
@@ -192,6 +201,14 @@ def request_payout(
     ensure_configured(settings)
     if not idempotency_key or not IDEMPOTENCY_KEY_PATTERN.fullmatch(idempotency_key):
         raise ApiException("IDEMPOTENCY_KEY_REQUIRED", "Provide a valid Idempotency-Key header.", 400)
+    verify_step_up_auth(
+        db,
+        request,
+        account_id=account.account_id,
+        current_password=body.current_password,
+        mfa_code=body.mfa_code,
+        settings=settings,
+    )
 
     existing = db.execute(
         text(
@@ -427,3 +444,116 @@ def settle_paystack_transfer(
     )
     db.commit()
     return True
+
+
+def reconcile_initiating_payouts(
+    db: Session,
+    settings: Settings,
+    *,
+    limit: int = 25,
+    min_age_minutes: int = 5,
+) -> int:
+    ensure_configured(settings)
+    cutoff = _now() - timedelta(minutes=min_age_minutes)
+    suffix = " FOR UPDATE SKIP LOCKED" if db.get_bind().dialect.name != "sqlite" else ""
+    rows = db.execute(
+        text(
+            """
+            SELECT id, account_id, reference, amount_kobo, wallet_transaction_id
+            FROM payout_requests
+            WHERE status = 'initiating' AND created_at <= :cutoff
+            ORDER BY created_at, id
+            LIMIT :limit
+            """
+            + suffix
+        ),
+        {"cutoff": cutoff, "limit": limit},
+    ).mappings().all()
+    reconciled = 0
+    for row in rows:
+        reference = str(row["reference"])
+        transfer = verify_transfer(settings, reference)
+        now = _now()
+        if transfer is None or str(transfer.get("status", "")).lower() in {"failed", "reversed", "abandoned"}:
+            credit_wallet(
+                db,
+                str(row["account_id"]),
+                int(row["amount_kobo"]),
+                transaction_type="payout-refund",
+                description=f"Refund for unconfirmed payout {reference}",
+            )
+            db.execute(
+                text(
+                    """
+                    UPDATE payout_requests
+                    SET status = 'failed', updated_at = :now
+                    WHERE id = :id AND status = 'initiating'
+                    """
+                ),
+                {"id": row["id"], "now": now},
+            )
+            db.execute(
+                text(
+                    """
+                    UPDATE wallet_transactions SET status = 'completed'
+                    WHERE id = :transaction_id AND account_id = :account_id
+                    """
+                ),
+                {
+                    "transaction_id": row["wallet_transaction_id"],
+                    "account_id": row["account_id"],
+                },
+            )
+            record_audit_event(
+                db,
+                None,
+                event_type="payout.reconciled_failed",
+                actor_type="system",
+                actor_id=None,
+                subject_account_id=str(row["account_id"]),
+                outcome="success",
+                metadata={"reference": reference, "amountKobo": int(row["amount_kobo"])},
+            )
+            db.commit()
+            reconciled += 1
+            continue
+
+        remote_status = str(transfer.get("status", "")).lower()
+        transfer_code = transfer.get("transfer_code")
+        if remote_status == "success":
+            db.execute(
+                text(
+                    """
+                    UPDATE payout_requests
+                    SET status = 'completed', transfer_code = COALESCE(:transfer_code, transfer_code), updated_at = :now
+                    WHERE id = :id AND status = 'initiating'
+                    """
+                ),
+                {"id": row["id"], "transfer_code": transfer_code, "now": now},
+            )
+            db.execute(
+                text(
+                    """
+                    UPDATE wallet_transactions SET status = 'completed'
+                    WHERE id = :transaction_id AND account_id = :account_id
+                    """
+                ),
+                {
+                    "transaction_id": row["wallet_transaction_id"],
+                    "account_id": row["account_id"],
+                },
+            )
+        else:
+            db.execute(
+                text(
+                    """
+                    UPDATE payout_requests
+                    SET status = 'pending', transfer_code = COALESCE(:transfer_code, transfer_code), updated_at = :now
+                    WHERE id = :id AND status = 'initiating'
+                    """
+                ),
+                {"id": row["id"], "transfer_code": transfer_code, "now": now},
+            )
+        db.commit()
+        reconciled += 1
+    return reconciled

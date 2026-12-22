@@ -7,6 +7,7 @@ import { Select } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
+import { StepUpDialog, type StepUpCredentials } from '@/components/ui/step-up-dialog'
 import { PageSpinner } from '@/components/ui/spinner'
 import { useToast } from '@/components/ui/toast'
 import { useSignOut } from '@/lib/hooks/use-sign-out'
@@ -23,7 +24,9 @@ export function PrivacyPage() {
   const [discoverableBy, setDiscoverableBy] = useState<AudiencePreference>('everyone')
   const [saving, setSaving] = useState(false)
   const [exportRequested, setExportRequested] = useState(false)
+  const [exportStepUpOpen, setExportStepUpOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteStepUpOpen, setDeleteStepUpOpen] = useState(false)
   const [deleteConfirmed, setDeleteConfirmed] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -43,16 +46,16 @@ export function PrivacyPage() {
     }
   }
 
-  async function handleExport() {
-    await requestDataExport()
+  async function handleExport(credentials: StepUpCredentials) {
+    await requestDataExport(credentials)
     setExportRequested(true)
     showToast({ title: 'Export requested', description: "We'll email you a copy of your data.", variant: 'success' })
   }
 
-  async function handleDelete() {
+  async function handleDelete(credentials: StepUpCredentials) {
     setDeleting(true)
     try {
-      await requestAccountDeletion()
+      await requestAccountDeletion(credentials)
       await signOutAndRedirect('/')
       showToast({ title: 'Account deletion requested', variant: 'info' })
     } finally {
@@ -105,7 +108,7 @@ export function PrivacyPage() {
           <h2 className="text-lg font-bold text-ink-900">Your data</h2>
         </div>
         <p className="mt-3 text-sm text-ink-500">Request a copy of the data linked to your account.</p>
-        <Button variant="outline" className="mt-4" onClick={handleExport} disabled={exportRequested}>
+        <Button variant="outline" className="mt-4" onClick={() => setExportStepUpOpen(true)} disabled={exportRequested}>
           {exportRequested ? 'Export requested' : 'Request data export'}
         </Button>
       </Card>
@@ -140,11 +143,43 @@ export function PrivacyPage() {
           <Button variant="secondary" className="flex-1" onClick={() => setDeleteOpen(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" className="flex-1" disabled={!deleteConfirmed} loading={deleting} onClick={handleDelete}>
+          <Button
+            variant="destructive"
+            className="flex-1"
+            disabled={!deleteConfirmed}
+            loading={deleting}
+            onClick={() => {
+              setDeleteOpen(false)
+              setDeleteStepUpOpen(true)
+            }}
+          >
             Delete my account
           </Button>
         </div>
       </Dialog>
+
+      <StepUpDialog
+        open={exportStepUpOpen}
+        onClose={() => setExportStepUpOpen(false)}
+        title="Verify to export your data"
+        description="Confirm your password before requesting a copy of your account data."
+        confirmLabel="Request export"
+        twoFactorEnabled={Boolean(data?.twoFactorEnabled)}
+        twoFactorMethod={data?.twoFactorMethod}
+        onConfirm={handleExport}
+      />
+
+      <StepUpDialog
+        open={deleteStepUpOpen}
+        onClose={() => setDeleteStepUpOpen(false)}
+        title="Verify to delete your account"
+        description="Confirm your password to permanently schedule your account for deletion."
+        confirmLabel="Delete my account"
+        confirmVariant="destructive"
+        twoFactorEnabled={Boolean(data?.twoFactorEnabled)}
+        twoFactorMethod={data?.twoFactorMethod}
+        onConfirm={handleDelete}
+      />
     </div>
   )
 }

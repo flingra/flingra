@@ -731,7 +731,7 @@ def decide_safety_report(
 def list_privacy_requests(
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
     status: Literal["queued", "processing", "completed", "failed", "cancelled", "all"] = "queued",
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -789,7 +789,7 @@ def retry_privacy_request(
     request_id: str,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, str]:
     row = db.execute(
         text("SELECT account_id, request_type FROM privacy_requests WHERE id = :id AND status = 'failed'"),
@@ -819,7 +819,7 @@ def retry_privacy_request(
 def list_admin_payouts(
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
     status: str | None = Query(default=None, max_length=24),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -876,7 +876,7 @@ def adjust_user_wallet(
     body: WalletAdjustmentRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, int | str]:
     reason = body.reason.strip()
     if not reason or body.amount_kobo == 0:
@@ -922,7 +922,7 @@ def adjust_user_call_credits(
     body: CallCreditAdjustmentRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, int | str]:
     reason = body.reason.strip()
     if not reason or body.amount == 0:
@@ -1202,7 +1202,7 @@ def get_admin_dashboard(
 def list_admin_gift_catalog(
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, list[dict[str, object]]]:
     rows = db.execute(
         text("SELECT id, name, emoji, price_kobo, active FROM gift_catalog ORDER BY id")
@@ -1235,7 +1235,7 @@ def list_admin_gift_catalog(
 def list_admin_subscription_plans(
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, list[dict[str, object]]]:
     rows = db.execute(
         text("SELECT id, name, duration_days, price_kobo, active FROM subscription_plans ORDER BY duration_days")
@@ -1273,7 +1273,7 @@ def update_subscription_plan(
     body: SubscriptionPlanUpdateRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, object]:
     changes = body.model_dump(exclude_unset=True)
     if not changes:
@@ -1317,7 +1317,7 @@ def update_subscription_plan(
 def list_admin_subscriptions(
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
     tier: Literal["free", "vip", "all"] = "vip",
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
@@ -1372,7 +1372,7 @@ def update_user_subscription(
     body: UserSubscriptionRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, str | None]:
     reason = body.reason.strip()
     if not reason:
@@ -1414,7 +1414,7 @@ def create_gift_catalog_item(
     body: GiftCatalogCreateRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, object]:
     try:
         db.execute(
@@ -1457,7 +1457,7 @@ def update_gift_catalog_item(
     body: GiftCatalogUpdateRequest,
     request: Request,
     db: DbSession,
-    admin: Manager,
+    admin: SuperManager,
 ) -> dict[str, object]:
     changes = body.model_dump(exclude_unset=True)
     if not changes:

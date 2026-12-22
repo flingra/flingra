@@ -27,7 +27,16 @@ from app.schemas import (
     AdminSessionResponse,
 )
 from app.feature_schemas import CallCreditPriceRequest
-from app.security import generate_token, hash_password, hash_token, mask_contact, verify_password
+from app.security import (
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_token,
+    hash_password,
+    hash_token,
+    mask_contact,
+    verify_password,
+    verify_totp_with_replay_check,
+)
 from app.storage import ObjectStorage, get_object_storage
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -80,6 +89,10 @@ def _clear_admin_cookies(response: Response, settings: Settings) -> None:
 def _check_admin_origin(request: Request, settings: Settings) -> None:
     origin = request.headers.get("origin")
     allowed_origins = settings.admin_allowed_origins or settings.allowed_origins
+    if settings.require_origin_allowlist and (
+        not allowed_origins or origin is None or origin not in allowed_origins
+    ):
+        raise ApiException("CSRF_FAILED", "Refresh the page and try again.", 403)
     if allowed_origins and (origin is None or origin not in allowed_origins):
         raise ApiException("CSRF_FAILED", "Refresh the page and try again.", 403)
 
@@ -95,7 +108,10 @@ def require_admin_csrf(
     allowed_origins = settings.admin_allowed_origins or settings.allowed_origins
     failure_reason = (
         "origin_not_allowed"
-        if allowed_origins and (origin is None or origin not in allowed_origins)
+        if (
+            settings.require_origin_allowlist
+            or allowed_origins
+        ) and (origin is None or origin not in allowed_origins)
         else None
     )
     cookie_token = request.cookies.get("flingra_admin_csrf")
@@ -247,7 +263,7 @@ def admin_login(
             text(
                 """
                 SELECT id, email, password_hash, failed_login_attempts, locked_until, role,
-                       totp_secret, totp_enabled
+                       totp_secret, totp_enabled, totp_last_used_step
                 FROM admin_users
                 WHERE email = :email AND disabled_at IS NULL
                 """
@@ -301,7 +317,7 @@ def admin_login(
 
     if admin["totp_enabled"]:
         code = body.mfa_code or ""
-        secret = admin["totp_secret"]
+        secret = decrypt_totp_secret(admin["totp_secret"], settings)
         if not code:
             record_audit_event(
                 db,
@@ -315,7 +331,13 @@ def admin_login(
             )
             db.commit()
             raise ApiException("ADMIN_MFA_REQUIRED", "Enter your authenticator code to continue.", 401)
-        if not secret or not pyotp.TOTP(str(secret)).verify(code, valid_window=1):
+        matched_step = verify_totp_with_replay_check(
+            secret,
+            code,
+            admin["totp_last_used_step"],
+            valid_window=1,
+        )
+        if matched_step is None:
             db.execute(
                 text(
                     """
@@ -346,6 +368,17 @@ def admin_login(
             )
             db.commit()
             raise ApiException("ADMIN_MFA_INVALID", "The authenticator code is invalid.", 401)
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET totp_last_used_step = :step
+                WHERE id = :admin_id
+                  AND (totp_last_used_step IS NULL OR totp_last_used_step < :step)
+                """
+            ),
+            {"step": matched_step, "admin_id": admin["id"]},
+        )
 
     db.execute(
         text(
@@ -484,11 +517,22 @@ def setup_admin_mfa(
     request: Request,
     db: DbSession,
     admin: CurrentAdmin,
+    settings: SettingsDependency,
 ) -> dict[str, str]:
+    already_enabled = db.execute(
+        text("SELECT totp_enabled FROM admin_users WHERE id = :id"),
+        {"id": admin.admin_id},
+    ).scalar_one_or_none()
+    if already_enabled:
+        raise ApiException(
+            "ADMIN_MFA_ALREADY_ENABLED",
+            "Disable current authenticator MFA before setting up a new one.",
+            409,
+        )
     secret = pyotp.random_base32()
     db.execute(
         text("UPDATE admin_users SET totp_pending_secret = :secret WHERE id = :id"),
-        {"secret": secret, "id": admin.admin_id},
+        {"secret": encrypt_totp_secret(secret, settings), "id": admin.admin_id},
     )
     record_audit_event(
         db,
@@ -530,22 +574,59 @@ def enable_admin_mfa(
     request: Request,
     db: DbSession,
     admin: CurrentAdmin,
+    settings: SettingsDependency,
 ) -> dict[str, bool]:
-    secret = db.execute(
-        text("SELECT totp_pending_secret FROM admin_users WHERE id = :id"),
+    now = _now()
+    state = db.execute(
+        text(
+            """
+            SELECT totp_pending_secret, locked_until, totp_last_used_step
+            FROM admin_users WHERE id = :id
+            """
+        ),
         {"id": admin.admin_id},
-    ).scalar_one_or_none()
-    if not secret or not pyotp.TOTP(str(secret)).verify(body.code, valid_window=1):
+    ).mappings().first()
+    if state is not None and state["locked_until"] is not None and _as_datetime(state["locked_until"]) > now:
+        raise ApiException("ADMIN_LOCKED", "Too many invalid attempts. Try again later.", 423)
+    raw_secret = state["totp_pending_secret"] if state is not None else None
+    secret = decrypt_totp_secret(raw_secret, settings)
+    matched_step = verify_totp_with_replay_check(
+        secret,
+        body.code,
+        state["totp_last_used_step"] if state is not None else None,
+        valid_window=1,
+    )
+    if matched_step is None:
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET locked_until = CASE
+                        WHEN failed_login_attempts >= :lock_threshold THEN :locked_until
+                        ELSE locked_until
+                    END,
+                    failed_login_attempts = failed_login_attempts + 1
+                WHERE id = :id
+                """
+            ),
+            {
+                "lock_threshold": MAX_LOGIN_ATTEMPTS - 1,
+                "locked_until": now + LOCKOUT_DURATION,
+                "id": admin.admin_id,
+            },
+        )
+        db.commit()
         raise ApiException("ADMIN_MFA_CODE_INVALID", "The authenticator code is invalid.", 400)
     db.execute(
         text(
             """
             UPDATE admin_users
-            SET totp_secret = :secret, totp_pending_secret = NULL, totp_enabled = TRUE
+            SET totp_secret = :secret, totp_pending_secret = NULL, totp_enabled = TRUE,
+                totp_last_used_step = :step, failed_login_attempts = 0, locked_until = NULL
             WHERE id = :id
             """
         ),
-        {"secret": secret, "id": admin.admin_id},
+        {"secret": raw_secret, "step": matched_step, "id": admin.admin_id},
     )
     raw_token = request.cookies.get("flingra_admin_session", "")
     db.execute(
@@ -580,18 +661,54 @@ def disable_admin_mfa(
     request: Request,
     db: DbSession,
     admin: CurrentAdmin,
+    settings: SettingsDependency,
 ) -> dict[str, bool]:
-    secret = db.execute(
-        text("SELECT totp_secret FROM admin_users WHERE id = :id AND totp_enabled = TRUE"),
+    now = _now()
+    state = db.execute(
+        text(
+            """
+            SELECT totp_secret, locked_until, totp_last_used_step
+            FROM admin_users WHERE id = :id AND totp_enabled = TRUE
+            """
+        ),
         {"id": admin.admin_id},
-    ).scalar_one_or_none()
-    if not secret or not pyotp.TOTP(str(secret)).verify(body.code, valid_window=1):
+    ).mappings().first()
+    if state is not None and state["locked_until"] is not None and _as_datetime(state["locked_until"]) > now:
+        raise ApiException("ADMIN_LOCKED", "Too many invalid attempts. Try again later.", 423)
+    secret = decrypt_totp_secret(state["totp_secret"], settings) if state is not None else None
+    matched_step = verify_totp_with_replay_check(
+        secret,
+        body.code,
+        state["totp_last_used_step"] if state is not None else None,
+        valid_window=1,
+    )
+    if matched_step is None:
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET locked_until = CASE
+                        WHEN failed_login_attempts >= :lock_threshold THEN :locked_until
+                        ELSE locked_until
+                    END,
+                    failed_login_attempts = failed_login_attempts + 1
+                WHERE id = :id
+                """
+            ),
+            {
+                "lock_threshold": MAX_LOGIN_ATTEMPTS - 1,
+                "locked_until": now + LOCKOUT_DURATION,
+                "id": admin.admin_id,
+            },
+        )
+        db.commit()
         raise ApiException("ADMIN_MFA_CODE_INVALID", "The authenticator code is invalid.", 400)
     db.execute(
         text(
             """
             UPDATE admin_users
-            SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled = FALSE
+            SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled = FALSE,
+                failed_login_attempts = 0, locked_until = NULL
             WHERE id = :id
             """
         ),
@@ -1433,6 +1550,18 @@ def decide_review(
     if result.rowcount != 1:
         db.rollback()
         raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable or has already been decided.", 404)
+    db.execute(
+        text(
+            """
+            UPDATE dojah_verifications
+            SET status = 'abandoned', result_reason = 'superseded_by_manual_review',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE account_id = :account_id
+              AND status IN ('starting', 'ongoing', 'pending')
+            """
+        ),
+        {"account_id": account_id},
+    )
     record_audit_event(
         db,
         request,

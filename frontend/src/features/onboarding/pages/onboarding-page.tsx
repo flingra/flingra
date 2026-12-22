@@ -308,7 +308,6 @@ export function OnboardingPage() {
         distanceKm: 0,
         moderationStatus: 'pending',
         onboardingComplete: true,
-        ...(twoFactorMethod ? { twoFactorEnabled: true, twoFactorMethod } : {}),
       })
       const updated = await completeOnboarding()
       window.localStorage.removeItem(ONBOARDING_STORAGE_KEY)

@@ -3,6 +3,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import text
@@ -29,6 +30,30 @@ router = APIRouter(prefix="/safety", tags=["safety"])
 DbSession = Annotated[Session, Depends(db_session)]
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
 PHONE_PATTERN = re.compile(r"^[+]?[0-9][0-9 ()-]{5,30}$")
+MAX_EMERGENCY_CONTACTS = 10
+
+
+def _validate_location_link(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        return None
+    if any(ord(ch) < 32 or ch.isspace() for ch in normalized):
+        raise ApiException("INVALID_LOCATION_LINK", "Location link must be a valid HTTPS URL.", 400)
+    try:
+        parsed = urlparse(normalized)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ApiException("INVALID_LOCATION_LINK", "Location link must be a valid HTTPS URL.", 400) from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ApiException("INVALID_LOCATION_LINK", "Location link must be a valid HTTPS URL.", 400)
+    return normalized
 
 
 def _now() -> datetime:
@@ -314,6 +339,18 @@ def add_emergency_contact(
     relationship = body.relationship.strip()
     if not name or not phone or not relationship or not PHONE_PATTERN.fullmatch(phone):
         raise ApiException("INVALID_CONTACT", "Enter a valid contact name, phone number and relationship.")
+    existing_count = int(
+        db.execute(
+            text("SELECT COUNT(*) FROM emergency_contacts WHERE account_id = :account_id"),
+            {"account_id": account.account_id},
+        ).scalar_one()
+    )
+    if existing_count >= MAX_EMERGENCY_CONTACTS:
+        raise ApiException(
+            "MAX_EMERGENCY_CONTACTS",
+            f"You can save up to {MAX_EMERGENCY_CONTACTS} emergency contacts.",
+            400,
+        )
     contact_id = uuid.uuid4().hex
     db.execute(
         text(
@@ -456,6 +493,7 @@ def create_safety_check_in(
     check_in_id = uuid.uuid4().hex
     created_at = _now()
     message = body.message.strip()
+    location_link = _validate_location_link(body.location_link)
     db.execute(
         text(
             """
@@ -471,7 +509,7 @@ def create_safety_check_in(
             "id": check_in_id,
             "account_id": account.account_id,
             "message": message,
-            "location_link": body.location_link,
+            "location_link": location_link,
             "created_at": created_at,
         },
     )
@@ -484,8 +522,8 @@ def create_safety_check_in(
     sms_parts = [f"Flingra safety check-in from {profile_name or 'a Flingra member'}."]
     if message:
         sms_parts.append(f"Message: {message}")
-    if body.location_link:
-        sms_parts.append(f"Location: {body.location_link}")
+    if location_link:
+        sms_parts.append(f"Location: {location_link}")
     sms_message = "\n".join(sms_parts)
 
     notified_contacts: list[str] = []
@@ -544,6 +582,6 @@ def create_safety_check_in(
         message=message,
         notified_contacts=notified_contacts,
         status=status,
-        location_link=body.location_link,
+        location_link=location_link,
         created_at=created_at,
     )

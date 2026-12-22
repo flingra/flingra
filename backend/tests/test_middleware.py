@@ -1,9 +1,13 @@
 from collections import defaultdict
 
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from app.config import Settings
+from app.errors import ApiException
 from app.main import create_app
+from app.middleware import _trusted_client_address
+from app.routes.admin import _check_admin_origin
 
 
 class FakeRedis:
@@ -131,3 +135,67 @@ def test_oversized_request_body_is_rejected() -> None:
     assert response.status_code == 413
     assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_explicit_origin_allowlist_is_required_at_startup() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="requires FLINGRA_ALLOWED_ORIGINS"):
+        create_app(
+            Settings(
+                database_url="sqlite://",
+                rate_limiting_enabled=False,
+                require_origin_allowlist=True,
+                allowed_origins=[],
+            )
+        )
+
+
+def test_admin_login_rejects_disallowed_origin_when_enforced() -> None:
+    import pytest
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/admin/auth/login",
+            "headers": [(b"origin", b"https://attacker.example")],
+        }
+    )
+    with pytest.raises(ApiException) as exc_info:
+        _check_admin_origin(
+            request,
+            Settings(
+                database_url="sqlite://",
+                require_origin_allowlist=True,
+                allowed_origins=["https://app.example.test"],
+            ),
+        )
+    assert exc_info.value.code == "CSRF_FAILED"
+
+
+def test_trusted_proxy_forwarded_address_is_used_for_rate_limits(monkeypatch) -> None:
+    scope = {
+        "client": ("127.0.0.1", 12345),
+        "headers": [(b"x-forwarded-for", b"203.0.113.10")],
+    }
+    address = _trusted_client_address(scope, ["127.0.0.0/8"])
+    assert address == "203.0.113.10"
+
+    chained = _trusted_client_address(
+        {
+            "client": ("127.0.0.1", 12345),
+            "headers": [(b"x-forwarded-for", b"198.51.100.44, 127.0.0.1")],
+        },
+        ["127.0.0.0/8"],
+    )
+    assert chained == "198.51.100.44"
+
+    untrusted = _trusted_client_address(
+        {
+            "client": ("198.51.100.20", 12345),
+            "headers": [(b"x-forwarded-for", b"203.0.113.10")],
+        },
+        ["127.0.0.0/8"],
+    )
+    assert untrusted == "198.51.100.20"

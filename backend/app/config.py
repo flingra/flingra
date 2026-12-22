@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -29,8 +30,11 @@ class Settings(BaseSettings):
     session_ttl_hours: int = 720
     admin_session_ttl_hours: int = Field(default=8, ge=1, le=24)
     session_cookie_secure: bool = True
+    totp_encryption_key: SecretStr | None = None
     allowed_origins: list[str] = Field(default_factory=list)
     admin_allowed_origins: list[str] = Field(default_factory=list)
+    trusted_proxy_cidrs: list[str] = Field(default_factory=list)
+    require_origin_allowlist: bool = False
     rate_limit_redis_url: SecretStr | None = None
     rate_limiting_enabled: bool = True
     demo_profiles_enabled: bool = False
@@ -38,6 +42,10 @@ class Settings(BaseSettings):
     google_client_id: str | None = None
     opencage_api_key: SecretStr | None = None
     nominatim_user_agent: str | None = None
+    dojah_environment: Literal["sandbox", "production"] = "sandbox"
+    dojah_app_id: str | None = None
+    dojah_secret_key: SecretStr | None = None
+    dojah_webhook_secret: SecretStr | None = None
     payment_provider: str | None = None
     paystack_secret_key: SecretStr | None = None
     termii_api_key: SecretStr | None = None

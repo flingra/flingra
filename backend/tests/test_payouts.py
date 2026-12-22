@@ -57,7 +57,7 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
     bank_response = client.put(
         "/payout/bank-account",
         headers={"X-CSRF-Token": csrf},
-        json={"accountNumber": "0123456789", "bankCode": "058"},
+        json={"accountNumber": "0123456789", "bankCode": "058", "currentPassword": "secure-password-123"},
     )
     assert bank_response.status_code == 200
     assert bank_response.json()["accountNumberMasked"] == "****6789"
@@ -75,8 +75,8 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
         generator.close()
 
     headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "payout-test-001"}
-    first = client.post("/payouts", headers=headers, json={"amountNaira": 1500})
-    duplicate = client.post("/payouts", headers=headers, json={"amountNaira": 1500})
+    first = client.post("/payouts", headers=headers, json={"amountNaira": 1500, "currentPassword": "secure-password-123"})
+    duplicate = client.post("/payouts", headers=headers, json={"amountNaira": 1500, "currentPassword": "secure-password-123"})
     assert first.status_code == 201
     assert duplicate.status_code == 201
     assert duplicate.json()["reference"] == first.json()["reference"]

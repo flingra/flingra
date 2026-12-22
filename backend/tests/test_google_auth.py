@@ -1,6 +1,7 @@
 from typing import Any
 
 import pytest
+import pyotp
 
 from app.routes import auth
 
@@ -133,6 +134,51 @@ def test_google_login_links_verified_email_account_and_verifies_contact(api_clie
         assert db.execute(auth.text("SELECT COUNT(*) FROM email_verification_tokens")).scalar_one() == 0
     finally:
         db_generator.close()
+
+
+def test_google_login_requires_enabled_authenticator_code(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    monkeypatch.setattr(auth, "send_verification_code", lambda *_args: None)
+    assert client.post(
+        "/auth/signup",
+        json={
+            "sex": "woman",
+            "username": "googletwofactor",
+            "identifier": "google2fa@example.com",
+            "password": "secure-password-123",
+            "dateOfBirth": "1995-02-10",
+            "acceptedTerms": True,
+        },
+    ).status_code == 201
+
+    secret = pyotp.random_base32()
+    account_id = client.get("/auth/session").json()["accountId"]
+    db_generator = client.app.dependency_overrides[auth.db_session]()
+    db = next(db_generator)
+    try:
+        db.execute(
+            auth.text(
+                """
+                UPDATE profiles
+                SET two_factor_enabled = TRUE,
+                    two_factor_method = 'authenticator',
+                    totp_secret = :secret
+                WHERE account_id = :account_id
+                """
+            ),
+            {"secret": secret, "account_id": account_id},
+        )
+        db.commit()
+    finally:
+        db_generator.close()
+
+    install_google_claims(monkeypatch, sub="google-2fa-user", email="google2fa@example.com")
+    challenge = google_auth(client)
+    assert challenge.status_code == 401
+    assert challenge.json()["error"]["code"] == "TWO_FACTOR_REQUIRED"
+
+    accepted = google_auth(client, mfaCode=pyotp.TOTP(secret).now())
+    assert accepted.status_code == 200
 
 
 @pytest.mark.parametrize(

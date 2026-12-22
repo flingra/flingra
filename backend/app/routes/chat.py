@@ -334,7 +334,11 @@ def create_interest_request(
     _require_ready(account)
     _ensure_not_blocked(db, account.account_id, body.target_id)
     viewer, target = _discoverable_target(db, account.account_id, settings, body.target_id)
-    if viewer["identity"] != "man" or target["identity"] != "woman":
+    target_gender = db.execute(
+        text("SELECT gender FROM accounts WHERE id = :id"),
+        {"id": body.target_id},
+    ).scalar_one_or_none()
+    if viewer["gender"] != "man" or target_gender != "woman":
         raise ApiException(
             "INTEREST_DIRECTION_RESTRICTED",
             "Only men can send interest requests to women.",
@@ -657,17 +661,21 @@ def list_messages(
     thread = _get_thread(db, thread_id, account.account_id)
     _ensure_not_blocked(db, account.account_id, thread["other_id"])
     _ensure_interest_accepted(db, account.account_id, thread["other_id"])
-    rows = db.execute(
-        text(
-            """
-            SELECT id, thread_id, author_id, message_text, attachment_json, payment_id, created_at
-            FROM chat_messages
-            WHERE thread_id = :thread_id
-            ORDER BY created_at, id
-            """
-        ),
-        {"thread_id": thread_id},
-    ).mappings()
+    rows = list(
+        db.execute(
+            text(
+                """
+                SELECT id, thread_id, author_id, message_text, attachment_json, payment_id, created_at
+                FROM chat_messages
+                WHERE thread_id = :thread_id
+                ORDER BY created_at DESC, id DESC
+                LIMIT 500
+                """
+            ),
+            {"thread_id": thread_id},
+        ).mappings()
+    )
+    rows.reverse()
     record_audit_event(
         db,
         request,
@@ -886,9 +894,13 @@ def propose_meetup_payment(
     _ensure_not_blocked(db, account.account_id, thread["other_id"])
     _ensure_interest_accepted(db, account.account_id, thread["other_id"])
     viewer, target = _discoverable_target(db, account.account_id, settings, thread["other_id"])
-    if viewer["identity"] != "man":
+    target_gender = db.execute(
+        text("SELECT gender FROM accounts WHERE id = :id"),
+        {"id": thread["other_id"]},
+    ).scalar_one_or_none()
+    if viewer["gender"] != "man":
         raise ApiException("PAYER_RESTRICTED", "Only male accounts can propose a meetup payment.", 403)
-    if target["identity"] != "woman":
+    if target_gender != "woman":
         raise ApiException("RECIPIENT_RESTRICTED", "Meetup payments can only be sent to female accounts.", 403)
 
     payment_id = uuid.uuid4().hex
@@ -1399,38 +1411,11 @@ def refund_meetup_payment(
         raise ApiException("PAYMENT_ACTION_FORBIDDEN", "Only the payer can request a refund.", 403)
     if payment["status"] != "held":
         raise ApiException("PAYMENT_NOT_HELD", "Only held funds can be refunded.", 409)
-    credit_wallet(
-        db,
-        str(payment["payer_id"]),
-        int(payment["amount_kobo"]),
-        transaction_type="meetup-payment-refunded",
-        description="Meetup payment refunded to payer",
+    raise ApiException(
+        "PAYMENT_DISPUTE_REQUIRED",
+        "Held meetup payments cannot be refunded unilaterally. Open a dispute to request a refund.",
+        403,
     )
-    now = _now()
-    db.execute(
-        text(
-            """
-            UPDATE meetup_payments
-            SET status = 'refunded', resolved_at = :now, updated_at = :now
-            WHERE id = :id AND status = 'held'
-            """
-        ),
-        {"id": payment_id, "now": now},
-    )
-    record_audit_event(
-        db,
-        request,
-        event_type="meetup_payment.refunded",
-        actor_type="user",
-        actor_id=account.account_id,
-        subject_account_id=str(payment["payer_id"]),
-        outcome="success",
-        metadata={"paymentId": payment_id, "amountKobo": int(payment["amount_kobo"])},
-    )
-    payment.update(status="refunded", resolved_at=now)
-    _enqueue_meetup_event(db, _meetup_response(payment))
-    db.commit()
-    return _meetup_response(payment)
 
 
 @router.post(

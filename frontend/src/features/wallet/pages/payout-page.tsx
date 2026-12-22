@@ -10,14 +10,17 @@ import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
 import { formatNaira } from '@/lib/utils'
+import { getOwnProfile } from '@/lib/api/profiles'
 import { getWalletBalance } from '@/lib/api/wallet'
 import { getBankAccount, listPayoutBanks, listPayoutRequests, requestPayout, saveBankAccount } from '@/lib/api/payout'
 import { ApiError } from '@/lib/api/types'
+import { StepUpDialog, type StepUpCredentials } from '@/components/ui/step-up-dialog'
 
 export function PayoutPage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
 
+  const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
   const { data: balance } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
   const { data: bankAccount, isLoading: bankLoading } = useQuery({ queryKey: ['bank-account'], queryFn: getBankAccount })
   const { data: payouts, isLoading: payoutsLoading } = useQuery({ queryKey: ['payout-requests'], queryFn: listPayoutRequests })
@@ -32,6 +35,7 @@ export function PayoutPage() {
 
   const [amount, setAmount] = useState('')
   const [requesting, setRequesting] = useState(false)
+  const [stepUpAction, setStepUpAction] = useState<'save-bank' | 'request-payout' | null>(null)
 
   useEffect(() => {
     if (!bankAccount) return
@@ -43,25 +47,26 @@ export function PayoutPage() {
     listPayoutBanks().then(setBanks).catch(() => setBanks([]))
   }, [])
 
-  async function handleSaveBank() {
+  async function handleSaveBank(credentials: StepUpCredentials) {
     setBankError(null)
     setSavingAccount(true)
     try {
-      await saveBankAccount({ accountNumber, bankCode })
+      await saveBankAccount({ accountNumber, bankCode, ...credentials })
       await queryClient.invalidateQueries({ queryKey: ['bank-account'] })
       setEditingAccount(false)
       showToast({ title: 'Bank account saved', variant: 'success' })
     } catch (err) {
       setBankError(err instanceof ApiError ? err.message : 'Could not save your bank account. Try again.')
+      throw err
     } finally {
       setSavingAccount(false)
     }
   }
 
-  async function handleRequestPayout() {
+  async function handleRequestPayout(credentials: StepUpCredentials) {
     setRequesting(true)
     try {
-      await requestPayout(Number(amount))
+      await requestPayout(Number(amount), credentials)
       await queryClient.invalidateQueries({ queryKey: ['payout-requests'] })
       await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
       await queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] })
@@ -75,6 +80,7 @@ export function PayoutPage() {
         description: err instanceof ApiError ? err.message : 'Try again.',
         variant: 'error',
       })
+      throw err
     } finally {
       setRequesting(false)
     }
@@ -137,7 +143,7 @@ export function PayoutPage() {
                   Cancel
                 </Button>
               )}
-              <Button className="flex-1" loading={savingAccount} onClick={handleSaveBank}>
+              <Button className="flex-1" loading={savingAccount} onClick={() => setStepUpAction('save-bank')}>
                 Save
               </Button>
             </div>
@@ -164,7 +170,7 @@ export function PayoutPage() {
           <Field id="payout-amount" label="Amount (₦)">
             <Input id="payout-amount" type="number" min={100} value={amount} onChange={(event) => setAmount(event.target.value)} />
           </Field>
-          <Button loading={requesting} disabled={!amount || Number(amount) <= 0} onClick={handleRequestPayout}>
+          <Button loading={requesting} disabled={!amount || Number(amount) <= 0} onClick={() => setStepUpAction('request-payout')}>
             Request payout
           </Button>
         </div>
@@ -198,6 +204,19 @@ export function PayoutPage() {
           </ul>
         )}
       </div>
+
+      <StepUpDialog
+        open={stepUpAction !== null}
+        onClose={() => setStepUpAction(null)}
+        title={stepUpAction === 'save-bank' ? 'Verify to save bank account' : 'Verify to request payout'}
+        description="Confirm your password to authorize this payout action."
+        confirmLabel={stepUpAction === 'save-bank' ? 'Save bank account' : 'Confirm payout'}
+        twoFactorEnabled={Boolean(ownProfile?.twoFactorEnabled)}
+        twoFactorMethod={ownProfile?.twoFactorMethod}
+        onConfirm={(credentials) =>
+          stepUpAction === 'save-bank' ? handleSaveBank(credentials) : handleRequestPayout(credentials)
+        }
+      />
     </div>
   )
 }

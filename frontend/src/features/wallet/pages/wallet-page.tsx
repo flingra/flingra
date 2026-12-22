@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
@@ -16,11 +17,11 @@ import {
   cancelMeetupPayment,
   confirmMeetupPayment,
   declineMeetupPayment,
+  disputeMeetupPayment,
   fundWallet,
   getWalletBalance,
   listMeetupPayments,
   listTransactions,
-  refundMeetupPayment,
   verifyWalletTopUp,
 } from '@/lib/api/wallet'
 import { getCallCreditBalance } from '@/lib/api/calls'
@@ -73,8 +74,10 @@ export function WalletPage() {
 
   const [resolving, setResolving] = useState<{
     id: string
-    action: 'accept' | 'decline' | 'cancel' | 'confirm' | 'refund'
+    action: 'accept' | 'decline' | 'cancel' | 'confirm' | 'dispute'
   } | null>(null)
+  const [disputePaymentId, setDisputePaymentId] = useState<string | null>(null)
+  const [disputeReason, setDisputeReason] = useState('')
 
   const { data: balance, isLoading: balanceLoading } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
   const { data: transactions, isLoading: transactionsLoading } = useQuery({ queryKey: ['wallet-transactions'], queryFn: listTransactions })
@@ -128,12 +131,21 @@ export function WalletPage() {
     }
   }
 
-  async function handleRefundMeetup(paymentId: string) {
-    setResolving({ id: paymentId, action: 'refund' })
+  async function handleDisputeMeetup() {
+    if (!disputePaymentId || !disputeReason.trim()) return
+    setResolving({ id: disputePaymentId, action: 'dispute' })
     try {
-      await refundMeetupPayment(paymentId)
+      await disputeMeetupPayment(disputePaymentId, disputeReason.trim())
       await refreshWallet()
-      showToast({ title: 'Payment refunded', variant: 'success' })
+      setDisputePaymentId(null)
+      setDisputeReason('')
+      showToast({ title: 'Dispute opened', description: 'An administrator will review this meetup payment.', variant: 'info' })
+    } catch (error) {
+      showToast({
+        title: 'Could not open dispute',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setResolving(null)
     }
@@ -359,11 +371,14 @@ export function WalletPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          loading={isResolvingPayment && resolving?.action === 'refund'}
+                          loading={isResolvingPayment && resolving?.action === 'dispute'}
                           disabled={isResolvingPayment}
-                          onClick={() => handleRefundMeetup(payment.id)}
+                          onClick={() => {
+                            setDisputePaymentId(payment.id)
+                            setDisputeReason('')
+                          }}
                         >
-                          Request refund
+                          Open dispute
                         </Button>
                       )}
                     </div>
@@ -444,6 +459,36 @@ export function WalletPage() {
           <Button loading={funding} disabled={!amount || Number(amount) <= 0} onClick={() => handleFund(Number(amount))}>
             Continue
           </Button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={disputePaymentId !== null}
+        onClose={() => setDisputePaymentId(null)}
+        title="Open a meetup payment dispute"
+        description="Held meetup funds require an administrator review before a refund can be issued."
+      >
+        <div className="flex flex-col gap-4">
+          <Textarea
+            value={disputeReason}
+            onChange={(event) => setDisputeReason(event.target.value)}
+            rows={3}
+            maxLength={1000}
+            placeholder="Explain why you are disputing this payment..."
+          />
+          <div className="flex gap-3">
+            <Button variant="secondary" className="flex-1" onClick={() => setDisputePaymentId(null)}>
+              Cancel
+            </Button>
+            <Button
+              className="flex-1"
+              disabled={!disputeReason.trim()}
+              loading={resolving?.action === 'dispute'}
+              onClick={handleDisputeMeetup}
+            >
+              Submit dispute
+            </Button>
+          </div>
         </div>
       </Dialog>
     </div>

@@ -20,6 +20,15 @@ import {
 } from '@/lib/api/safety'
 import { ApiError } from '@/lib/api/types'
 
+function isSafeHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password
+  } catch {
+    return false
+  }
+}
+
 export function EmergencyContactsPage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
@@ -204,11 +213,11 @@ export function EmergencyContactsPage() {
                 <p className="mt-1 text-xs text-ink-400">
                   Sent to {checkIn.notifiedContacts.join(', ')} · {new Date(checkIn.createdAt).toLocaleString()}
                 </p>
-                {checkIn.locationLink && (
+                {checkIn.locationLink && isSafeHttpsUrl(checkIn.locationLink) && (
                   <a
                     href={checkIn.locationLink}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="mt-1.5 inline-flex items-center gap-1 text-xs font-semibold text-primary-600 hover:underline"
                   >
                     <MapPin className="size-3.5" aria-hidden="true" /> View shared location

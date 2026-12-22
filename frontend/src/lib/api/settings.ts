@@ -26,10 +26,22 @@ export async function revokeSession(id: string): Promise<void> {
   })
 }
 
-export async function requestDataExport(): Promise<{ requestId: string; status: string }> {
-  return apiRequest('/settings/data-export', { method: 'POST', headers: await ensureCsrfHeaders() })
+export async function requestDataExport(
+  auth: { currentPassword?: string; mfaCode?: string } = {},
+): Promise<{ requestId: string; status: string }> {
+  return apiRequest('/settings/data-export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
+    body: JSON.stringify(auth),
+  })
 }
 
-export async function requestAccountDeletion(): Promise<{ requestId: string; status: string }> {
-  return apiRequest('/settings/account/delete', { method: 'POST', headers: await ensureCsrfHeaders() })
+export async function requestAccountDeletion(
+  auth: { currentPassword?: string; mfaCode?: string } = {},
+): Promise<{ requestId: string; status: string }> {
+  return apiRequest('/settings/account/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
+    body: JSON.stringify(auth),
+  })
 }

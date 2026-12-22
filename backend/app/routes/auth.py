@@ -6,6 +6,7 @@ import logging
 import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
@@ -37,12 +38,15 @@ from app.schemas import (
     TwoFactorCodeRequest,
 )
 from app.security import (
+    decrypt_totp_secret,
+    encrypt_totp_secret,
     generate_token,
     generate_verification_code,
     hash_password,
     hash_token,
     mask_contact,
     verify_password,
+    verify_totp_with_replay_check,
 )
 
 logger = logging.getLogger("uvicorn.error")
@@ -57,6 +61,7 @@ VERIFICATION_LIFETIME = timedelta(minutes=10)
 RESET_LIFETIME = timedelta(minutes=30)
 TWO_FACTOR_LIFETIME = timedelta(minutes=10)
 MINIMUM_ACCOUNT_AGE = 21
+DUMMY_PASSWORD_HASH = hash_password(generate_token())
 
 
 class AuthenticatedAccount(dict[str, Any]):
@@ -76,6 +81,18 @@ def get_app_settings(request: Request) -> Settings:
 
 
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
+
+
+def _check_public_origin(request: Request, settings: Settings) -> None:
+    if not settings.require_origin_allowlist:
+        return
+    origin = request.headers.get("origin")
+    if origin is None or origin not in settings.allowed_origins:
+        raise ApiException(
+            "ORIGIN_NOT_ALLOWED",
+            "This website is not allowed to use the API.",
+            403,
+        )
 
 
 def _normalize_identifier(value: str, sex: str) -> tuple[str, str, str | None]:
@@ -105,6 +122,282 @@ def _age_range(birth_date: date) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _verify_login_mfa(
+    *,
+    account: AuthenticatedAccount | Mapping[str, Any],
+    mfa_code: str | None,
+    request: Request,
+    db: Session,
+    settings: Settings,
+) -> None:
+    account_id = str(account["id"])
+
+    def record_failure() -> None:
+        locked_until = _now() + LOCKOUT_DURATION
+        db.execute(
+            text(
+                """
+                UPDATE accounts
+                SET locked_until = CASE
+                        WHEN login_failed_attempts + 1 >= :max_attempts THEN :locked_until
+                        ELSE NULL
+                    END,
+                    login_failed_attempts = login_failed_attempts + 1
+                WHERE id = :account_id
+                """
+            ),
+            {
+                "max_attempts": MAX_LOGIN_ATTEMPTS,
+                "locked_until": locked_until,
+                "account_id": account_id,
+            },
+        )
+        record_audit_event(
+            db,
+            request,
+            event_type="auth.login",
+            actor_type="anonymous",
+            actor_id=None,
+            subject_account_id=account_id,
+            outcome="failure",
+            metadata={"reason": "invalid_two_factor_code"},
+        )
+        db.commit()
+
+    profile = db.execute(
+        text(
+            """
+            SELECT two_factor_enabled, two_factor_method, totp_secret, totp_last_used_step
+            FROM profiles
+            WHERE account_id = :account_id
+            """
+        ),
+        {"account_id": account_id},
+    ).mappings().first()
+    if profile is None or not bool(profile["two_factor_enabled"]):
+        return
+
+    method = profile["two_factor_method"]
+    if method == "authenticator":
+        secret = decrypt_totp_secret(profile["totp_secret"], settings)
+        code = re.sub(r"\D", "", mfa_code or "")
+        matched_step = verify_totp_with_replay_check(
+            secret,
+            code,
+            profile["totp_last_used_step"],
+            valid_window=1,
+        )
+        if matched_step is None:
+            record_failure()
+            raise ApiException(
+                "TWO_FACTOR_REQUIRED",
+                "Enter the 6-digit authenticator code to continue.",
+                401,
+            )
+        updated = db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET totp_last_used_step = :step
+                WHERE account_id = :account_id
+                  AND (totp_last_used_step IS NULL OR totp_last_used_step < :step)
+                """
+            ),
+            {"step": matched_step, "account_id": account_id},
+        )
+        if updated.rowcount != 1:
+            record_failure()
+            raise ApiException(
+                "TWO_FACTOR_REQUIRED",
+                "Enter the 6-digit authenticator code to continue.",
+                401,
+            )
+        return
+
+    if method == "email":
+        challenge = db.execute(
+            text(
+                """
+                SELECT code_hash, expires_at, attempt_count
+                FROM two_factor_challenges
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().first()
+
+        code = re.sub(r"\D", "", mfa_code or "")
+        if not code:
+            challenge_valid = (
+                challenge is not None
+                and _as_datetime(challenge["expires_at"]) > _now()
+                and int(challenge["attempt_count"]) < 5
+            )
+            if not challenge_valid:
+                challenge_code = generate_verification_code()
+                if db.get_bind().dialect.name == "sqlite":
+                    db.execute(
+                        text(
+                            """
+                            INSERT INTO two_factor_challenges (account_id, code_hash, expires_at, attempt_count)
+                            VALUES (:account_id, :code_hash, :expires_at, 0)
+                            ON CONFLICT(account_id) DO UPDATE SET
+                                code_hash = excluded.code_hash,
+                                expires_at = excluded.expires_at,
+                                attempt_count = 0
+                            """
+                        ),
+                        {
+                            "account_id": account_id,
+                            "code_hash": hash_token(challenge_code).hex(),
+                            "expires_at": _now() + TWO_FACTOR_LIFETIME,
+                        },
+                    )
+                else:
+                    db.execute(
+                        text(
+                            """
+                            INSERT INTO two_factor_challenges (account_id, code_hash, expires_at, attempt_count)
+                            VALUES (:account_id, :code_hash, :expires_at, 0)
+                            ON DUPLICATE KEY UPDATE
+                                code_hash = VALUES(code_hash),
+                                expires_at = VALUES(expires_at),
+                                attempt_count = 0
+                            """
+                        ),
+                        {
+                            "account_id": account_id,
+                            "code_hash": hash_token(challenge_code).hex(),
+                            "expires_at": _now() + TWO_FACTOR_LIFETIME,
+                        },
+                    )
+                send_two_factor_code(settings, str(account["identifier"]), challenge_code)
+                db.commit()
+            raise ApiException(
+                "TWO_FACTOR_REQUIRED",
+                "Enter the 6-digit code sent to your email.",
+                401,
+            )
+
+        valid = (
+            challenge is not None
+            and _as_datetime(challenge["expires_at"]) > _now()
+            and int(challenge["attempt_count"]) < 5
+            and len(code) == 6
+            and hmac.compare_digest(challenge["code_hash"], hash_token(code).hex())
+        )
+        if not valid:
+            if challenge is not None and int(challenge["attempt_count"]) < 5:
+                db.execute(
+                    text(
+                        """
+                        UPDATE two_factor_challenges
+                        SET attempt_count = attempt_count + 1
+                        WHERE account_id = :account_id
+                        """
+                    ),
+                    {"account_id": account_id},
+                )
+            record_failure()
+            raise ApiException(
+                "TWO_FACTOR_INVALID",
+                "That two-factor code is invalid or expired.",
+                401,
+            )
+        db.execute(
+            text("DELETE FROM two_factor_challenges WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
+        return
+
+    raise ApiException(
+        "TWO_FACTOR_REQUIRED",
+        "Your two-factor configuration is not supported. Contact support.",
+        401,
+    )
+
+
+def verify_step_up_auth(
+    db: Session,
+    request: Request,
+    *,
+    account_id: str,
+    current_password: str | None,
+    mfa_code: str | None,
+    settings: Settings,
+) -> None:
+    account = db.execute(
+        text(
+            """
+            SELECT id, identifier, identifier_type, password_hash, google_sub,
+                   login_failed_attempts, locked_until
+            FROM accounts
+            WHERE id = :account_id
+            """
+        ),
+        {"account_id": account_id},
+    ).mappings().first()
+    if account is None:
+        raise ApiException("UNAUTHENTICATED", "Sign in to continue.", 401)
+    now = _now()
+    if account["locked_until"] is not None and _as_datetime(account["locked_until"]) > now:
+        raise ApiException(
+            "ACCOUNT_LOCKED",
+            "Too many attempts. Try again later or reset your password.",
+            423,
+        )
+    if account["google_sub"] is None or (current_password is not None and current_password != ""):
+        if not current_password or not verify_password(account["password_hash"], current_password):
+            failures = int(account["login_failed_attempts"] or 0) + 1
+            locked_until = now + LOCKOUT_DURATION if failures >= MAX_LOGIN_ATTEMPTS else None
+            db.execute(
+                text(
+                    """
+                    UPDATE accounts
+                    SET login_failed_attempts = :failures, locked_until = :locked_until
+                    WHERE id = :account_id
+                    """
+                ),
+                {"failures": failures, "locked_until": locked_until, "account_id": account_id},
+            )
+            record_audit_event(
+                db,
+                request,
+                event_type="auth.step_up",
+                actor_type="user",
+                actor_id=account_id,
+                subject_account_id=account_id,
+                outcome="failure",
+                metadata={"reason": "wrong_password"},
+            )
+            db.commit()
+            if locked_until is not None:
+                raise ApiException(
+                    "ACCOUNT_LOCKED",
+                    "Too many attempts. Try again later or reset your password.",
+                    423,
+                )
+            raise ApiException("WRONG_PASSWORD", "Your current password is incorrect.", 403)
+
+    _verify_login_mfa(
+        account=account,
+        mfa_code=mfa_code,
+        request=request,
+        db=db,
+        settings=settings,
+    )
+    db.execute(
+        text(
+            """
+            UPDATE accounts
+            SET login_failed_attempts = 0, locked_until = NULL
+            WHERE id = :account_id
+            """
+        ),
+        {"account_id": account_id},
+    )
 
 
 def _as_datetime(value: datetime | str) -> datetime:
@@ -404,6 +697,7 @@ def sign_up(
     db: DbSession,
     settings: SettingsDependency,
 ) -> StageResponse:
+    _check_public_origin(request, settings)
     if not body.accepted_terms:
         _record_rejected_signup(db, request, "terms_not_accepted")
         raise ApiException("TERMS_REQUIRED", "Accept the terms and privacy notice to continue.")
@@ -542,7 +836,9 @@ def sign_in(
     request: Request,
     response: Response,
     db: DbSession,
+    settings: SettingsDependency,
 ) -> SessionResponse:
+    _check_public_origin(request, settings)
     identifier = body.identifier.strip().lower()
     if not EMAIL_PATTERN.fullmatch(identifier):
         identifier = PHONE_CLEANUP.sub("", identifier)
@@ -558,6 +854,7 @@ def sign_in(
         {"identifier": identifier},
     ).mappings().first()
     if account is None:
+        verify_password(DUMMY_PASSWORD_HASH, body.password)
         record_audit_event(
             db,
             request,
@@ -587,17 +884,23 @@ def sign_in(
         raise ApiException("ACCOUNT_LOCKED", "Too many attempts. Try again later or reset your password.", 423)
 
     if not verify_password(account["password_hash"], body.password):
-        failures = int(account["login_failed_attempts"]) + 1
-        locked_until = now + LOCKOUT_DURATION if failures >= MAX_LOGIN_ATTEMPTS else None
         db.execute(
             text(
                 """
                 UPDATE accounts
-                SET login_failed_attempts = :failures, locked_until = :locked_until
+                SET locked_until = CASE
+                        WHEN login_failed_attempts + 1 >= :max_attempts THEN :locked_until
+                        ELSE NULL
+                    END,
+                    login_failed_attempts = login_failed_attempts + 1
                 WHERE id = :account_id
                 """
             ),
-            {"failures": failures, "locked_until": locked_until, "account_id": account["id"]},
+            {
+                "max_attempts": MAX_LOGIN_ATTEMPTS,
+                "locked_until": now + LOCKOUT_DURATION,
+                "account_id": account["id"],
+            },
         )
         record_audit_event(
             db,
@@ -610,7 +913,11 @@ def sign_in(
             metadata={"reason": "invalid_credentials"},
         )
         db.commit()
-        if locked_until is not None:
+        failed_attempts = db.execute(
+            text("SELECT login_failed_attempts FROM accounts WHERE id = :account_id"),
+            {"account_id": account["id"]},
+        ).scalar_one()
+        if int(failed_attempts) >= MAX_LOGIN_ATTEMPTS:
             raise ApiException("ACCOUNT_LOCKED", "Too many attempts. Try again later or reset your password.", 423)
         raise ApiException("INVALID_CREDENTIALS", "Invalid email or password.", 401)
 
@@ -654,6 +961,14 @@ def sign_in(
         )
         db.commit()
         raise ApiException("ACCOUNT_SUSPENDED", "This account is not permitted to sign in.", 403)
+
+    _verify_login_mfa(
+        account=account,
+        mfa_code=body.mfa_code,
+        request=request,
+        db=db,
+        settings=settings,
+    )
 
     db.execute(
         text("UPDATE accounts SET login_failed_attempts = 0, locked_until = NULL WHERE id = :account_id"),
@@ -793,6 +1108,20 @@ def verify_two_factor_code(
         {"account_id": account.account_id},
     )
     db.execute(
+        text(
+            """
+            UPDATE sessions
+            SET revoked_at = :revoked_at
+            WHERE account_id = :account_id AND id != :current_session_id AND revoked_at IS NULL
+            """
+        ),
+        {
+            "revoked_at": _now(),
+            "account_id": account.account_id,
+            "current_session_id": account["session_id"],
+        },
+    )
+    db.execute(
         text("DELETE FROM two_factor_challenges WHERE account_id = :account_id"),
         {"account_id": account.account_id},
     )
@@ -801,22 +1130,41 @@ def verify_two_factor_code(
 
 
 @router.post("/2fa/authenticator/setup", dependencies=[Depends(require_csrf)])
-def setup_authenticator(account: CurrentAccount, db: DbSession) -> dict[str, str]:
+def setup_authenticator(
+    account: CurrentAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> dict[str, str]:
     existing_secret = db.execute(
         text(
             """
-            SELECT totp_secret, two_factor_enabled
+            SELECT totp_secret, two_factor_enabled, two_factor_method
             FROM profiles
             WHERE account_id = :account_id
             """
         ),
         {"account_id": account.account_id},
     ).mappings().first()
-    secret = str(existing_secret["totp_secret"]) if existing_secret and existing_secret["totp_secret"] else pyotp.random_base32()
+    if (
+        existing_secret
+        and bool(existing_secret["two_factor_enabled"])
+        and existing_secret["two_factor_method"] == "authenticator"
+        and existing_secret["totp_secret"]
+    ):
+        raise ApiException(
+            "TWO_FACTOR_ALREADY_ENABLED",
+            "Authenticator two-factor authentication is already enabled for this account.",
+            409,
+        )
+    secret = (
+        decrypt_totp_secret(str(existing_secret["totp_secret"]), settings)
+        if existing_secret and existing_secret["totp_secret"]
+        else None
+    ) or pyotp.random_base32()
     if not existing_secret or not existing_secret["totp_secret"]:
         db.execute(
             text("UPDATE profiles SET totp_secret = :secret WHERE account_id = :account_id"),
-            {"secret": secret, "account_id": account.account_id},
+            {"secret": encrypt_totp_secret(secret, settings), "account_id": account.account_id},
         )
     db.commit()
     label = quote(f"Flingra:{account['identifier']}", safe="")
@@ -832,23 +1180,100 @@ def setup_authenticator(account: CurrentAccount, db: DbSession) -> dict[str, str
 
 
 @router.post("/2fa/authenticator/verify", dependencies=[Depends(require_csrf)])
-def verify_authenticator(body: TwoFactorCodeRequest, account: CurrentAccount, db: DbSession) -> dict[str, str]:
-    secret = db.execute(
-        text("SELECT totp_secret FROM profiles WHERE account_id = :account_id"),
+def verify_authenticator(
+    body: TwoFactorCodeRequest,
+    account: CurrentAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> dict[str, str]:
+    account_security = db.execute(
+        text(
+            """
+            SELECT login_failed_attempts, locked_until
+            FROM accounts
+            WHERE id = :account_id
+            """
+        ),
         {"account_id": account.account_id},
-    ).scalar_one_or_none()
+    ).mappings().first()
+    now = _now()
+    if (
+        account_security is not None
+        and account_security["locked_until"] is not None
+        and _as_datetime(account_security["locked_until"]) > now
+    ):
+        raise ApiException(
+            "ACCOUNT_LOCKED",
+            "Too many attempts. Try again later or reset your password.",
+            423,
+        )
+    profile_totp = db.execute(
+        text("SELECT totp_secret, totp_last_used_step FROM profiles WHERE account_id = :account_id"),
+        {"account_id": account.account_id},
+    ).mappings().first()
+    secret = decrypt_totp_secret(profile_totp["totp_secret"], settings) if profile_totp else None
     code = re.sub(r"\D", "", body.code)
-    if len(code) != 6 or not secret or not pyotp.TOTP(secret).verify(code, valid_window=2):
+    matched_step = verify_totp_with_replay_check(
+        secret,
+        code,
+        profile_totp["totp_last_used_step"] if profile_totp else None,
+        valid_window=1,
+    )
+    if matched_step is None:
+        failures = int((account_security["login_failed_attempts"] if account_security else 0) or 0) + 1
+        locked_until = now + LOCKOUT_DURATION if failures >= MAX_LOGIN_ATTEMPTS else None
+        db.execute(
+            text(
+                """
+                UPDATE accounts
+                SET login_failed_attempts = :failures, locked_until = :locked_until
+                WHERE id = :account_id
+                """
+            ),
+            {"failures": failures, "locked_until": locked_until, "account_id": account.account_id},
+        )
+        db.commit()
+        if locked_until is not None:
+            raise ApiException(
+                "ACCOUNT_LOCKED",
+                "Too many attempts. Try again later or reset your password.",
+                423,
+            )
         raise ApiException("INVALID_CODE", "That authenticator code is invalid or expired.")
     db.execute(
         text(
             """
-            UPDATE profiles
-            SET two_factor_enabled = TRUE, two_factor_method = 'authenticator'
-            WHERE account_id = :account_id
+            UPDATE accounts
+            SET login_failed_attempts = 0, locked_until = NULL
+            WHERE id = :account_id
             """
         ),
         {"account_id": account.account_id},
+    )
+    db.execute(
+        text(
+            """
+            UPDATE profiles
+            SET two_factor_enabled = TRUE, two_factor_method = 'authenticator',
+                totp_last_used_step = :step
+            WHERE account_id = :account_id
+            """
+        ),
+        {"account_id": account.account_id, "step": matched_step},
+    )
+    db.execute(
+        text(
+            """
+            UPDATE sessions
+            SET revoked_at = :revoked_at
+            WHERE account_id = :account_id AND id != :current_session_id AND revoked_at IS NULL
+            """
+        ),
+        {
+            "revoked_at": now,
+            "account_id": account.account_id,
+            "current_session_id": account["session_id"],
+        },
     )
     db.commit()
     return {"status": "verified"}
@@ -867,6 +1292,7 @@ def google_auth(
     db: DbSession,
     settings: SettingsDependency,
 ) -> SessionResponse:
+    _check_public_origin(request, settings)
     if not settings.google_client_id:
         raise ServiceUnavailable("Google sign-in is not configured.")
 
@@ -1005,6 +1431,14 @@ def google_auth(
                 "Flingra is only available to adults 21 and older.",
                 403,
             )
+
+        _verify_login_mfa(
+            account=account,
+            mfa_code=body.mfa_code,
+            request=request,
+            db=db,
+            settings=settings,
+        )
 
         if account["google_sub"] is None or not account["email_verified"]:
             db.execute(
@@ -1307,6 +1741,7 @@ def request_password_reset(
     db: DbSession,
     settings: SettingsDependency,
 ) -> Response:
+    _check_public_origin(request, settings)
     identifier = body.identifier.strip().lower()
     account = db.execute(
         text("SELECT id, email FROM accounts WHERE identifier = :identifier"),
@@ -1356,7 +1791,9 @@ def reset_password(
     body: PasswordResetConfirmRequest,
     request: Request,
     db: DbSession,
+    settings: SettingsDependency,
 ) -> Response:
+    _check_public_origin(request, settings)
     reset = db.execute(
         text(
             """
@@ -1432,6 +1869,7 @@ def current_session(request: Request, response: Response, db: DbSession) -> Sess
             WHERE s.session_token_hash = :token_hash
               AND s.revoked_at IS NULL
               AND s.expires_at > :now
+              AND a.account_state NOT IN ('suspended', 'banned', 'deletion_requested', 'deleted')
             """
         ),
         {"token_hash": hash_token(raw_token), "now": _now()},

@@ -39,11 +39,19 @@ def test_settings_sessions_password_and_privacy_requests(api_client, monkeypatch
     )
     assert old_login.status_code == 401
 
-    export = client.post("/settings/data-export", headers={"X-CSRF-Token": csrf})
+    export = client.post(
+        "/settings/data-export",
+        headers={"X-CSRF-Token": csrf},
+        json={"currentPassword": "new-secure-password-456"},
+    )
     assert export.status_code == 202
     assert export.json()["status"] == "queued"
 
-    deletion = client.post("/settings/account/delete", headers={"X-CSRF-Token": csrf})
+    deletion = client.post(
+        "/settings/account/delete",
+        headers={"X-CSRF-Token": csrf},
+        json={"currentPassword": "new-secure-password-456"},
+    )
     assert deletion.status_code == 202
     db, generator = _session(client)
     try:
@@ -62,6 +70,15 @@ def test_settings_sessions_password_and_privacy_requests(api_client, monkeypatch
 def test_privacy_export_worker_completes_and_exposes_only_owner_data(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE profiles SET totp_secret = :secret WHERE account_id = :account_id"),
+            {"secret": "must-not-be-exported", "account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
     thread_id = uuid.uuid4().hex
     message_id = uuid.uuid4().hex
     db, generator = _session(client)
@@ -91,6 +108,7 @@ def test_privacy_export_worker_completes_and_exposes_only_owner_data(api_client,
     response = client.post(
         "/settings/data-export",
         headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+        json={"currentPassword": "secure-password-123"},
     )
     request_id = response.json()["requestId"]
     db, generator = _session(client)
@@ -106,10 +124,11 @@ def test_privacy_export_worker_completes_and_exposes_only_owner_data(api_client,
     assert payload["status"] == "completed"
     assert payload["result"]["account"]["id"] == account_id
     assert "password_hash" not in payload["result"]["account"]
+    assert "totp_secret" not in payload["result"]["profile"]
     assert payload["result"]["data"]["chat_messages"][0]["id"] == message_id
 
 
-def test_privacy_deletion_worker_soft_deletes_account_and_retains_records(api_client, monkeypatch) -> None:
+def test_privacy_deletion_worker_erases_account_content_and_revokes_sessions(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)
     csrf = client.cookies["flingra_csrf"]
@@ -133,22 +152,62 @@ def test_privacy_deletion_worker_soft_deletes_account_and_retains_records(api_cl
     finally:
         generator.close()
 
-    response = client.post("/settings/account/delete", headers={"X-CSRF-Token": csrf})
+    response = client.post(
+        "/settings/account/delete",
+        headers={"X-CSRF-Token": csrf},
+        json={"currentPassword": "secure-password-123"},
+    )
     assert response.status_code == 202
     db, generator = _session(client)
     try:
         assert process_privacy_requests(
             db,
             Settings(database_url="sqlite://"),
+            media_storage=storage,
         ) == 1
         assert process_privacy_requests(
             db,
             Settings(database_url="sqlite://"),
+            media_storage=storage,
         ) == 0
         assert db.execute(
             text("SELECT account_state FROM accounts WHERE id = :account_id"),
             {"account_id": account_id},
         ).scalar_one() == "deleted"
+        anonymized = db.execute(
+            text(
+                """
+                SELECT email, identifier, date_of_birth, emergency_contact_name,
+                       emergency_contact_phone_e164
+                FROM accounts WHERE id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().one()
+        assert anonymized["email"] is None
+        assert anonymized["identifier"].startswith("deleted-")
+        assert str(anonymized["date_of_birth"]) == "1970-01-01"
+        assert anonymized["emergency_contact_name"] is None
+        assert anonymized["emergency_contact_phone_e164"] is None
+        profile = db.execute(
+            text(
+                """
+                SELECT username, display_name, bio, photos, area, latitude,
+                       live_latitude, totp_secret, two_factor_enabled
+                FROM profiles WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().one()
+        assert profile["username"].startswith("deleted_")
+        assert profile["display_name"] == ""
+        assert profile["bio"] == ""
+        assert profile["photos"] == "[]"
+        assert profile["area"] == ""
+        assert profile["latitude"] is None
+        assert profile["live_latitude"] is None
+        assert profile["totp_secret"] is None
+        assert not profile["two_factor_enabled"]
         assert db.execute(
             text("SELECT status FROM privacy_requests WHERE id = :request_id"),
             {"request_id": response.json()["requestId"]},
@@ -160,11 +219,98 @@ def test_privacy_deletion_worker_soft_deletes_account_and_retains_records(api_cl
         assert db.execute(
             text("SELECT COUNT(*) FROM media_objects WHERE account_id = :account_id"),
             {"account_id": account_id},
-        ).scalar_one() == 1
+        ).scalar_one() == 0
     finally:
         generator.close()
-    assert object_key in storage.objects
+    assert object_key not in storage.objects
     assert client.get("/settings/sessions").status_code == 401
+
+
+def test_account_deletion_purges_dojah_identity_files_and_session_references(
+    api_client,
+    monkeypatch,
+) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    csrf = client.cookies["flingra_csrf"]
+    storage = client.app.state.media_storage
+    verification_id = uuid.uuid4().hex
+    media_id = uuid.uuid4().hex
+    object_key = f"accounts/{account_id}/dojah/{media_id}"
+    storage.put(object_key, b"private identity image", "image/jpeg")
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO media_objects
+                    (id, account_id, purpose, object_key, content_type, size_bytes, sha256)
+                VALUES (:id, :account_id, 'dojah-identity-document', :object_key, 'image/jpeg', 22, 'hash')
+                """
+            ),
+            {"id": media_id, "account_id": account_id, "object_key": object_key},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO dojah_verifications (
+                    id, account_id, local_reference, dojah_reference, ucode,
+                    document_type, status, previous_document_status, consent_version,
+                    consented_at, document_media_id
+                )
+                VALUES (
+                    :id, :account_id, :reference, 'provider-ref', 'secret-ucode',
+                    'NIN', 'verified', 'unverified', 'dojah-disclosure-v1',
+                    CURRENT_TIMESTAMP, :media_id
+                )
+                """
+            ),
+            {
+                "id": verification_id,
+                "account_id": account_id,
+                "reference": f"flingra-{verification_id}",
+                "media_id": media_id,
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    deletion = client.post(
+        "/settings/account/delete",
+        headers={"X-CSRF-Token": csrf},
+        json={"currentPassword": "secure-password-123"},
+    )
+    assert deletion.status_code == 202
+    db, generator = _session(client)
+    try:
+        assert process_privacy_requests(
+            db,
+            Settings(database_url="sqlite://"),
+            media_storage=storage,
+        ) == 1
+        assert object_key not in storage.objects
+        assert db.execute(
+            text("SELECT COUNT(*) FROM media_objects WHERE id = :id"),
+            {"id": media_id},
+        ).scalar_one() == 0
+        verification = db.execute(
+            text(
+                """
+                SELECT local_reference, dojah_reference, ucode, document_media_id,
+                       result_reason
+                FROM dojah_verifications WHERE id = :id
+                """
+            ),
+            {"id": verification_id},
+        ).mappings().one()
+        assert verification["local_reference"] == verification_id
+        assert verification["dojah_reference"] is None
+        assert verification["ucode"] is None
+        assert verification["document_media_id"] is None
+        assert verification["result_reason"] == "account_deleted"
+    finally:
+        generator.close()
 
 
 def test_posts_require_owned_media_and_status_expires(api_client, monkeypatch) -> None:

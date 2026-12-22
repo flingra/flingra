@@ -56,6 +56,29 @@ export interface VipPlan {
 
 export type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'rejected'
 export type VerificationDocumentType = 'NIN' | 'BVN' | 'voters-card'
+export type DojahVerificationStatus = 'starting' | 'ongoing' | 'pending' | 'verified' | 'rejected' | 'failed' | 'abandoned'
+
+export interface DojahVerificationSummary {
+  verificationId: string
+  documentType: 'NIN' | 'BVN'
+  status: DojahVerificationStatus
+  verificationUrl: string | null
+  providerStatus: string | null
+  reason: string | null
+  createdAt: string
+  completedAt: string | null
+}
+
+export interface DojahVerificationStatusResponse {
+  configured: boolean
+  verification: DojahVerificationSummary | null
+}
+
+export interface DojahVerificationStartResponse {
+  verificationId: string
+  verificationUrl: string
+  status: DojahVerificationStatus
+}
 
 export interface OwnProfile extends MemberProfile {
   canCreateContent: boolean

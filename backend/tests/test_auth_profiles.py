@@ -3,6 +3,7 @@ import io
 import re
 
 from PIL import Image
+import pyotp
 from sqlalchemy import text
 
 from app.dependencies import db_session
@@ -168,6 +169,115 @@ def test_email_two_factor_setup_sends_and_verifies_code(api_client, monkeypatch)
     profile = client.get("/profiles/me")
     assert profile.json()["twoFactorEnabled"] is True
     assert profile.json()["twoFactorMethod"] == "email"
+
+    assert client.post(
+        "/auth/logout",
+        headers={"X-CSRF-Token": csrf_token},
+    ).status_code == 204
+    challenge = client.post(
+        "/auth/login",
+        json={"identifier": "test@example.com", "password": "secure-password-123"},
+    )
+    assert challenge.status_code == 401
+    assert challenge.json()["error"]["code"] == "TWO_FACTOR_REQUIRED"
+    assert len(two_factor_codes) == 2
+    accepted = client.post(
+        "/auth/login",
+        json={
+            "identifier": "test@example.com",
+            "password": "secure-password-123",
+            "mfaCode": two_factor_codes[-1],
+        },
+    )
+    assert accepted.status_code == 200
+
+
+def test_password_login_requires_enabled_authenticator_code(api_client, monkeypatch) -> None:
+    client, delivered_codes = api_client
+    monkeypatch.setattr(auth, "send_verification_code", lambda _settings, _recipient, code: delivered_codes.append(code))
+
+    assert signup(client).status_code == 201
+    csrf_token = client.cookies["flingra_csrf"]
+    assert client.post(
+        "/auth/verify-contact",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"code": delivered_codes[0]},
+    ).status_code == 200
+
+    secret = pyotp.random_base32()
+    account_id = client.get("/auth/session").json()["accountId"]
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET two_factor_enabled = TRUE,
+                    two_factor_method = 'authenticator',
+                    totp_secret = :secret
+                WHERE account_id = :account_id
+                """
+            ),
+            {"secret": secret, "account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    assert client.post(
+        "/auth/logout",
+        headers={"X-CSRF-Token": csrf_token},
+    ).status_code == 204
+
+    challenge = client.post(
+        "/auth/login",
+        json={"identifier": "test@example.com", "password": "secure-password-123"},
+    )
+    assert challenge.status_code == 401
+    assert challenge.json()["error"]["code"] == "TWO_FACTOR_REQUIRED"
+    assert client.get("/auth/session").json() is None
+
+    accepted = client.post(
+        "/auth/login",
+        json={
+            "identifier": "test@example.com",
+            "password": "secure-password-123",
+            "mfaCode": pyotp.TOTP(secret).now(),
+        },
+    )
+    assert accepted.status_code == 200
+    assert client.get("/auth/session").json()["accountId"] == account_id
+
+    assert client.post(
+        "/auth/logout",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+    ).status_code == 204
+    totp = pyotp.TOTP(secret)
+    wrong_code = next(
+        candidate
+        for candidate in (f"{number:06d}" for number in range(10))
+        if not totp.verify(candidate, valid_window=1)
+    )
+    for _ in range(5):
+        rejected = client.post(
+            "/auth/login",
+            json={
+                "identifier": "test@example.com",
+                "password": "secure-password-123",
+                "mfaCode": wrong_code,
+            },
+        )
+        assert rejected.status_code == 401
+    locked = client.post(
+        "/auth/login",
+        json={
+            "identifier": "test@example.com",
+            "password": "secure-password-123",
+            "mfaCode": pyotp.TOTP(secret).now(),
+        },
+    )
+    assert locked.status_code == 423
 
 
 def test_signup_rejects_terms_email_and_minimum_age(api_client, monkeypatch) -> None:

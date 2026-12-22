@@ -47,7 +47,6 @@ def _visible_profile_rows(
     max_age: int | None = None,
     target_identity: str | None = None,
 ) -> list[dict[str, Any]]:
-    viewer_audience = {"man": "men", "woman": "women"}.get(viewer_identity)
     profile_condition = "AND a.id = :profile_id" if profile_id is not None else ""
     search_condition = ""
     age_condition = ""
@@ -56,7 +55,6 @@ def _visible_profile_rows(
     limit_clause = ""
     parameters: dict[str, Any] = {
         "viewer_id": viewer_id,
-        "viewer_audience": viewer_audience,
         "include_demo_profiles": include_demo_profiles,
     }
     if profile_id is not None:
@@ -109,6 +107,7 @@ def _visible_profile_rows(
                        p.subscription_tier, p.vip_expires_at, p.created_at, p.demo_cohort_id
                 FROM profiles p
                 JOIN accounts a ON a.id = p.account_id
+                JOIN accounts viewer_account ON viewer_account.id = :viewer_id
                 WHERE a.id != :viewer_id
                   AND a.account_state NOT IN ('deletion_requested', 'deleted')
                   AND a.email_verified = TRUE
@@ -123,11 +122,19 @@ def _visible_profile_rows(
                   )
                   AND (
                       p.discoverable_by = 'everyone'
-                      OR (:viewer_audience IS NOT NULL AND p.discoverable_by = :viewer_audience)
+                      OR p.discoverable_by = CASE viewer_account.gender
+                          WHEN 'man' THEN 'men'
+                          WHEN 'woman' THEN 'women'
+                          ELSE ''
+                      END
                   )
                   AND (
                       p.wants_to_discover = 'everyone'
-                      OR (:viewer_audience IS NOT NULL AND p.wants_to_discover = :viewer_audience)
+                      OR p.wants_to_discover = CASE viewer_account.gender
+                          WHEN 'man' THEN 'men'
+                          WHEN 'woman' THEN 'women'
+                          ELSE ''
+                      END
                   )
                   {age_condition}
                   {identity_condition}
@@ -653,8 +660,6 @@ def save_own_profile(
         "wants_to_discover": "wants_to_discover",
         "identity": "identity",
         "show_identity": "show_identity",
-        "two_factor_enabled": "two_factor_enabled",
-        "two_factor_method": "two_factor_method",
     }
     assignments: list[str] = []
     parameters: dict[str, Any] = {
@@ -822,8 +827,8 @@ def get_discovery_feed(
             and candidate_longitude is not None
         ):
             distance = _distance_km(
-                candidate_latitude,
-                candidate_longitude,
+                round(candidate_latitude, 2),
+                round(candidate_longitude, 2),
                 origin_latitude,
                 origin_longitude,
             )
@@ -904,10 +909,10 @@ def get_discoverable_profile(
         and profile_longitude is not None
     ):
         distance = _distance_km(
-            profile_latitude,
-            profile_longitude,
-            float(viewer["latitude"]),
-            float(viewer["longitude"]),
+            round(profile_latitude, 2),
+            round(profile_longitude, 2),
+            round(float(viewer["latitude"]), 2),
+            round(float(viewer["longitude"]), 2),
         )
     record_audit_event(
         db,

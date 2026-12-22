@@ -1,6 +1,8 @@
 import { apiRequest, ensureCsrfHeaders, pollingApiRequest, resolveMediaUrl, uploadFile } from './client'
 import {
   type DiscoveryFilters,
+  type DojahVerificationStartResponse,
+  type DojahVerificationStatusResponse,
   type MemberProfile,
   type OwnProfile,
   type PagedResult,
@@ -117,8 +119,6 @@ export async function saveOwnProfile(partial: Partial<OwnProfile>): Promise<OwnP
     ...(partial.wantsToDiscover !== undefined ? { wantsToDiscover: partial.wantsToDiscover } : {}),
     ...(partial.identity !== undefined ? { identity: partial.identity } : {}),
     ...(partial.showIdentity !== undefined ? { showIdentity: partial.showIdentity } : {}),
-    ...(partial.twoFactorEnabled !== undefined ? { twoFactorEnabled: partial.twoFactorEnabled } : {}),
-    ...(partial.twoFactorMethod !== undefined ? { twoFactorMethod: partial.twoFactorMethod } : {}),
   }
   return apiRequest<OwnProfile>('/profiles/me', {
     method: 'PATCH',
@@ -143,6 +143,20 @@ export async function uploadIdentityDocument(
     method: 'POST',
     headers: await ensureCsrfHeaders(),
     body: formData,
+  })
+}
+
+export async function getDojahVerificationStatus(): Promise<DojahVerificationStatusResponse> {
+  return apiRequest<DojahVerificationStatusResponse>('/identity-verification/dojah/status')
+}
+
+export async function startDojahVerification(
+  documentType: 'NIN' | 'BVN',
+): Promise<DojahVerificationStartResponse> {
+  return apiRequest<DojahVerificationStartResponse>('/identity-verification/dojah/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
+    body: JSON.stringify({ documentType, consent: true }),
   })
 }
 

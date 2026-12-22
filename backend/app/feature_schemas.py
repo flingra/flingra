@@ -393,15 +393,28 @@ class WalletTopUpVerificationRequest(BaseModel):
     reference: str = Field(min_length=1, max_length=100)
 
 
+class StepUpAuthRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    current_password: str | None = Field(default=None, alias="currentPassword", max_length=128)
+    mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
+
+
 class PayoutBankAccountRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     account_number: str = Field(alias="accountNumber", pattern=r"^[0-9]{10}$")
     bank_code: str = Field(alias="bankCode", min_length=1, max_length=16)
+    current_password: str | None = Field(default=None, alias="currentPassword", max_length=128)
+    mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
 
 
 class PayoutRequestBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
     amount_naira: int = Field(alias="amountNaira", gt=0, le=10_000_000)
+    current_password: str | None = Field(default=None, alias="currentPassword", max_length=128)
+    mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
 
 
 

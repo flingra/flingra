@@ -43,6 +43,12 @@ Optional settings include:
 - `FLINGRA_ADMIN_ALLOWED_ORIGINS` — optional narrower JSON list accepted by
   admin login and admin CSRF checks; include those origins in
   `FLINGRA_ALLOWED_ORIGINS` as well when the admin UI is cross-origin.
+- `FLINGRA_REQUIRE_ORIGIN_ALLOWLIST` — set to `true` in production to reject
+  browser authentication and admin requests without an explicitly allowed
+  `Origin`. Requires `FLINGRA_ALLOWED_ORIGINS`.
+- `FLINGRA_TRUSTED_PROXY_CIDRS` — JSON list of reverse-proxy IP ranges whose
+  `X-Forwarded-For` chain may be trusted for rate-limit client identification.
+  Configure only proxies that strip or append forwarding headers correctly.
 - `FLINGRA_SESSION_COOKIE_SECURE` — keep enabled outside local HTTP development.
 - `FLINGRA_SESSION_TTL_HOURS` — session lifetime.
 - `FLINGRA_RATE_LIMIT_REDIS_URL` — Redis URL used by shared auth-abuse limits.
@@ -64,6 +70,36 @@ Optional settings include:
   so keep one API process total while using this public endpoint; use a shared
   limiter or another geocoder before scaling out. The frontend displays
   OpenStreetMap attribution for location data.
+- `FLINGRA_DOJAH_ENVIRONMENT` — `sandbox` (default) or `production`.
+- `FLINGRA_DOJAH_APP_ID`, `FLINGRA_DOJAH_SECRET_KEY`, and
+  `FLINGRA_DOJAH_WEBHOOK_SECRET` — server-only Dojah EasyOnboard credentials.
+  The integration is enabled only when all three and Cloudinary private media
+  storage are configured. Add a Dojah `kyc_widget` webhook pointing to
+  `https://<api-host>/webhooks/dojah`, and configure the webhook-specific
+  secret. Webhook signatures are checked over the exact raw request body using
+  HMAC-SHA256.
+- Dojah starts on this backend and returns the hosted identity URL; the
+  browser never receives API credentials. Supported hosted checks are NIN and
+  BVN. Voter's-card uploads continue through Flingra's manual review.
+  Completed results are approved only when government-data/selfie checks pass
+  and the returned date of birth and gender match the Flingra account. Other
+  outcomes remain blocked and are rejected or left pending according to the
+  provider status.
+- Configure Cloudinary private media storage before enabling Dojah. Available
+  ID-front, ID-back, and selfie files are downloaded from Dojah's short-lived
+  URLs and saved as private Flingra media objects; the SQL database stores
+  their media references, verification status, and consent timestamp, not the
+  image bytes or raw webhook payload. Do not log provider responses or signed
+  file URLs. The account-deletion worker removes retained Dojah identity
+  images and clears their provider/session references; Dojah-side retention is
+  governed separately by Dojah's policy.
+
+After setting the database credentials, apply the schema update from the
+backend directory:
+
+```sh
+python -m app.migrate
+```
 - `FLINGRA_PAYMENT_PROVIDER` — currently `paystack`.
 - `FLINGRA_PAYSTACK_SECRET_KEY` — Paystack secret key. Keep it server-side;
   Paystack webhook signatures are verified using this key.
@@ -515,9 +551,12 @@ not a provider URL. After authorization, the backend redirects to a
 short-lived Cloudinary download URL. Configure the Cloudinary credentials and
 apply the `000007` media migration before using these endpoints. Do not upload
 sensitive production documents until retention and deletion procedures are in
-place.
+place. The privacy worker now deletes uploaded objects during account deletion,
+revokes sessions and authentication challenges, removes user content, and
+anonymizes account/profile identifiers. Financial and safety audit records may
+remain for operational or legal retention; define the applicable retention
+periods before deployment.
 
 Switching from R2 does not copy existing files to Cloudinary. Migrate any
 existing objects before changing providers, or their stored identifiers will no
-longer resolve. Uploaded Cloudinary files are not yet deleted when an account is
-removed; implement and test that cleanup before accepting production media.
+longer resolve.

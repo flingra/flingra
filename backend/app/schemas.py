@@ -8,6 +8,15 @@ AccountStage = Literal["needs-verification", "needs-onboarding", "active"]
 AudiencePreference = Literal["men", "women", "everyone"]
 VerificationStatus = Literal["unverified", "pending", "verified", "rejected"]
 VerificationDocumentType = Literal["NIN", "BVN", "voters-card"]
+DojahVerificationStatus = Literal[
+    "starting",
+    "ongoing",
+    "pending",
+    "verified",
+    "rejected",
+    "failed",
+    "abandoned",
+]
 AdminRole = Literal["super_admin", "admin", "reviewer", "safety_admin", "auditor"]
 
 
@@ -18,6 +27,33 @@ class ApiErrorBody(BaseModel):
 
 class ApiErrorResponse(BaseModel):
     error: ApiErrorBody
+
+
+class DojahVerificationStartRequest(BaseModel):
+    document_type: Literal["NIN", "BVN"] = Field(alias="documentType")
+    consent: bool
+
+
+class DojahVerificationStartResponse(BaseModel):
+    verification_id: str = Field(serialization_alias="verificationId")
+    verification_url: str = Field(serialization_alias="verificationUrl")
+    status: DojahVerificationStatus
+
+
+class DojahVerificationSummary(BaseModel):
+    verification_id: str = Field(serialization_alias="verificationId")
+    document_type: Literal["NIN", "BVN"] = Field(serialization_alias="documentType")
+    status: DojahVerificationStatus
+    verification_url: str | None = Field(default=None, serialization_alias="verificationUrl")
+    provider_status: str | None = Field(default=None, serialization_alias="providerStatus")
+    reason: str | None = None
+    created_at: datetime = Field(serialization_alias="createdAt")
+    completed_at: datetime | None = Field(default=None, serialization_alias="completedAt")
+
+
+class DojahVerificationStatusResponse(BaseModel):
+    configured: bool
+    verification: DojahVerificationSummary | None
 
 
 class SignUpRequest(BaseModel):
@@ -41,8 +77,11 @@ class SignUpRequest(BaseModel):
 
 
 class SignInRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     identifier: str = Field(min_length=1, max_length=254)
     password: str = Field(min_length=1, max_length=128)
+    mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
 
 
 class GoogleAuthRequest(BaseModel):
@@ -55,6 +94,7 @@ class GoogleAuthRequest(BaseModel):
     date_of_birth: date | None = Field(default=None, alias="dateOfBirth")
     accepted_terms: bool = Field(default=False, alias="acceptedTerms")
     referral_code: str | None = Field(default=None, alias="referralCode", max_length=64)
+    mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
 
     @field_validator("username", mode="before")
     @classmethod
@@ -283,10 +323,6 @@ class OwnProfilePatch(BaseModel):
     wants_to_discover: AudiencePreference | None = Field(default=None, alias="wantsToDiscover")
     identity: Literal["man", "woman", "private"] | None = None
     show_identity: bool | None = Field(default=None, alias="showIdentity")
-    two_factor_enabled: bool | None = Field(default=None, alias="twoFactorEnabled")
-    two_factor_method: Literal["email", "authenticator"] | None = Field(
-        default=None, alias="twoFactorMethod"
-    )
 
     @field_validator("username", mode="before")
     @classmethod
