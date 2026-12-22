@@ -2,11 +2,15 @@ import { Link } from 'react-router-dom'
 import { ArrowUpRight, Crown } from 'lucide-react'
 import { MemberAvatar } from '@/components/ui/member-avatar'
 import type { MemberProfile } from '@/lib/api/types'
+import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
 
 export function CircleCard({ profile, showDistance }: { profile: MemberProfile; showDistance: boolean }) {
+  const prefetchProfile = usePrefetchProfile(profile.id)
+
   return (
     <Link
       to={`/profiles/${profile.id}`}
+      {...prefetchProfile}
       className="group relative flex flex-col items-center gap-2 rounded-2xl border border-ink-100 bg-white px-3 py-5 text-center shadow-soft transition-all duration-200 hover:-translate-y-0.5 hover:shadow-float"
     >
       <span className="absolute right-2 top-2 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary-600 opacity-0 transition-opacity group-hover:opacity-100">

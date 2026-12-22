@@ -1,49 +1,75 @@
+import { lazy, Suspense, type ComponentType } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { ShellLayout } from './layouts/shell-layout'
 import { OnboardingLayout } from './layouts/onboarding-layout'
 import { ProtectedRoute, PublicOnlyRoute } from './protected-route'
 import { NotFound } from './not-found'
-
-import { LandingPage } from '@/features/marketing/landing-page'
-import { SignUpPage } from '@/features/auth/pages/signup-page'
-import { LoginPage } from '@/features/auth/pages/login-page'
-import { VerifyContactPage } from '@/features/auth/pages/verify-contact-page'
-import { ForgotPasswordPage } from '@/features/auth/pages/forgot-password-page'
-import { ResetPasswordPage } from '@/features/auth/pages/reset-password-page'
-import { TermsPage } from '@/features/legal/terms-page'
-import { PrivacyPage as LegalPrivacyPage } from '@/features/legal/privacy-page'
-import { OnboardingPage } from '@/features/onboarding/pages/onboarding-page'
-import { DiscoverPage } from '@/features/discovery/pages/discover-page'
-import { ProfileDetailPage } from '@/features/discovery/pages/profile-detail-page'
-import { ChatPage } from '@/features/messages/pages/chat-page'
-import { MessagesInboxPage } from '@/features/messages/pages/messages-inbox-page'
-import { EditProfilePage } from '@/features/profile/pages/edit-profile-page'
-import { SettingsPage } from '@/features/settings/pages/settings-page'
-import { VerificationPage } from '@/features/settings/pages/verification-page'
-import { SecurityPage } from '@/features/settings/pages/security-page'
-import { PrivacyPage as SettingsPrivacyPage } from '@/features/settings/pages/privacy-page'
-import { SafetyPage } from '@/features/safety/pages/safety-page'
-import { HelpPage } from '@/features/safety/pages/help-page'
-import { BlockedPage } from '@/features/safety/pages/blocked-page'
-import { EmergencyContactsPage } from '@/features/safety/pages/emergency-contacts-page'
-import { StatusPage } from '@/features/status/pages/status-page'
-import { LivePage } from '@/features/livestream/pages/live-page'
-import { LivestreamsPage } from '@/features/livestream/pages/livestreams-page'
-import { VipPage } from '@/features/subscription/pages/vip-page'
-import { WalletPage } from '@/features/wallet/pages/wallet-page'
-import { GiftShopPage } from '@/features/wallet/pages/gift-shop-page'
-import { RedeemGiftsPage } from '@/features/wallet/pages/redeem-gifts-page'
-import { ReferralsPage } from '@/features/wallet/pages/referrals-page'
-import { PayoutPage } from '@/features/wallet/pages/payout-page'
-import { CreditStorePage } from '@/features/wallet/pages/credit-store-page'
 import { AdminRoute } from '@/features/admin/admin-route'
 import { AdminLayout } from '@/features/admin/admin-layout'
-import { AdminAccountsPage, AdminAuditPage, AdminLoginPage, AdminMeetupDisputesPage, AdminReviewsPage, AdminSafetyReviewsPage } from '@/features/admin/admin-pages'
-import { AdminCoinPricingPage } from '@/features/admin/pages/admin-coin-pricing-page'
-import { AdminAuditEventsPage, AdminContentPage, AdminDashboardPage, AdminGiftCatalogPage, AdminLiveStreamsPage, AdminPayoutsPage, AdminPrivacyRequestsPage, AdminSafetyReportsPage, AdminSecurityPage, AdminSubscriptionsPage, AdminUsersPage, AdminWalletAdjustmentsPage } from '@/features/admin/admin-operations-pages'
+import { PageSpinner } from '@/components/ui/spinner'
+
+function lazyPage<TName extends string, TModule extends Record<TName, ComponentType>>(
+  load: () => Promise<TModule>,
+  exportName: TName,
+) {
+  return lazy(() => load().then((module) => ({ default: module[exportName] })))
+}
+
+const LandingPage = lazyPage(() => import('@/features/marketing/landing-page'), 'LandingPage')
+const SignUpPage = lazyPage(() => import('@/features/auth/pages/signup-page'), 'SignUpPage')
+const LoginPage = lazyPage(() => import('@/features/auth/pages/login-page'), 'LoginPage')
+const VerifyContactPage = lazyPage(() => import('@/features/auth/pages/verify-contact-page'), 'VerifyContactPage')
+const ForgotPasswordPage = lazyPage(() => import('@/features/auth/pages/forgot-password-page'), 'ForgotPasswordPage')
+const ResetPasswordPage = lazyPage(() => import('@/features/auth/pages/reset-password-page'), 'ResetPasswordPage')
+const TermsPage = lazyPage(() => import('@/features/legal/terms-page'), 'TermsPage')
+const LegalPrivacyPage = lazyPage(() => import('@/features/legal/privacy-page'), 'PrivacyPage')
+const OnboardingPage = lazyPage(() => import('@/features/onboarding/pages/onboarding-page'), 'OnboardingPage')
+const DiscoverPage = lazyPage(() => import('@/features/discovery/pages/discover-page'), 'DiscoverPage')
+const ProfileDetailPage = lazyPage(() => import('@/features/discovery/pages/profile-detail-page'), 'ProfileDetailPage')
+const ChatPage = lazyPage(() => import('@/features/messages/pages/chat-page'), 'ChatPage')
+const MessagesInboxPage = lazyPage(() => import('@/features/messages/pages/messages-inbox-page'), 'MessagesInboxPage')
+const EditProfilePage = lazyPage(() => import('@/features/profile/pages/edit-profile-page'), 'EditProfilePage')
+const SettingsPage = lazyPage(() => import('@/features/settings/pages/settings-page'), 'SettingsPage')
+const VerificationPage = lazyPage(() => import('@/features/settings/pages/verification-page'), 'VerificationPage')
+const SecurityPage = lazyPage(() => import('@/features/settings/pages/security-page'), 'SecurityPage')
+const SettingsPrivacyPage = lazyPage(() => import('@/features/settings/pages/privacy-page'), 'PrivacyPage')
+const SafetyPage = lazyPage(() => import('@/features/safety/pages/safety-page'), 'SafetyPage')
+const HelpPage = lazyPage(() => import('@/features/safety/pages/help-page'), 'HelpPage')
+const BlockedPage = lazyPage(() => import('@/features/safety/pages/blocked-page'), 'BlockedPage')
+const EmergencyContactsPage = lazyPage(() => import('@/features/safety/pages/emergency-contacts-page'), 'EmergencyContactsPage')
+const StatusPage = lazyPage(() => import('@/features/status/pages/status-page'), 'StatusPage')
+const LivePage = lazyPage(() => import('@/features/livestream/pages/live-page'), 'LivePage')
+const LivestreamsPage = lazyPage(() => import('@/features/livestream/pages/livestreams-page'), 'LivestreamsPage')
+const VipPage = lazyPage(() => import('@/features/subscription/pages/vip-page'), 'VipPage')
+const WalletPage = lazyPage(() => import('@/features/wallet/pages/wallet-page'), 'WalletPage')
+const GiftShopPage = lazyPage(() => import('@/features/wallet/pages/gift-shop-page'), 'GiftShopPage')
+const RedeemGiftsPage = lazyPage(() => import('@/features/wallet/pages/redeem-gifts-page'), 'RedeemGiftsPage')
+const ReferralsPage = lazyPage(() => import('@/features/wallet/pages/referrals-page'), 'ReferralsPage')
+const PayoutPage = lazyPage(() => import('@/features/wallet/pages/payout-page'), 'PayoutPage')
+const CreditStorePage = lazyPage(() => import('@/features/wallet/pages/credit-store-page'), 'CreditStorePage')
+const AdminAccountsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAccountsPage')
+const AdminAuditPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAuditPage')
+const AdminLoginPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminLoginPage')
+const AdminMeetupDisputesPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminMeetupDisputesPage')
+const AdminReviewsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminReviewsPage')
+const AdminSafetyReviewsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminSafetyReviewsPage')
+const AdminCoinPricingPage = lazyPage(() => import('@/features/admin/pages/admin-coin-pricing-page'), 'AdminCoinPricingPage')
+const AdminAuditEventsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminAuditEventsPage')
+const AdminContentPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminContentPage')
+const AdminDashboardPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminDashboardPage')
+const AdminGiftCatalogPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminGiftCatalogPage')
+const AdminLiveStreamsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminLiveStreamsPage')
+const AdminPayoutsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminPayoutsPage')
+const AdminPrivacyRequestsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminPrivacyRequestsPage')
+const AdminSafetyReportsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminSafetyReportsPage')
+const AdminSecurityPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminSecurityPage')
+const AdminSubscriptionsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminSubscriptionsPage')
+const AdminUsersPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminUsersPage')
+const AdminWalletAdjustmentsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletAdjustmentsPage')
 
 export function AppRouter() {
   return (
+    <Suspense fallback={<PageSpinner label="Loading page" />}>
     <Routes>
       <Route element={<ShellLayout />}>
         <Route index element={<LandingPage />} />
@@ -291,5 +317,6 @@ export function AppRouter() {
         </Route>
       </Route>
     </Routes>
+    </Suspense>
   )
 }

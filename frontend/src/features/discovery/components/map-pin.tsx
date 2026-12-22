@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { MemberAvatar } from '@/components/ui/member-avatar'
 import { cn } from '@/lib/utils'
 import type { MemberProfile } from '@/lib/api/types'
+import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
 
 /**
  * Deterministic pseudo-scatter so the same profile always lands in the same spot.
@@ -26,10 +27,12 @@ export function pinPosition(id: string) {
 
 export function MapPin({ profile, highlighted }: { profile: MemberProfile; highlighted?: boolean }) {
   const { top, left } = pinPosition(profile.id)
+  const prefetchProfile = usePrefetchProfile(profile.id)
 
   return (
     <Link
       to={`/profiles/${profile.id}`}
+      {...prefetchProfile}
       className="absolute -translate-x-1/2 -translate-y-1/2"
       style={{ top, left }}
       aria-label={`View ${profile.displayName}'s profile`}

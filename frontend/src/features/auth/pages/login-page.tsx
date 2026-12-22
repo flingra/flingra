@@ -12,7 +12,8 @@ import { Button } from '@/components/ui/button'
 import { GoogleButton } from '@/components/ui/google-button'
 import { AuthPageShell } from '../components/auth-page-shell'
 import { continueWithGoogle, signIn } from '@/lib/api/auth'
-import { ApiError } from '@/lib/api/types'
+import { getOwnProfile } from '@/lib/api/profiles'
+import { ApiError, type Session } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
 const schema = z.object({
@@ -43,6 +44,20 @@ export function LoginPage() {
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({ resolver: zodResolver(schema) })
 
+  function finishSignIn(session: Session) {
+    queryClient.clear()
+    setSession(session)
+    const from = (location.state as { from?: string } | null)?.from
+    if (session.stage === 'active' && !from) {
+      void queryClient.prefetchQuery({
+        queryKey: ['own-profile'],
+        queryFn: getOwnProfile,
+        staleTime: 30_000,
+      })
+    }
+    navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
+  }
+
   async function onSubmit(values: FormValues) {
     setFormError(null)
     try {
@@ -50,10 +65,7 @@ export function LoginPage() {
         ...values,
         ...(mfaMethod === 'password' ? { mfaCode } : {}),
       })
-      queryClient.clear()
-      setSession(session)
-      const from = (location.state as { from?: string } | null)?.from
-      navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
+      finishSignIn(session)
     } catch (error) {
       if (
         error instanceof ApiError &&
@@ -70,10 +82,7 @@ export function LoginPage() {
     setGoogleLoading(true)
     try {
       const session = await continueWithGoogle(mfaMethod === 'google' ? { mfaCode } : {})
-      queryClient.clear()
-      setSession(session)
-      const from = (location.state as { from?: string } | null)?.from
-      navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
+      finishSignIn(session)
     } catch (error) {
       if (
         error instanceof ApiError &&

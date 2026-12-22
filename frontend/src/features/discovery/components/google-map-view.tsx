@@ -4,6 +4,7 @@ import { APIProvider, AdvancedMarker, Map, useAdvancedMarkerRef } from '@vis.gl/
 import { cn } from '@/lib/utils'
 import type { MemberProfile } from '@/lib/api/types'
 import { DISCOVERY_MAP_ZOOM, geoPosition, LAGOS_CENTER } from './map-utils'
+import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
 
 const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined
 const GOOGLE_MAPS_MAP_ID = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string | undefined
@@ -26,6 +27,7 @@ function GoogleProfileMarker({
   locationLabel?: string
 }) {
   const [markerRef, marker] = useAdvancedMarkerRef()
+  const prefetchProfile = usePrefetchProfile(profile.id)
   const position = geoPosition(profile)
   if (!position) return null
 
@@ -35,6 +37,7 @@ function GoogleProfileMarker({
         <DetachMarkerBeforeContentRemoval marker={marker} />
         <Link
           to={`/profiles/${profile.id}`}
+          {...prefetchProfile}
           aria-label={`View ${profile.displayName}'s profile`}
           className="relative block -translate-y-1/2 cursor-pointer select-none"
         >
