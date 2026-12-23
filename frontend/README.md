@@ -40,12 +40,12 @@ origin and have `FLINGRA_RATE_LIMIT_REDIS_URL` configured. Clients retain
 slower polling as a fallback if WebSockets or Redis are unavailable.
 
 Polling reads can be sent from a Vercel Function directly to the separate
-Render polling backend, `https://flingra-poll.pxxl.click`, without going
+Render polling backend, `https://flingra-r9e3.onrender.com`, without going
 through the main backend. The Vercel Function serves `/api/polling`, forwards
 allowlisted reads, and passes the session cookie along. Set the server-side
 Vercel environment variable `POLLING_API_URL` to the polling service's HTTPS
 base URL (no endpoint path, query, or fragment); it defaults to
-`https://flingra-poll.pxxl.click`. Local development defaults to
+`https://flingra-r9e3.onrender.com`. Local development defaults to
 `http://localhost:8000` and can override it with `VITE_API_URL`.
 
 Onboarding maps use Google Maps. Location search uses OpenStreetMap Nominatim
