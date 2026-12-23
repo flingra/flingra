@@ -298,6 +298,49 @@ def test_profile_detail_only_returns_discoverable_verified_profiles(api_client, 
     assert hidden.json()["error"]["code"] == "PROFILE_NOT_FOUND"
 
 
+def test_presence_checks_only_visible_profile_and_returns_status_and_live_stream(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    visible_id = _create_candidate(client)
+    hidden_id = _create_candidate(client, document_status="pending")
+    stream_id = uuid.uuid4().hex
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO member_statuses (id, author_id, media_url, media_kind, expires_at)
+                VALUES (:id, :author_id, '/media/status', 'image', :expires_at)
+                """
+            ),
+            {
+                "id": uuid.uuid4().hex,
+                "author_id": visible_id,
+                "expires_at": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=5),
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO live_streams (id, host_account_id, room_name, title, status)
+                VALUES (:id, :host_id, :room_name, 'Test stream', 'live')
+                """
+            ),
+            {"id": stream_id, "host_id": visible_id, "room_name": f"test-{stream_id}"},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    visible = client.get(f"/presence/{visible_id}")
+    assert visible.status_code == 200
+    assert visible.json() == {"hasStatus": True, "isLive": True, "streamId": stream_id}
+
+    hidden = client.get(f"/presence/{hidden_id}")
+    assert hidden.status_code == 404
+    assert hidden.json()["error"]["code"] == "PROFILE_NOT_FOUND"
+
+
 def test_demo_profiles_require_flag_and_are_marked(api_client, monkeypatch) -> None:
     client, _ = api_client
     _create_viewer(client, monkeypatch)

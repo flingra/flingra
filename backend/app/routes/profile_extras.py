@@ -21,6 +21,7 @@ def _visible_rows(
     account: dict[str, Any],
     db: Session,
     settings: Settings,
+    profile_id: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     _require_discovery_ready(account)
     viewer = db.execute(
@@ -40,6 +41,7 @@ def _visible_rows(
         account.account_id,
         viewer["identity"],
         settings.demo_profiles_enabled,
+        profile_id=profile_id,
     )
 
 
@@ -89,14 +91,12 @@ def get_member_presence(
     db: DbSession,
     settings: SettingsDependency,
 ) -> dict[str, str | bool | None]:
-    _require_discovery_ready(account)
     if author_id == account.account_id:
+        _require_discovery_ready(account)
         visible = True
     else:
-        visible = any(
-            str(row["id"]) == author_id
-            for row in _visible_rows(account, db, settings)
-        )
+        _, visible_rows = _visible_rows(account, db, settings, profile_id=author_id)
+        visible = bool(visible_rows)
     if not visible:
         raise ApiException("PROFILE_NOT_FOUND", "This member is unavailable.", 404)
     has_status = db.execute(

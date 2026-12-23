@@ -33,6 +33,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import {
@@ -888,7 +889,13 @@ export function DiscoverPage() {
                         index === peopleSearch.activeIndex ? 'bg-ink-50' : ''
                       }`}
                     >
-                      <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="sm" />
+                      <ProfileAvatarLink
+                        id={profile.id}
+                        name={profile.displayName}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="sm" />
+                      </ProfileAvatarLink>
                       <span className="min-w-0">
                         <span className="block truncate text-sm font-semibold text-ink-900">{profile.displayName}</span>
                         <span className="block truncate text-xs text-ink-500">@{profile.username}</span>

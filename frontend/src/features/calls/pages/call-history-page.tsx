@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Video } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { PageSpinner } from '@/components/ui/spinner'
@@ -80,7 +81,9 @@ export function CallHistoryPanel() {
 
             return (
               <article key={call.callId} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-                <Avatar name={call.participantName} src={call.participantPhoto ?? undefined} size="md" />
+                <ProfileAvatarLink id={call.participantId} name={call.participantName}>
+                  <Avatar name={call.participantName} src={call.participantPhoto ?? undefined} size="md" />
+                </ProfileAvatarLink>
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold text-ink-900">{call.participantName}</p>
                   <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-500">

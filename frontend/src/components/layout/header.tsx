@@ -42,7 +42,7 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
           </Link>
           <div className="flex items-center gap-2.5">
             <NotificationBell />
-            <AccountMenu name={profile?.displayName ?? session.maskedContact} photo={profile?.photos[0]} />
+            <AccountMenu id={session.accountId} name={profile?.displayName ?? session.maskedContact} photo={profile?.photos[0]} />
           </div>
         </div>
       </header>

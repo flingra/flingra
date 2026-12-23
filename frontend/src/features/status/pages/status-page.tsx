@@ -1,6 +1,7 @@
 import { type ChangeEvent, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
@@ -77,34 +78,55 @@ export function StatusPage() {
 
       {(canCreateStatus || myStatuses) && (
         <div className="mt-6 flex flex-col gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              myStatuses
-                ? setViewerAuthorId(accountId ?? null)
-                : canCreateStatus && fileInputRef.current?.click()
-            }
-            className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft transition-shadow hover:shadow-float"
-          >
-            <span className="relative">
-              <img
-                src={myStatuses?.authorPhoto ?? 'https://i.pravatar.cc/100?img=12'}
-                alt=""
-                className={`size-14 rounded-full object-cover ${myStatuses ? 'ring-2 ring-primary-500 ring-offset-2' : 'opacity-70'}`}
-              />
-              {canCreateStatus && (
-                <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">
-                  <Plus className="size-3.5" aria-hidden="true" />
-                </span>
-              )}
-            </span>
-            <div>
-              <p className="font-semibold text-ink-900">Your status</p>
-              <p className="text-sm text-ink-500">
-                {uploading ? 'Uploading…' : myStatuses ? 'Tap to view' : 'Add a photo or video'}
-              </p>
+          {myStatuses && accountId ? (
+            <div className="flex w-full items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft">
+              <ProfileAvatarLink id={accountId} name="your" ariaLabel="View your profile">
+                <img
+                  src={myStatuses.authorPhoto}
+                  alt=""
+                  className="size-14 rounded-full object-cover ring-2 ring-primary-500 ring-offset-2"
+                />
+                {canCreateStatus && (
+                  <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">
+                    <Plus className="size-3.5" aria-hidden="true" />
+                  </span>
+                )}
+              </ProfileAvatarLink>
+              <button
+                type="button"
+                onClick={() => setViewerAuthorId(accountId)}
+                className="flex min-h-14 flex-1 cursor-pointer flex-col justify-center text-left"
+              >
+                <span className="font-semibold text-ink-900">Your status</span>
+                <span className="text-sm text-ink-500">{uploading ? 'Uploading…' : 'Tap to view'}</span>
+              </button>
             </div>
-          </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => canCreateStatus && fileInputRef.current?.click()}
+              className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft transition-shadow hover:shadow-float"
+            >
+              <span className="relative">
+                <img
+                  src="https://i.pravatar.cc/100?img=12"
+                  alt=""
+                  className="size-14 rounded-full object-cover opacity-70"
+                />
+                {canCreateStatus && (
+                  <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">
+                    <Plus className="size-3.5" aria-hidden="true" />
+                  </span>
+                )}
+              </span>
+              <span>
+                <span className="block font-semibold text-ink-900">Your status</span>
+                <span className="block text-sm text-ink-500">
+                  {uploading ? 'Uploading…' : 'Add a photo or video'}
+                </span>
+              </span>
+            </button>
+          )}
           {canCreateStatus && (
             <input ref={fileInputRef} type="file" accept="image/*,video/*" className="sr-only" onChange={handleUpload} disabled={uploading} />
           )}
@@ -120,15 +142,18 @@ export function StatusPage() {
           <p className="mb-2 text-sm font-medium text-ink-500">Near you</p>
           <div className="flex gap-4 overflow-x-auto pb-2">
             {otherStatuses.map((group) => (
-              <button
-                key={group.authorId}
-                type="button"
-                onClick={() => setViewerAuthorId(group.authorId)}
-                className="flex shrink-0 cursor-pointer flex-col items-center gap-1.5"
-              >
-                <MemberAvatar id={group.authorId} name={group.authorName} photo={group.authorPhoto} size="lg" />
-                <span className="max-w-16 truncate text-xs font-medium text-ink-700">{group.authorName}</span>
-              </button>
+              <div key={group.authorId} className="flex shrink-0 flex-col items-center gap-1.5">
+                <ProfileAvatarLink id={group.authorId} name={group.authorName}>
+                  <MemberAvatar id={group.authorId} name={group.authorName} photo={group.authorPhoto} size="lg" />
+                </ProfileAvatarLink>
+                <button
+                  type="button"
+                  onClick={() => setViewerAuthorId(group.authorId)}
+                  className="max-w-16 cursor-pointer truncate text-xs font-medium text-ink-700"
+                >
+                  {group.authorName}
+                </button>
+              </div>
             ))}
           </div>
         </div>

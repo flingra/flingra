@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Phone, PhoneOff, Video as VideoIcon } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useToast } from '@/components/ui/toast'
 import { useSessionStore } from '@/lib/stores/session-store'
 import { acceptCall, declineCall, listIncomingCalls } from '@/lib/api/calls'
@@ -101,12 +102,14 @@ export function IncomingCallListener() {
           <div className="mt-auto mb-8 flex flex-col items-center">
             <div className="relative mb-5">
               <div className="absolute inset-[-18px] rounded-full border border-white/15 animate-pulse" />
-              <Avatar
-                name={ringingCall.callerName}
-                src={ringingCall.callerPhoto ?? undefined}
-                size="xl"
-                className="size-32 border-4 border-white/25 text-2xl shadow-float"
-              />
+              <ProfileAvatarLink id={ringingCall.callerId} name={ringingCall.callerName}>
+                <Avatar
+                  name={ringingCall.callerName}
+                  src={ringingCall.callerPhoto ?? undefined}
+                  size="xl"
+                  className="size-32 border-4 border-white/25 text-2xl shadow-float"
+                />
+              </ProfileAvatarLink>
             </div>
             <p className="text-center text-[28px] font-bold leading-tight">{ringingCall.callerName}</p>
             <p className="mt-2 text-sm font-medium text-white/65">

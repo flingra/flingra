@@ -3,6 +3,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, MessageCircle, Search, ShieldCheck, Sparkles } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { PageSpinner } from '@/components/ui/spinner'
@@ -152,7 +153,9 @@ export function MessagesInboxPage() {
 
                   return (
                     <article key={request.id} className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-5">
-                      <Avatar name={request.senderName} src={request.senderPhoto} size="lg" />
+                      <ProfileAvatarLink id={request.senderId} name={request.senderName}>
+                        <Avatar name={request.senderName} src={request.senderPhoto} size="lg" />
+                      </ProfileAvatarLink>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-start justify-between gap-3">
                           <p className="text-sm font-bold text-ink-900">
@@ -221,24 +224,30 @@ export function MessagesInboxPage() {
               <div className="divide-y divide-ink-100 overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-soft">
                 {filteredThreads.length > 0 ? (
                   filteredThreads.map((thread) => (
-                    <Link
+                    <div
                       key={thread.id}
-                      to={`/messages/${encodeURIComponent(thread.id)}`}
-                      aria-label={`Open conversation with ${thread.otherName}`}
-                      className="group flex min-h-20 items-center gap-3 px-4 py-4 transition-colors hover:bg-primary-50/50 focus-visible:bg-primary-50/50 focus-visible:outline-none sm:gap-4 sm:px-5"
+                      className="group flex min-h-20 items-center gap-3 px-4 py-4 transition-colors hover:bg-primary-50/50 sm:gap-4 sm:px-5"
                     >
-                      <Avatar name={thread.otherName} src={thread.otherPhoto} size="lg" />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center justify-between gap-3">
-                          <span className="truncate text-sm font-bold text-ink-900">{thread.otherName}</span>
-                          <span className="shrink-0 text-xs text-ink-400">{formatThreadDate(thread.lastMessageAt)}</span>
+                      <ProfileAvatarLink id={thread.otherId} name={thread.otherName}>
+                        <Avatar name={thread.otherName} src={thread.otherPhoto} size="lg" />
+                      </ProfileAvatarLink>
+                      <Link
+                        to={`/messages/${encodeURIComponent(thread.id)}`}
+                        aria-label={`Open conversation with ${thread.otherName}`}
+                        className="flex min-w-0 flex-1 items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-3">
+                            <span className="truncate text-sm font-bold text-ink-900">{thread.otherName}</span>
+                            <span className="shrink-0 text-xs text-ink-400">{formatThreadDate(thread.lastMessageAt)}</span>
+                          </span>
+                          <span className="mt-1 block truncate text-sm text-ink-500">
+                            {thread.lastMessage || 'Conversation started'}
+                          </span>
                         </span>
-                        <span className="mt-1 block truncate text-sm text-ink-500">
-                          {thread.lastMessage || 'Conversation started'}
-                        </span>
-                      </span>
-                      <ArrowRight className="size-4 shrink-0 text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-primary-500" aria-hidden="true" />
-                    </Link>
+                        <ArrowRight className="size-4 shrink-0 text-ink-300 transition group-hover:translate-x-0.5 group-hover:text-primary-500" aria-hidden="true" />
+                      </Link>
+                    </div>
                   ))
                 ) : (
                   <p className="px-5 py-8 text-center text-sm text-ink-500">

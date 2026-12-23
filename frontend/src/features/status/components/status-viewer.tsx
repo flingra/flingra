@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useFocusTrap } from '@/lib/use-focus-trap'
 import type { Status } from '@/lib/api/types'
 
@@ -66,7 +67,9 @@ export function StatusViewer({
       </div>
 
       <div className="absolute left-3 right-3 top-7 z-10 flex items-center gap-2.5">
-        <img src={current.authorPhoto} alt="" className="size-9 rounded-full border-2 border-white object-cover" />
+        <ProfileAvatarLink id={current.authorId} name={current.authorName}>
+          <img src={current.authorPhoto} alt="" className="size-9 rounded-full border-2 border-white object-cover" />
+        </ProfileAvatarLink>
         <span className="font-semibold text-white drop-shadow-sm">{current.authorName}</span>
         <button
           type="button"

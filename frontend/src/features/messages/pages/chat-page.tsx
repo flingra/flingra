@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
@@ -203,23 +204,27 @@ export function ChatPage() {
             {threads?.map((item) => {
               const selected = item.id === thread.id
               return (
-                <Link
+                <div
                   key={item.id}
-                  to={`/messages/${encodeURIComponent(item.id)}`}
-                  aria-current={selected ? 'page' : undefined}
                   className={cn(
                     'mb-1 flex items-center gap-3 rounded-2xl px-3 py-3 transition-colors',
                     selected ? 'bg-primary-50' : 'hover:bg-ink-50',
                   )}
                 >
-                  <Avatar name={item.otherName} src={item.otherPhoto} size="md" />
-                  <span className="min-w-0 flex-1">
+                  <ProfileAvatarLink id={item.otherId} name={item.otherName}>
+                    <Avatar name={item.otherName} src={item.otherPhoto} size="md" />
+                  </ProfileAvatarLink>
+                  <Link
+                    to={`/messages/${encodeURIComponent(item.id)}`}
+                    aria-current={selected ? 'page' : undefined}
+                    className="min-w-0 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+                  >
                     <span className="block truncate text-sm font-bold text-ink-900">{item.otherName}</span>
                     <span className="mt-0.5 block truncate text-xs text-ink-500">
                       {item.lastMessage || 'Conversation started'}
                     </span>
-                  </span>
-                </Link>
+                  </Link>
+                </div>
               )
             })}
             {!threads?.length && (
@@ -244,7 +249,9 @@ export function ChatPage() {
             >
               <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
-            <Avatar name={thread.otherName} src={thread.otherPhoto} size="md" />
+            <ProfileAvatarLink id={thread.otherId} name={thread.otherName}>
+              <Avatar name={thread.otherName} src={thread.otherPhoto} size="md" />
+            </ProfileAvatarLink>
             <div className="min-w-0 flex-1">
               <h2 className="truncate text-sm font-bold text-ink-900 sm:text-base">{thread.otherName}</h2>
               <p className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-500">
@@ -264,7 +271,9 @@ export function ChatPage() {
             <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-3">
         {messages.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-8 text-center">
-            <Avatar name={thread.otherName} src={thread.otherPhoto} size="lg" />
+            <ProfileAvatarLink id={thread.otherId} name={thread.otherName}>
+              <Avatar name={thread.otherName} src={thread.otherPhoto} size="lg" />
+            </ProfileAvatarLink>
             <div>
               <p className="font-bold text-ink-900">You’re at the start of something.</p>
               <p className="mt-1 text-sm text-ink-500">Say hi to {thread.otherName} and get the conversation going.</p>

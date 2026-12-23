@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronDown, Crown, LifeBuoy, LogOut, Settings, User } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useSignOut } from '@/lib/hooks/use-sign-out'
 
-export function AccountMenu({ name, photo }: { name: string; photo?: string }) {
+export function AccountMenu({ id, name, photo }: { id: string; name: string; photo?: string }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const { isSigningOut, signOutAndRedirect } = useSignOut()
@@ -31,17 +32,21 @@ export function AccountMenu({ name, photo }: { name: string; photo?: string }) {
 
   return (
     <div className="relative" ref={containerRef}>
-      <button
-        type="button"
-        onClick={() => setOpen((current) => !current)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="Account menu"
-        className="flex cursor-pointer items-center gap-2 rounded-full border border-ink-100 py-1 pl-1 pr-2.5 shadow-soft transition-shadow hover:shadow-float"
-      >
-        <Avatar name={name} src={photo} size="sm" />
-        <ChevronDown className="size-4 text-ink-400" aria-hidden="true" />
-      </button>
+      <div className="flex items-center gap-1 rounded-full border border-ink-100 py-1 pl-1 pr-1.5 shadow-soft transition-shadow hover:shadow-float">
+        <ProfileAvatarLink id={id} name={name} onClick={() => setOpen(false)}>
+          <Avatar name={name} src={photo} size="sm" />
+        </ProfileAvatarLink>
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="Account menu"
+          className="flex size-7 cursor-pointer items-center justify-center rounded-full hover:bg-ink-50"
+        >
+          <ChevronDown className="size-4 text-ink-400" aria-hidden="true" />
+        </button>
+      </div>
       {open && (
         <div
           role="menu"

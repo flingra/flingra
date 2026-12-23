@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
 import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
@@ -39,7 +40,9 @@ export function BlockedPage() {
           <ul className="flex flex-col gap-3">
             {data.map((account) => (
               <li key={account.id} className="flex items-center gap-4 rounded-2xl border border-ink-100 bg-white p-4">
-                <Avatar name={account.displayName} src={account.photo ?? undefined} />
+                <ProfileAvatarLink id={account.id} name={account.displayName}>
+                  <Avatar name={account.displayName} src={account.photo ?? undefined} />
+                </ProfileAvatarLink>
                 <span className="flex-1 font-semibold text-ink-900">{account.displayName}</span>
                 <Button
                   variant="outline"

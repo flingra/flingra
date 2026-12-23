@@ -11,6 +11,7 @@ import type {
 import { Gift, Loader2, PhoneCall, RefreshCcw, UserPlus, X } from 'lucide-react'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
 import { useSessionStore } from '@/lib/stores/session-store'
@@ -428,7 +429,9 @@ export function LivePage() {
 
       {/* Top bar */}
       <div className="relative z-10 flex items-center gap-3 p-4">
-        <img src={stream.hostPhoto} alt="" className="size-10 rounded-full border-2 border-white/70 object-cover" />
+        <ProfileAvatarLink id={stream.hostId} name={stream.hostName}>
+          <img src={stream.hostPhoto} alt="" className="size-10 rounded-full border-2 border-white/70 object-cover" />
+        </ProfileAvatarLink>
         <div className="min-w-0 flex-1">
           <p className="truncate font-bold">{stream.title}</p>
           <p className="text-xs text-white/70">{stream.hostName} is live</p>

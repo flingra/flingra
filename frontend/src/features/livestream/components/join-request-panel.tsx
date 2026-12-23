@@ -1,4 +1,5 @@
 import { Check, X } from 'lucide-react'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import type { JoinRequest } from '@/lib/api/types'
 
 export function JoinRequestPanel({
@@ -14,7 +15,9 @@ export function JoinRequestPanel({
     <div className="absolute left-1/2 top-20 z-20 flex w-full max-w-xs -translate-x-1/2 flex-col gap-2 px-3">
       {requests.map((request) => (
         <div key={request.id} className="flex items-center gap-3 rounded-2xl bg-white p-3 shadow-float">
-          <img src={request.requesterPhoto} alt="" className="size-10 shrink-0 rounded-full object-cover" />
+          <ProfileAvatarLink id={request.requesterId} name={request.requesterName}>
+            <img src={request.requesterPhoto} alt="" className="size-10 rounded-full object-cover" />
+          </ProfileAvatarLink>
           <p className="flex-1 text-sm text-ink-900">
             <span className="font-semibold">{request.requesterName}</span> wants to join
           </p>

@@ -1,3 +1,5 @@
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
+
 interface Viewer {
   id: string
   name: string
@@ -10,7 +12,9 @@ export function ViewerStrip({ viewers, count }: { viewers: Viewer[]; count: numb
     <div className="flex items-center gap-1.5">
       <div className="flex -space-x-2">
         {viewers.slice(0, 5).map((viewer) => (
-          <img key={viewer.id} src={viewer.photo} alt={viewer.name} title={viewer.name} className="size-6 rounded-full border border-white object-cover" />
+          <ProfileAvatarLink key={viewer.id} id={viewer.id} name={viewer.name}>
+            <img src={viewer.photo} alt="" title={viewer.name} className="size-6 rounded-full border border-white object-cover" />
+          </ProfileAvatarLink>
         ))}
       </div>
       <span className="text-[11px] font-medium text-white/90">{count} watching</span>

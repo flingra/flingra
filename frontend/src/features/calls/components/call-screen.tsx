@@ -12,6 +12,7 @@ import type {
 } from 'agora-rtc-sdk-ng'
 import { Coins, Gift, HeartHandshake, Loader2, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff, Volume2, VolumeX } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
+import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field } from '@/components/ui/field'
@@ -524,7 +525,9 @@ export function CallScreen({
           <div className="relative mb-7">
             <div className="absolute inset-[-28px] rounded-full border border-primary-300/20 animate-pulse" />
             <div className="absolute inset-[-14px] rounded-full border border-white/10" />
-            <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-36 border-4 border-white/20 text-3xl shadow-float" />
+            <ProfileAvatarLink id={profile.id} name={profile.displayName}>
+              <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-36 border-4 border-white/20 text-3xl shadow-float" />
+            </ProfileAvatarLink>
           </div>
           <p className="text-2xl font-bold sm:text-3xl">{profile.displayName}</p>
           <p className="mt-2 text-sm font-medium text-white/65">
@@ -535,7 +538,9 @@ export function CallScreen({
 
       {mode === 'video' && !remoteVideoTrack && (
         <div className="absolute left-1/2 top-[42%] z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center text-center">
-          <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-28 border-4 border-white/20 text-2xl shadow-float" />
+          <ProfileAvatarLink id={profile.id} name={profile.displayName}>
+            <Avatar name={profile.displayName} src={profile.photos[0]} size="xl" className="size-28 border-4 border-white/20 text-2xl shadow-float" />
+          </ProfileAvatarLink>
           <p className="mt-5 text-2xl font-bold">{profile.displayName}</p>
           <p className="mt-2 text-sm font-medium text-white/65">
             {connected ? 'Live' : status === 'connecting' ? 'Setting up your call…' : 'Ringing…'}
