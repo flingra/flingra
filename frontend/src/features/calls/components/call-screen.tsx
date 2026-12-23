@@ -19,6 +19,7 @@ import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useFocusTrap } from '@/lib/use-focus-trap'
 import { useToast } from '@/components/ui/toast'
+import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
 import { getOwnProfile } from '@/lib/api/profiles'
 import { getOwnedGifts, spendOwnedGift } from '@/lib/api/wallet'
 import {
@@ -85,13 +86,14 @@ export function CallScreen({
   const remoteVideoTrackRef = useRef<IRemoteVideoTrack | null>(null)
   const localVideoRef = useRef<HTMLDivElement>(null)
   const remoteVideoRef = useRef<HTMLDivElement>(null)
+  const realtimePollingInterval = useRealtimeFallbackRefetchInterval(45_000)
 
   // Authoritative call status lives on the backend — this is the one source of
   // truth for ringing → active → declined/ended, not local component state.
   const { data: call } = useQuery({
     queryKey: ['call', callId],
     queryFn: () => getCall(callId),
-    refetchInterval: 15000,
+    refetchInterval: realtimePollingInterval,
     refetchIntervalInBackground: false,
   })
   const status = call?.status

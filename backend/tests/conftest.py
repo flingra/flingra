@@ -14,6 +14,8 @@ from app.main import create_app
 class TestObjectStorage:
     def __init__(self) -> None:
         self.objects: dict[str, tuple[bytes, str]] = {}
+        self.video_resources: dict[str, dict[str, object]] = {}
+        self.signed_upload_keys: list[str] = []
 
     def put(self, key: str, body: bytes, content_type: str) -> None:
         self.objects[key] = (body, content_type)
@@ -23,6 +25,26 @@ class TestObjectStorage:
 
     def get_url(self, key: str, content_type: str = "image/jpeg") -> str:
         return f"https://storage.example.test/{key}"
+
+    def create_signed_video_upload(
+        self,
+        key: str,
+        _content_type: str,
+    ) -> dict[str, object]:
+        self.signed_upload_keys.append(key)
+        return {
+            "uploadUrl": "https://api.cloudinary.com/v1_1/test-cloud/video/upload",
+            "apiKey": "test-api-key",
+            "signature": "test-signature",
+            "params": {
+                "public_id": key,
+                "type": "authenticated",
+                "upload_preset": "test-video-preset",
+            },
+        }
+
+    def get_video_resource(self, key: str) -> dict[str, object]:
+        return self.video_resources[key]
 
 
 @pytest.fixture
@@ -107,7 +129,18 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE media_objects (
                 id TEXT PRIMARY KEY, account_id TEXT NOT NULL, purpose TEXT NOT NULL,
                 object_key TEXT UNIQUE NOT NULL, content_type TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL, sha256 TEXT,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE media_upload_intents (
+                id TEXT PRIMARY KEY, account_id TEXT NOT NULL, purpose TEXT NOT NULL,
+                object_key TEXT UNIQUE NOT NULL, content_type TEXT NOT NULL,
+                expected_size_bytes INTEGER NOT NULL, max_size_bytes INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending', expires_at DATETIME NOT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """

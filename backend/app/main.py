@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyTimeoutError
 
 from app.config import Settings, get_settings
 from app.database import check_database, get_engine
@@ -208,6 +208,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "error": {
                     "code": "INVALID_REQUEST",
                     "message": details or "The request is invalid.",
+                }
+            },
+        )
+
+    @application.exception_handler(SQLAlchemyTimeoutError)
+    async def database_pool_timeout_handler(
+        _: Request, exc: SQLAlchemyTimeoutError
+    ) -> JSONResponse:
+        logger.warning("Database connection pool is exhausted: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "1"},
+            content={
+                "error": {
+                    "code": "SERVICE_UNAVAILABLE",
+                    "message": "The database is busy. Please retry shortly.",
                 }
             },
         )

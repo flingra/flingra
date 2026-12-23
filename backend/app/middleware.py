@@ -38,6 +38,8 @@ SENSITIVE_ROUTE_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("POST", "/webhooks/dojah"): (120, 60),
     ("POST", "/webhooks/paystack"): (120, 60),
     ("POST", "/media/videos"): (20, 60 * 60),
+    ("POST", "/media/direct-uploads"): (20, 60 * 60),
+    ("POST", "/media/direct-uploads/{media_id}/complete"): (40, 60 * 60),
     ("POST", "/chat/attachments"): (30, 60 * 60),
     ("POST", "/chat/interests"): (60, 60 * 60),
     ("POST", "/calls"): (20, 60 * 60),
@@ -255,6 +257,9 @@ class RedisRateLimitMiddleware:
         if limits is None and route[0] == "POST" and route[1].startswith("/live-streams/") and route[1].endswith("/token"):
             limits = (30, 60 * 60)
             route_key = "/live-streams/{stream_id}/token"
+        if limits is None and route[0] == "POST" and route[1].startswith("/media/direct-uploads/") and route[1].endswith("/complete"):
+            limits = (40, 60 * 60)
+            route_key = "/media/direct-uploads/{media_id}/complete"
         if limits is None and route[1].startswith("/calls/"):
             call_action = route[1].rsplit("/", 1)[-1]
             if route[0] == "POST" and call_action in {

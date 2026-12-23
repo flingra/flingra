@@ -1,7 +1,8 @@
-import { type ChangeEvent, useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { BadgeCheck, Clock, ExternalLink, FileText, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { Card } from '@/components/ui/card'
+import { MediaUploadOverlay } from '@/components/ui/media-upload-overlay'
 import { Select } from '@/components/ui/select'
 import { PageSpinner } from '@/components/ui/spinner'
 import { useToast } from '@/components/ui/toast'
@@ -50,8 +51,16 @@ export function VerificationPage() {
 
   const [documentType, setDocumentType] = useState<VerificationDocumentType>('NIN')
   const [uploading, setUploading] = useState(false)
+  const [documentPreview, setDocumentPreview] = useState<string | null>(null)
+  const [documentUploadFailed, setDocumentUploadFailed] = useState(false)
+  const localDocumentUrls = useRef(new Set<string>())
   const [startingDojah, setStartingDojah] = useState(false)
   const [dojahConsent, setDojahConsent] = useState(false)
+
+  useEffect(() => () => {
+    localDocumentUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localDocumentUrls.current.clear()
+  }, [])
 
   useEffect(() => {
     if (profile?.documentType) setDocumentType(profile.documentType)
@@ -74,9 +83,20 @@ export function VerificationPage() {
   async function handleDocumentUpload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     if (!file) return
+    if (documentPreview) {
+      URL.revokeObjectURL(documentPreview)
+      localDocumentUrls.current.delete(documentPreview)
+    }
+    const previewUrl = URL.createObjectURL(file)
+    localDocumentUrls.current.add(previewUrl)
+    setDocumentPreview(previewUrl)
+    setDocumentUploadFailed(false)
     setUploading(true)
     try {
       await uploadIdentityDocument(file, documentType)
+      setDocumentPreview(null)
+      URL.revokeObjectURL(previewUrl)
+      localDocumentUrls.current.delete(previewUrl)
       await queryClient.invalidateQueries({ queryKey: ['own-profile'] })
       await queryClient.invalidateQueries({ queryKey: ['dojah-verification-status'] })
       showToast({
@@ -85,6 +105,7 @@ export function VerificationPage() {
         variant: 'success',
       })
     } catch (error) {
+      setDocumentUploadFailed(true)
       showToast({
         title: 'Could not submit document',
         description: error instanceof Error ? error.message : 'Check your connection and try again.',
@@ -216,9 +237,18 @@ export function VerificationPage() {
               Dojah verification is available for NIN and BVN. Use manual review for a voter&apos;s card.
             </p>
           )}
+          {documentPreview && (
+            <MediaUploadOverlay
+              state={uploading ? 'uploading' : documentUploadFailed ? 'failed' : null}
+              label="identity document"
+              className="mt-3 overflow-hidden rounded-xl border border-ink-100"
+            >
+              <img src={documentPreview} alt="Selected identity document" className="max-h-64 w-full object-contain" />
+            </MediaUploadOverlay>
+          )}
           <label className="flex cursor-pointer items-center justify-center gap-2 rounded-full border-2 border-dashed border-ink-200 px-4 py-6 text-sm font-semibold text-ink-500 hover:border-ink-300">
             <FileText className="size-4" aria-hidden="true" />
-            {uploading ? 'Uploading…' : profile.documentVerification && profile.documentVerification !== 'unverified' ? 'Resubmit document' : 'Upload document'}
+            {profile.documentVerification && profile.documentVerification !== 'unverified' ? 'Resubmit document' : 'Upload document'}
             <input type="file" accept="image/*" className="sr-only" onChange={handleDocumentUpload} disabled={uploading} />
           </label>
         </div>

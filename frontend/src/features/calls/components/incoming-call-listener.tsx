@@ -9,6 +9,7 @@ import { acceptCall, declineCall, listIncomingCalls } from '@/lib/api/calls'
 import { ApiError } from '@/lib/api/types'
 import { CallScreen, type CallParticipant } from './call-screen'
 import { startRingingTone } from '@/lib/ringtone'
+import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
 
 /**
  * Surfaces a real incoming call from the backend (`GET /calls/incoming`) as a private
@@ -21,12 +22,13 @@ export function IncomingCallListener() {
   const { showToast } = useToast()
   const [activeCall, setActiveCall] = useState<{ callId: string; mode: 'video' | 'voice'; profile: CallParticipant } | null>(null)
   const [responding, setResponding] = useState(false)
+  const realtimePollingInterval = useRealtimeFallbackRefetchInterval(60_000)
 
   const { data: incoming = [] } = useQuery({
     queryKey: ['incoming-calls'],
     queryFn: listIncomingCalls,
     enabled: signedIn && !activeCall,
-    refetchInterval: 30000,
+    refetchInterval: realtimePollingInterval,
     refetchIntervalInBackground: false,
   })
   const ringingCall = incoming.find((call) => call.status === 'ringing')

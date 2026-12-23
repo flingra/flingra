@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -202,6 +203,330 @@ def _response(media_id: str, size_bytes: int, content_type: str = "image/jpeg") 
         content_type=content_type,
         size_bytes=size_bytes,
     )
+
+
+class DirectVideoUploadIntentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: Literal["profile", "post", "status"]
+    content_type: Literal["video/mp4", "video/webm"] = Field(alias="contentType")
+    size_bytes: int = Field(alias="sizeBytes", ge=1)
+
+
+def _require_direct_video_permission(
+    account: CurrentAccount,
+    db: Session,
+    purpose: Literal["profile-video", "post-video", "status-media"],
+) -> None:
+    if not account["email_verified"]:
+        raise ApiException("CONTACT_NOT_VERIFIED", "Verify your contact before uploading media.", 403)
+    if not account["onboarding_complete"]:
+        raise ApiException("ONBOARDING_REQUIRED", "Complete onboarding before uploading a video.", 403)
+    profile = db.execute(
+        text(
+            """
+            SELECT a.gender, p.moderation_status, p.document_verification
+            FROM profiles p JOIN accounts a ON a.id = p.account_id
+            WHERE p.account_id = :account_id
+            """
+        ),
+        {"account_id": account.account_id},
+    ).mappings().first()
+    if profile is None:
+        raise ApiException("NO_PROFILE", "Finish onboarding before uploading a video.", 404)
+    if profile["gender"] != "woman":
+        raise ApiException("CONTENT_CREATION_RESTRICTED", "Only women can upload videos.", 403)
+    if profile["moderation_status"] != "approved":
+        raise ApiException("PROFILE_NOT_APPROVED", "Your profile must be approved before uploading a video.", 403)
+    if purpose == "status-media" and profile["document_verification"] != "verified":
+        raise ApiException(
+            "IDENTITY_VERIFICATION_REQUIRED",
+            "Identity verification must be approved before using this feature.",
+            403,
+        )
+
+
+def _direct_upload_event_type(purpose: str) -> str:
+    return {
+        "profile-video": "media.profile_video.uploaded",
+        "post-video": "media.post_video.uploaded",
+        "status-media": "media.status.uploaded",
+    }[purpose]
+
+
+def _cleanup_abandoned_direct_uploads(
+    db: Session,
+    storage: ObjectStorage,
+    now: datetime,
+) -> None:
+    expired = db.execute(
+        text(
+            """
+            SELECT id, object_key, content_type
+            FROM media_upload_intents
+            WHERE expires_at <= :cleanup_before
+            ORDER BY expires_at
+            LIMIT 25
+            """
+        ),
+        {"cleanup_before": now - timedelta(hours=2)},
+    ).mappings()
+    for intent in expired:
+        try:
+            storage.delete(str(intent["object_key"]), str(intent["content_type"]))
+        except ServiceUnavailable:
+            logger.warning("Could not clean up an abandoned direct media upload.")
+            continue
+        db.execute(
+            text("DELETE FROM media_upload_intents WHERE id = :id"),
+            {"id": intent["id"]},
+        )
+    db.commit()
+
+
+@router.post(
+    "/direct-uploads",
+    status_code=201,
+    dependencies=[Depends(require_csrf)],
+)
+def create_direct_video_upload(
+    body: DirectVideoUploadIntentRequest,
+    account: CurrentAccount,
+    db: DbSession,
+    storage: StorageDependency,
+    settings: SettingsDependency,
+) -> dict[str, object]:
+    media_purpose = {
+        "profile": "profile-video",
+        "post": "post-video",
+        "status": "status-media",
+    }[body.purpose]
+    _require_direct_video_permission(account, db, media_purpose)
+    max_bytes = settings.video_upload_max_bytes
+    if body.size_bytes > max_bytes:
+        raise ApiException("UPLOAD_TOO_LARGE", "The uploaded video exceeds the size limit.", 413)
+
+    media_id = uuid.uuid4().hex
+    object_key = f"accounts/{account.account_id}/{media_purpose}/{media_id}"
+    now = datetime.now(UTC).replace(tzinfo=None)
+    expires_at = now + timedelta(minutes=20)
+    _cleanup_abandoned_direct_uploads(db, storage, now)
+    signed_upload = storage.create_signed_video_upload(
+        object_key,
+        body.content_type,
+    )
+    db.execute(
+        text(
+            """
+            INSERT INTO media_upload_intents (
+                id, account_id, purpose, object_key, content_type,
+                expected_size_bytes, max_size_bytes, status, expires_at
+            )
+            VALUES (
+                :id, :account_id, :purpose, :object_key, :content_type,
+                :expected_size_bytes, :max_size_bytes, 'pending', :expires_at
+            )
+            """
+        ),
+        {
+            "id": media_id,
+            "account_id": account.account_id,
+            "purpose": media_purpose,
+            "object_key": object_key,
+            "content_type": body.content_type,
+            "expected_size_bytes": body.size_bytes,
+            "max_size_bytes": max_bytes,
+            "expires_at": expires_at,
+        },
+    )
+    db.commit()
+    return {"mediaId": media_id, **signed_upload, "expiresAt": expires_at}
+
+
+@router.post(
+    "/direct-uploads/{media_id}/complete",
+    status_code=201,
+    dependencies=[Depends(require_csrf)],
+)
+def complete_direct_video_upload(
+    media_id: str,
+    request: Request,
+    account: CurrentAccount,
+    db: DbSession,
+    storage: StorageDependency,
+) -> MediaUploadResponse | StatusResponse:
+    if len(media_id) != 32 or any(character not in "0123456789abcdef" for character in media_id):
+        raise ApiException("UPLOAD_NOT_FOUND", "This upload is unavailable or has expired.", 404)
+    intent = db.execute(
+        text(
+            """
+            SELECT purpose, object_key, content_type, expected_size_bytes,
+                   max_size_bytes, status
+            FROM media_upload_intents
+            WHERE id = :id AND account_id = :account_id AND expires_at > :now
+            """
+        ),
+        {
+            "id": media_id,
+            "account_id": account.account_id,
+            "now": datetime.now(UTC).replace(tzinfo=None),
+        },
+    ).mappings().first()
+    if intent is None:
+        raise ApiException("UPLOAD_NOT_FOUND", "This upload is unavailable or has expired.", 404)
+    if intent["status"] != "pending":
+        raise ApiException("UPLOAD_IN_PROGRESS", "This upload is already being finalized.", 409)
+    purpose = str(intent["purpose"])
+    _require_direct_video_permission(account, db, purpose)  # Recheck ownership eligibility at finalization.
+    claimed = db.execute(
+        text(
+            """
+            UPDATE media_upload_intents SET status = 'processing'
+            WHERE id = :id AND account_id = :account_id
+              AND status = 'pending' AND expires_at > :now
+            """
+        ),
+        {
+            "id": media_id,
+            "account_id": account.account_id,
+            "now": datetime.now(UTC).replace(tzinfo=None),
+        },
+    )
+    db.commit()
+    if claimed.rowcount != 1:
+        raise ApiException("UPLOAD_IN_PROGRESS", "This upload is already being finalized.", 409)
+
+    try:
+        resource = storage.get_video_resource(str(intent["object_key"]))
+    except ServiceUnavailable:
+        db.execute(
+            text("UPDATE media_upload_intents SET status = 'pending' WHERE id = :id"),
+            {"id": media_id},
+        )
+        db.commit()
+        raise
+
+    actual_format = str(resource.get("format") or "").lower()
+    actual_content_type = {"mp4": "video/mp4", "webm": "video/webm"}.get(actual_format)
+    actual_size = resource.get("bytes")
+    resource_is_valid = (
+        resource.get("public_id") == intent["object_key"]
+        and resource.get("resource_type") == "video"
+        and resource.get("type") == "authenticated"
+        and actual_content_type == intent["content_type"]
+        and type(actual_size) is int
+        and actual_size == intent["expected_size_bytes"]
+        and 0 < actual_size <= intent["max_size_bytes"]
+    )
+    if not resource_is_valid:
+        removed = False
+        try:
+            storage.delete(str(intent["object_key"]), str(intent["content_type"]))
+            removed = True
+        except ServiceUnavailable:
+            logger.warning("Could not remove a rejected direct media upload.")
+        if removed:
+            db.execute(text("DELETE FROM media_upload_intents WHERE id = :id"), {"id": media_id})
+        else:
+            db.execute(
+                text("UPDATE media_upload_intents SET status = 'pending' WHERE id = :id"),
+                {"id": media_id},
+            )
+        db.commit()
+        raise ApiException(
+            "INVALID_UPLOADED_MEDIA",
+            "The uploaded video did not match its signed upload request.",
+            400,
+        )
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    status_response: StatusResponse | None = None
+    try:
+        if purpose == "status-media":
+            profile = db.execute(
+                text("SELECT display_name, photos FROM profiles WHERE account_id = :account_id"),
+                {"account_id": account.account_id},
+            ).mappings().first()
+            if profile is None:
+                raise ApiException("NO_PROFILE", "Finish onboarding before posting a status.", 404)
+            status_id = uuid.uuid4().hex
+            db.execute(
+                text(
+                    """
+                    INSERT INTO member_statuses (
+                        id, author_id, media_url, media_kind, created_at, expires_at
+                    )
+                    VALUES (
+                        :id, :author_id, :media_url, 'video', :created_at, :expires_at
+                    )
+                    """
+                ),
+                {
+                    "id": status_id,
+                    "author_id": account.account_id,
+                    "media_url": f"/media/{media_id}",
+                    "created_at": now,
+                    "expires_at": now + timedelta(hours=24),
+                },
+            )
+            photos = (
+                json.loads(profile["photos"])
+                if isinstance(profile["photos"], str)
+                else profile["photos"]
+            )
+            status_response = StatusResponse(
+                id=status_id,
+                author_id=account.account_id,
+                author_name=profile["display_name"],
+                author_photo=photos[0] if photos else "",
+                media=f"/media/{media_id}",
+                kind="video",
+                created_at=now,
+            )
+        db.execute(
+            text(
+                """
+                INSERT INTO media_objects (
+                    id, account_id, purpose, object_key, content_type, size_bytes, sha256
+                )
+                VALUES (
+                    :id, :account_id, :purpose, :object_key, :content_type, :size_bytes, NULL
+                )
+                """
+            ),
+            {
+                "id": media_id,
+                "account_id": account.account_id,
+                "purpose": purpose,
+                "object_key": intent["object_key"],
+                "content_type": intent["content_type"],
+                "size_bytes": actual_size,
+            },
+        )
+        db.execute(text("DELETE FROM media_upload_intents WHERE id = :id"), {"id": media_id})
+        record_audit_event(
+            db,
+            request,
+            event_type=_direct_upload_event_type(purpose),
+            actor_type="user",
+            actor_id=account.account_id,
+            subject_account_id=account.account_id,
+            outcome="success",
+            metadata={"mediaId": media_id, "purpose": purpose, "directUpload": True},
+        )
+        db.commit()
+    except SQLAlchemyError as exc:
+        db.rollback()
+        db.execute(
+            text("UPDATE media_upload_intents SET status = 'pending' WHERE id = :id"),
+            {"id": media_id},
+        )
+        db.commit()
+        raise ServiceUnavailable("Could not save uploaded media metadata.") from exc
+
+    if status_response is not None:
+        return status_response
+    return _response(media_id, int(actual_size), str(intent["content_type"]))
 
 
 @router.post(

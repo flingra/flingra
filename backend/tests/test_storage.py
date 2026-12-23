@@ -94,3 +94,71 @@ def test_cloudinary_storage_reports_upload_errors(monkeypatch) -> None:
 
     with pytest.raises(ServiceUnavailable, match="Media storage is temporarily unavailable"):
         storage.put("accounts/account-id/profile-photos/media-id", b"jpeg-data", "image/jpeg")
+
+
+def test_cloudinary_direct_upload_signs_restricted_server_generated_parameters(monkeypatch) -> None:
+    sign_request: dict[str, object] = {}
+    resource_request: dict[str, object] = {}
+
+    def fake_sign(params: dict[str, str], secret: str) -> str:
+        sign_request.update(params)
+        sign_request["secret"] = secret
+        return "test-signature"
+
+    def fake_resource(public_id: str, **options: object) -> dict[str, object]:
+        resource_request.update(options)
+        resource_request["public_id"] = public_id
+        return {"public_id": public_id, "resource_type": "video", "type": "authenticated"}
+
+    monkeypatch.setattr(storage_module.cloudinary, "config", lambda **_options: None)
+    monkeypatch.setattr(storage_module.utils, "api_sign_request", fake_sign)
+    monkeypatch.setattr(storage_module.api, "resource", fake_resource)
+    storage = CloudinaryObjectStorage(
+        Settings(
+            cloudinary_cloud_name="test-cloud",
+            cloudinary_api_key="test-key",
+            cloudinary_api_secret="test-secret",
+            cloudinary_video_upload_preset="test-video-preset",
+        )
+    )
+
+    signed = storage.create_signed_video_upload(
+        "accounts/owner/profile-video/media-id",
+        "video/mp4",
+    )
+    resource = storage.get_video_resource("accounts/owner/profile-video/media-id")
+
+    assert signed["uploadUrl"] == "https://api.cloudinary.com/v1_1/test-cloud/video/upload"
+    assert signed["apiKey"] == "test-key"
+    assert signed["signature"] == "test-signature"
+    assert sign_request == {
+        "overwrite": "false",
+        "public_id": "accounts/owner/profile-video/media-id",
+        "timestamp": sign_request["timestamp"],
+        "type": "authenticated",
+        "upload_preset": "test-video-preset",
+        "secret": "test-secret",
+    }
+    assert resource_request == {
+        "resource_type": "video",
+        "type": "authenticated",
+        "public_id": "accounts/owner/profile-video/media-id",
+    }
+    assert resource["type"] == "authenticated"
+
+
+def test_cloudinary_direct_upload_requires_the_restricted_preset() -> None:
+    storage = CloudinaryObjectStorage(
+        Settings(
+            _env_file=None,
+            cloudinary_cloud_name="test-cloud",
+            cloudinary_api_key="test-key",
+            cloudinary_api_secret="test-secret",
+        )
+    )
+
+    with pytest.raises(ServiceUnavailable, match="Direct video uploads are not configured"):
+        storage.create_signed_video_upload(
+            "accounts/owner/profile-video/media-id",
+            "video/mp4",
+        )

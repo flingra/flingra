@@ -22,6 +22,8 @@ def _visible_rows(
     db: Session,
     settings: Settings,
     profile_id: str | None = None,
+    vip_only: bool = False,
+    has_videos: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     _require_discovery_ready(account)
     viewer = db.execute(
@@ -42,6 +44,8 @@ def _visible_rows(
         viewer["identity"],
         settings.demo_profiles_enabled,
         profile_id=profile_id,
+        vip_only=vip_only,
+        has_videos=has_videos,
     )
 
 
@@ -51,7 +55,7 @@ def list_vip_profiles(
     db: DbSession,
     settings: SettingsDependency,
 ) -> list[dict[str, Any]]:
-    viewer_gender, rows = _visible_rows(account, db, settings)
+    viewer_gender, rows = _visible_rows(account, db, settings, vip_only=True)
     return [
         profile.model_dump(by_alias=True)
         for row in rows
@@ -65,7 +69,7 @@ def list_nearby_videos(
     db: DbSession,
     settings: SettingsDependency,
 ) -> list[dict[str, str]]:
-    _, rows = _visible_rows(account, db, settings)
+    _, rows = _visible_rows(account, db, settings, has_videos=True)
     videos: list[dict[str, str]] = []
     for row in rows:
         profile_videos = json.loads(row["videos"]) if isinstance(row["videos"], str) else row["videos"]

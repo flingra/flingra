@@ -130,6 +130,43 @@ export async function uploadFile<T>(path: string, file: File): Promise<T> {
   })
 }
 
+export interface DirectVideoUploadIntent {
+  mediaId: string
+  uploadUrl: string
+  apiKey: string
+  signature: string
+  params: Record<string, string>
+}
+
+export async function uploadLargeVideo<T>(
+  file: File,
+  purpose: 'profile' | 'post' | 'status',
+): Promise<T> {
+  const intent = await apiRequest<DirectVideoUploadIntent>('/media/direct-uploads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
+    body: JSON.stringify({
+      purpose,
+      contentType: file.type,
+      sizeBytes: file.size,
+    }),
+  })
+  const form = new FormData()
+  form.append('file', file)
+  form.append('api_key', intent.apiKey)
+  form.append('signature', intent.signature)
+  Object.entries(intent.params).forEach(([key, value]) => form.append(key, value))
+
+  const response = await fetch(intent.uploadUrl, { method: 'POST', body: form })
+  if (!response.ok) {
+    throw new ApiError('MEDIA_UPLOAD_FAILED', 'Cloud media storage could not accept this video.')
+  }
+  return apiRequest<T>(`/media/direct-uploads/${encodeURIComponent(intent.mediaId)}/complete`, {
+    method: 'POST',
+    headers: await ensureCsrfHeaders(),
+  })
+}
+
 export function delay<T>(value: T, ms = 500): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms))
 }

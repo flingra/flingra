@@ -62,6 +62,37 @@ def test_admin_login_has_a_separate_strict_rate_limit(monkeypatch) -> None:
     assert responses[5].json()["error"]["code"] == "RATE_LIMITED"
 
 
+def test_direct_upload_finalization_is_rate_limited(monkeypatch) -> None:
+    redis_client = FakeRedis()
+    seen_keys: list[str] = []
+
+    async def deny_rate_limit(
+        _script: str,
+        _key_count: int,
+        key: str,
+        _limit: int,
+        _window: int,
+    ) -> int:
+        seen_keys.append(key)
+        return 0
+
+    redis_client.eval = deny_rate_limit
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis_client)
+    application = create_app(
+        Settings(
+            database_url="sqlite://",
+            rate_limit_redis_url="redis://localhost",
+        )
+    )
+
+    with TestClient(application) as client:
+        response = client.post(f"/media/direct-uploads/{'a' * 32}/complete")
+
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "RATE_LIMITED"
+    assert seen_keys and "/media/direct-uploads/{media_id}/complete" in seen_keys[0]
+
+
 def test_sensitive_routes_fail_closed_without_redis() -> None:
     client = TestClient(
         create_app(

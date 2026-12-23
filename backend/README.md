@@ -26,12 +26,122 @@ these separate fields in `backend/.env`:
 - `FLINGRA_DB_SSL_MODE` (use `REQUIRED` for encrypted Aiven connections)
 - `FLINGRA_DB_SSL_CA` (optional CA certificate path; when provided, the
   certificate and server identity are verified)
+- `FLINGRA_DB_POOL_SIZE` (default `5`, valid range `1`–`50`)
+- `FLINGRA_DB_MAX_OVERFLOW` (default `5`, valid range `0`–`50`)
+- `FLINGRA_DB_POOL_TIMEOUT` (default `30` seconds, valid range greater than `0`
+  through `300`)
 
 The separate fields avoid URL-encoding issues in passwords. Keep `.env`
 uncommitted and do not share database credentials. For production, prefer
 `VERIFY_IDENTITY` with the CA certificate downloaded from your database
 provider. `REQUIRED` without a CA encrypts traffic but does not authenticate
 the server certificate.
+
+### Database connection budget and scaling
+
+The SQLAlchemy pool is configured separately in every database-using process.
+For MySQL, each process can hold up to
+`FLINGRA_DB_POOL_SIZE + FLINGRA_DB_MAX_OVERFLOW` simultaneous connections;
+overflow connections are temporary, while up to `POOL_SIZE` connections may
+remain idle in that process's pool. Defaults therefore permit up to 10
+connections per process, with up to 5 retained idle connections. The pool is
+created lazily, so this is a peak capacity, not a startup reservation.
+
+Calculate the application peak as:
+
+```text
+(API replicas * Uvicorn workers per replica + background worker processes)
+* (pool size + max overflow)
+```
+
+For example, 2 API replicas with 2 Uvicorn workers each and 1 separate
+background worker, using the defaults, allow up to
+`(2 * 2 + 1) * (5 + 5) = 50` application connections. Include migration
+commands, admin scripts, other services, and database-provider/system
+connections in the total server budget, and leave headroom below the database
+connection limit. Reduce pool settings or process counts if the resulting
+budget is too high. A pool timeout bounds how long excess requests wait for a
+connection; when a pool is exhausted, the API returns `503` with
+`Retry-After: 1` rather than adding an IP-based throttle that could penalize
+normal users behind shared NAT.
+
+If `FLINGRA_MIGRATION_DATABASE_URL` resolves to a different URL than the
+runtime database URL, startup also caches a separate migration engine in every
+API worker process. Conservatively add one pool capacity per API worker that
+uses that separate URL (and account for each standalone migration command as
+its own process); if both URLs reach the same server, those connections count
+against the same server limit.
+
+Before horizontally scaling the API or increasing Uvicorn workers, also
+resolve public Nominatim coordination: its one-request-per-second gate and
+geocoding caches are currently in-process, so separate workers/replicas do not
+share the limit. Keep exactly one API process total while using public
+Nominatim, or, before scaling out, replace that dependency with another
+geocoder or implement and verify a shared distributed limiter. Do not treat
+multiple instances using the current in-process gate as safe for Nominatim.
+
+### Staging capacity test and rollout
+
+There is no finite “unlimited users” setting. Establish a measured capacity
+envelope for the actual hosting plan, database limit, Redis plan, and Cloudinary
+quota before increasing traffic. The API does not currently export
+Prometheus-style route, SQLAlchemy pool, or worker-queue metrics. Use hosting
+ingress metrics for route-level results, database and Redis provider dashboards
+for dependency limits, and worker logs plus queue queries for background work.
+Do not treat missing metrics as zero load.
+
+Record these signals at each load step:
+
+| Area | Signals |
+| --- | --- |
+| API | Requests/second, p50/p95/p99 latency, 4xx/5xx/429/503 rates, and pool-exhaustion warnings, grouped by HTTP method and normalized route template. |
+| MySQL | Connections used versus provider limit, CPU, query latency/slow queries, lock waits, and storage. Compare connection peaks with the per-process budget above. |
+| Redis | Connections, CPU, memory, command latency/errors, and Pub/Sub availability. Track WebSocket disconnect/reconnect and HTTP fallback behavior in the test client. |
+| Worker | Privacy requests queued/processing/failed, oldest queued age, cycle duration, and logged failures; also verify call and stream lifecycle jobs complete. |
+| Media | Upload latency/failures and bytes transferred through the API versus Cloudinary; monitor Cloudinary quota and pending upload-intent cleanup. |
+
+Use synthetic accounts and data in an isolated staging environment. Keep metric
+labels to method and route template—never raw path IDs, query strings, request
+bodies, media IDs, tokens, or account data. For each scenario, warm up, record a
+baseline, then increase concurrent users and request rate in small steps while
+holding each step long enough to observe queues and provider metrics. Before
+starting, define product latency/error objectives and stop limits below each
+provider quota. Stop the ramp if an objective is breached, pool timeouts or
+5xx errors rise, a dependency approaches its limit, or worker queue age grows
+without recovering. Record the last stable concurrency and throughput, the
+first bottleneck, and remaining headroom; do not infer production capacity from
+a local test.
+
+Exercise these separate and mixed workloads:
+
+- Paginated discovery over a production-shaped synthetic profile set, including
+  age/interest/distance filters and nearby-video results.
+- Chat inbox and message activity with a healthy WebSocket, then a controlled
+  WebSocket outage to measure the slower database-backed fallback.
+- Livestream hosts, viewers, participant changes, messages, and join requests;
+  separately exercise calls, heartbeats, and lifecycle cleanup.
+- Concurrent large direct-to-Cloudinary video uploads and small API-proxied
+  photo/attachment uploads, including failed and abandoned uploads.
+- A privacy-request backlog while the single background worker is running;
+  verify queue age returns to normal and that one worker does not exceed its
+  database connection allocation.
+
+For rollout, first apply pending migrations to a backed-up staging database
+with the migration account, verify readiness and migration `000037`, and
+configure the signed Cloudinary video preset before enabling large direct
+uploads. Deploy the API and one supervised background worker, then the
+compatible frontend. Confirm database/Redis readiness, discovery privacy and
+pagination, WebSocket reconnect/fallback, media ownership/size checks, and
+worker cleanup before running the staged ramp. Increase API replicas only after
+the Nominatim coordination gate above is resolved and the full API, migration,
+worker, and system connection budget fits the database limit.
+
+If a canary fails, stop the ramp and return traffic to the last stable API
+capacity. Roll back the frontend to use the existing API upload path if direct
+uploads fail; do not remove migration `000037` or its table while pending
+intents or direct-upload media records exist. Preserve already-created media
+objects, allow expired intents to be cleaned up, and verify readiness and worker
+queues before resuming traffic. Do not run load tests against production.
 
 Optional settings include:
 
@@ -62,15 +172,18 @@ Optional settings include:
   client's Authorized JavaScript origins in Google Cloud Console.
 - `FLINGRA_OPENCAGE_API_KEY` — optional server-side OpenCage key for reverse
   geocoding. Location search uses OpenStreetMap Nominatim with Photon fallback;
-  reverse geocoding falls back to Nominatim when OpenCage is unavailable.
+  reverse geocoding falls back to Nominatim when OpenCage is unavailable. If a
+  detailed reverse lookup has no named locality, Nominatim retries at broader
+  zoom levels to return a nearby town, city, or state where available.
 - `FLINGRA_NOMINATIM_USER_AGENT` — optional identifying User-Agent for requests
   to the public Nominatim service. Set a real app name and contact URL or email
   for production. Location lookup is explicitly user-triggered (not
   autocomplete); the public service permits at most one request per second per
-  application. The in-process limiter does not coordinate workers or replicas,
-  so keep one API process total while using this public endpoint; use a shared
-  limiter or another geocoder before scaling out. The frontend displays
-  OpenStreetMap attribution for location data.
+  application. The in-process limiter and caches do not coordinate workers or
+  replicas; keep one API process total while using this public endpoint. A
+  shared distributed limiter or another geocoder is a prerequisite to
+  horizontal scaling. The frontend displays OpenStreetMap attribution for
+  location data.
 - `FLINGRA_DOJAH_ENVIRONMENT` — `sandbox` (default) or `production`.
 - `FLINGRA_DOJAH_APP_ID`, `FLINGRA_DOJAH_SECRET_KEY`, and
   `FLINGRA_DOJAH_WEBHOOK_SECRET` — server-only Dojah EasyOnboard credentials.
@@ -117,14 +230,28 @@ python -m app.migrate
 - `FLINGRA_CLOUDINARY_CLOUD_NAME`, `FLINGRA_CLOUDINARY_API_KEY`, and
   `FLINGRA_CLOUDINARY_API_SECRET` — Cloudinary credentials. Keep the API secret
   private and configure all three before enabling media uploads.
+- `FLINGRA_CLOUDINARY_VIDEO_UPLOAD_PRESET` — signed Cloudinary upload preset
+  for direct video uploads. Keep the preset signed and configure it to allow
+  only MP4/WebM, authenticated delivery, and a maximum file size no larger than
+  `FLINGRA_VIDEO_UPLOAD_MAX_BYTES`.
 - `FLINGRA_MEDIA_UPLOAD_MAX_BYTES` — maximum size of each uploaded image
   (default 10 MiB).
+- `FLINGRA_VIDEO_UPLOAD_MAX_BYTES` — maximum size of each uploaded video
+  (default 50 MiB).
 
 Configure Redis before exposing auth routes, for example with
 `FLINGRA_RATE_LIMIT_REDIS_URL=redis://localhost:6379/0`. Sensitive auth routes
 fail closed with `503` if Redis is missing or unavailable; `/health/ready`
-also reports the service as unavailable. Do not disable rate limiting in a
-deployed environment. When running behind a reverse proxy, configure Uvicorn's
+also reports the service as unavailable while rate limiting is enabled. Redis
+is a production dependency for shared rate limits and realtime signaling, not
+an optional fail-open cache. If Redis becomes unavailable, sensitive
+rate-limited routes return `503`; readiness fails, and realtime push can
+degrade to slower database-backed polling for already-connected WebSocket
+clients. Issuing new WebSocket tickets also requires Redis, so new realtime
+connections may be unavailable until Redis recovers. `/health/live` remains a
+process-only check; `/health/ready` verifies Redis when rate limiting is
+enabled. Do not disable rate limiting in a deployed environment. When running
+behind a reverse proxy, configure Uvicorn's
 `--proxy-headers` and `--forwarded-allow-ips` only for the actual proxy addresses
 so clients cannot spoof the IP used by rate limits.
 
@@ -172,7 +299,8 @@ safety, chat, content, session-device, subscription-catalog, wallet-ledger,
 Paystack wallet-payment, safety-check-in delivery, payout, meetup-payment, and
 referral migrations, plus call billing, video unlock, livestream interactions,
 realtime event storage, and the per-minute call-credit/video-expiry update. It
-records applied migration filenames in `schema_migrations`.
+also applies signed direct-video upload intent storage and records applied
+migration filenames in `schema_migrations`.
 For a database containing the legacy tables but no migration history, it marks
 the four existing migrations as the baseline, then applies the remaining
 migrations in order.
@@ -186,25 +314,38 @@ python -m uvicorn app.main:app --reload
 
 ### Run with Docker Compose
 
-Docker Compose runs the API, background worker, and Redis. MySQL remains the
-database configured in `backend/.env`; copy your existing local settings there
-before starting:
-
-```sh
-docker compose up --build api worker
-```
+Docker Compose runs the API and Redis by default when the API is selected.
+MySQL remains the database configured in `backend/.env`; copy your existing
+local settings there before starting:
 
 The API is available at `http://localhost:8000`. Compose points the API at its
 Redis service for rate limiting. If MySQL is running on the host machine rather
 than a remote provider, set `FLINGRA_DB_HOST=host.docker.internal` in
-`backend/.env` instead of `localhost`. Stop the services with
-`docker compose down`.
+`backend/.env` instead of `localhost`. The worker is a separate, opt-in Compose
+service and is not started with the API:
+
+```sh
+# API and Redis only
+docker compose up --build api
+
+# In a separate terminal, run the single background worker continuously
+docker compose --profile worker up --build worker
+
+# Or run one worker cycle and exit
+docker compose --profile worker run --rm worker python -m app.privacy_worker
+```
+
+Stop services with `docker compose down`. The worker uses the same database
+settings and has its own SQLAlchemy pool; include it as one process in the
+connection budget. Run one worker process unless concurrent execution for all
+worker tasks has been specifically verified.
 
 `GET /health/live` checks that the process is running. `GET /health/ready`
 checks that the database is configured, reachable, and its migrations have
-completed. On startup, the Uvicorn terminal logs database connection and
-migration results; the API still starts if the database is unavailable so the
-process liveness endpoint remains usable.
+completed, and checks Redis when rate limiting is enabled. On startup, the
+Uvicorn terminal logs database connection and migration results; the API still
+starts if the database is unavailable so the process liveness endpoint remains
+usable.
 
 Meetup proposal funds are reserved immediately, then returned if the proposal
 is declined, cancelled, or expires after seven days. The background worker
@@ -228,7 +369,11 @@ python -m app.privacy_worker --watch --interval 5
 The worker needs the same database configuration as the API. Agora RTC channels
 are not server-created or server-deleted rooms; the worker ends stale call and
 stream records, and connected Flingra clients leave when they observe that
-server state. Keep it running; do not run it inside each API process.
+server state. Keep it running as a separate process/service; do not replace the
+web command with this command or launch it inside each API process. A deployment
+platform without a separate worker service can run one scheduled/always-on
+worker process only if its execution model supports the required continuous
+loop; otherwise privacy jobs and lifecycle cleanup will be delayed or missed.
 
 Agora's Web SDK uses short-lived AccessToken2 RTC tokens, generated only by the
 backend. For live streams, enable Agora's co-host authentication for the
@@ -556,7 +701,19 @@ Cloudinary as authenticated assets. MySQL stores the Cloudinary public ID in
 `media_objects.object_key`; users receive the backend `/media/{media_id}` URL,
 not a provider URL. After authorization, the backend redirects to a
 short-lived Cloudinary download URL. Configure the Cloudinary credentials and
-apply the `000007` media migration before using these endpoints. Do not upload
+apply the `000007` media migration and newer pending migrations before using
+these endpoints. MP4/WebM videos larger than 8 MiB use a short-lived
+server-signed Cloudinary upload intent; images, smaller
+videos, identity documents, and chat attachments retain their existing API
+upload endpoints. Direct video uploads require the signed Cloudinary preset
+configured by `FLINGRA_CLOUDINARY_VIDEO_UPLOAD_PRESET`; without it, the direct
+path returns `503`. The server chooses the Cloudinary public ID and purpose,
+binds them to the authenticated account in MySQL, and fetches asset metadata
+from Cloudinary before checking ownership, authenticated asset type, actual
+format, and byte count. The browser does not choose the stored object key or
+accepted media metadata. Because direct video bytes never pass through the
+API, `media_objects.sha256` is null for these assets; size and format come from
+Cloudinary's server-side resource API. Do not upload
 sensitive production documents until retention and deletion procedures are in
 place. The privacy worker now deletes uploaded objects during account deletion,
 revokes sessions and authentication challenges, removes user content, and

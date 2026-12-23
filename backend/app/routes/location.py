@@ -801,7 +801,7 @@ async def reverse_geocode(
     latitude: float = Query(ge=-90, le=90),
     longitude: float = Query(ge=-180, le=180),
 ) -> ReverseGeocodeResponse:
-    """Resolve an approximate Nigerian area with OpenCage, falling back to Nominatim."""
+    """Resolve an approximate Nigerian area, broadening the lookup when needed."""
     if _coordinates(latitude, longitude) is None:
         raise HTTPException(status_code=422, detail="Coordinates must be finite numbers.")
 
@@ -863,38 +863,38 @@ async def reverse_geocode(
             elif oc_res.ok:
                 logger.warning("OpenCage reverse geocoding returned unexpected payload type.")
 
-        nom_res = await _provider_json(
-            client,
-            NOMINATIM_REVERSE_URL,
-            provider="nominatim",
-            service="Nominatim reverse geocoding",
-            timeout=REVERSE_TIMEOUT,
-            params={
-                "lat": lat_str,
-                "lon": lon_str,
-                "format": "jsonv2",
-                "zoom": 18,
-            },
-            headers={"User-Agent": _nominatim_user_agent(settings)},
-        )
         nominatim_ok = False
-        if nom_res.ok and isinstance(nom_res.payload, dict):
-            nominatim_ok = True
-            if "error" in nom_res.payload:
-                _reverse_cache.set(cache_key, None, ttl_seconds=EMPTY_REVERSE_CACHE_TTL_S)
-                return None
-            status, area = _place_area(
-                nom_res.payload.get("address"),
-                fallback_text=nom_res.payload.get("display_name"),
+        for zoom in (14, 10):
+            nom_res = await _provider_json(
+                client,
+                NOMINATIM_REVERSE_URL,
+                provider="nominatim",
+                service="Nominatim reverse geocoding",
+                timeout=REVERSE_TIMEOUT,
+                params={
+                    "lat": lat_str,
+                    "lon": lon_str,
+                    "format": "jsonv2",
+                    "zoom": zoom,
+                },
+                headers={"User-Agent": _nominatim_user_agent(settings)},
             )
-            if status is _PlaceStatus.RESOLVED and area is not None:
-                _reverse_cache.set(cache_key, area, ttl_seconds=REVERSE_CACHE_TTL_S)
-                return area
-            if status is _PlaceStatus.OUTSIDE_COUNTRY:
-                _reverse_cache.set(cache_key, None, ttl_seconds=EMPTY_REVERSE_CACHE_TTL_S)
-                return None
-        elif nom_res.ok:
-            logger.warning("Nominatim reverse geocoding returned unexpected payload type.")
+            if nom_res.ok and isinstance(nom_res.payload, dict):
+                nominatim_ok = True
+                if "error" in nom_res.payload:
+                    continue
+                status, area = _place_area(
+                    nom_res.payload.get("address"),
+                    fallback_text=nom_res.payload.get("display_name"),
+                )
+                if status is _PlaceStatus.RESOLVED and area is not None:
+                    _reverse_cache.set(cache_key, area, ttl_seconds=REVERSE_CACHE_TTL_S)
+                    return area
+                if status is _PlaceStatus.OUTSIDE_COUNTRY:
+                    _reverse_cache.set(cache_key, None, ttl_seconds=EMPTY_REVERSE_CACHE_TTL_S)
+                    return None
+            elif nom_res.ok:
+                logger.warning("Nominatim reverse geocoding returned unexpected payload type.")
 
         if not opencage_ok and not nominatim_ok:
             raise ServiceUnavailable("Location lookup is temporarily unavailable.")

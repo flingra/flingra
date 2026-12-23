@@ -383,6 +383,25 @@ def _process_deletion(
                 text(f"DELETE FROM {table} WHERE {owner_column} = :account_id"),
                 {"account_id": account_id},
             )
+    if "media_upload_intents" in tables:
+        pending_uploads = db.execute(
+            text(
+                """
+                SELECT object_key, content_type
+                FROM media_upload_intents
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().all()
+        if pending_uploads:
+            storage = media_storage or CloudinaryObjectStorage(settings)
+            for upload in pending_uploads:
+                storage.delete(upload["object_key"], upload["content_type"])
+        db.execute(
+            text("DELETE FROM media_upload_intents WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
     if "media_objects" in tables:
         all_media = db.execute(
             text("SELECT object_key, content_type FROM media_objects WHERE account_id = :account_id"),

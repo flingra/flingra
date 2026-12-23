@@ -53,8 +53,8 @@ export async function uploadChatAttachment(file: File): Promise<ChatAttachment> 
   return uploadFile<ChatAttachment>('/chat/attachments', file)
 }
 
-export async function sendMessage(threadId: string, text: string, attachment?: ChatAttachment): Promise<void> {
-  await apiRequest<DirectMessage>(`/chat/threads/${encodeURIComponent(threadId)}/messages`, {
+export async function sendMessage(threadId: string, text: string, attachment?: ChatAttachment): Promise<DirectMessage> {
+  return apiRequest<DirectMessage>(`/chat/threads/${encodeURIComponent(threadId)}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
     body: JSON.stringify({ text: text || undefined, attachment }),

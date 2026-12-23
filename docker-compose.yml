@@ -26,6 +26,7 @@ services:
       start_period: 10s
 
   worker:
+    profiles: ["worker"]
     build:
       context: ./backend
       dockerfile: Dockerfile

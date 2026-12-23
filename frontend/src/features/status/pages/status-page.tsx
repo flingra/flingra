@@ -1,4 +1,4 @@
-import { type ChangeEvent, useMemo, useRef, useState } from 'react'
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
@@ -10,9 +10,12 @@ import { VideoThumbnail } from '@/components/ui/video-thumbnail'
 import { VideoPlayerDialog } from '@/components/ui/video-player-dialog'
 import { listNearbyStatuses, createStatus } from '@/lib/api/status'
 import { getOwnProfile, listNearbyVideos } from '@/lib/api/profiles'
-import { ApiError } from '@/lib/api/types'
+import { ApiError, type Status } from '@/lib/api/types'
 import { StatusViewer } from '../components/status-viewer'
 import { useSessionStore } from '@/lib/stores/session-store'
+import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
+
+type PendingStatusPreview = { url: string; type: 'image' | 'video'; state: MediaUploadState }
 
 export function StatusPage() {
   const { showToast } = useToast()
@@ -20,8 +23,20 @@ export function StatusPage() {
   const accountId = useSessionStore((state) => state.session?.accountId)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
+  const [pendingPreview, setPendingPreview] = useState<PendingStatusPreview | null>(null)
   const [viewerAuthorId, setViewerAuthorId] = useState<string | null>(null)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
+  const localPreviewUrls = useRef(new Set<string>())
+
+  useEffect(() => () => {
+    localPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPreviewUrls.current.clear()
+  }, [])
+
+  function revokePreview(url: string) {
+    URL.revokeObjectURL(url)
+    localPreviewUrls.current.delete(url)
+  }
 
   const { data: statuses, isLoading, isError, refetch } = useQuery({ queryKey: ['statuses'], queryFn: listNearbyStatuses })
   const { data: nearbyVideos } = useQuery({ queryKey: ['nearby-videos'], queryFn: listNearbyVideos })
@@ -46,12 +61,21 @@ export function StatusPage() {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    if (pendingPreview) revokePreview(pendingPreview.url)
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    const type = file.type.startsWith('video/') ? 'video' : 'image'
+    setPendingPreview({ url: previewUrl, type, state: 'uploading' })
     setUploading(true)
     try {
-      await createStatus(file)
+      const status = await createStatus(file)
+      queryClient.setQueryData<Status[]>(['statuses'], (current) => [...(current ?? []), status])
+      setPendingPreview(null)
+      revokePreview(previewUrl)
       await queryClient.invalidateQueries({ queryKey: ['statuses'] })
       showToast({ title: 'Status posted', variant: 'success' })
     } catch (error) {
+      setPendingPreview({ url: previewUrl, type, state: 'failed' })
       showToast({
         title: 'Could not post status',
         description: error instanceof ApiError ? error.message : 'Check your connection and try again.',
@@ -98,7 +122,7 @@ export function StatusPage() {
                 className="flex min-h-14 flex-1 cursor-pointer flex-col justify-center text-left"
               >
                 <span className="font-semibold text-ink-900">Your status</span>
-                <span className="text-sm text-ink-500">{uploading ? 'Uploading…' : 'Tap to view'}</span>
+                <span className="text-sm text-ink-500">Tap to view</span>
               </button>
             </div>
           ) : (
@@ -121,14 +145,22 @@ export function StatusPage() {
               </span>
               <span>
                 <span className="block font-semibold text-ink-900">Your status</span>
-                <span className="block text-sm text-ink-500">
-                  {uploading ? 'Uploading…' : 'Add a photo or video'}
-                </span>
+                <span className="block text-sm text-ink-500">Add a photo or video</span>
               </span>
             </button>
           )}
           {canCreateStatus && (
             <input ref={fileInputRef} type="file" accept="image/*,video/*" className="sr-only" onChange={handleUpload} disabled={uploading} />
+          )}
+          {pendingPreview && (
+            <MediaUploadOverlay state={pendingPreview.state} label="status" className="mt-3 overflow-hidden rounded-2xl">
+              {pendingPreview.type === 'video' ? (
+                // eslint-disable-next-line jsx-a11y/media-has-caption
+                <video src={pendingPreview.url} controls className="max-h-[min(60vh,28rem)] w-full bg-ink-900" />
+              ) : (
+                <img src={pendingPreview.url} alt="Status preview" className="max-h-[min(60vh,28rem)] w-full object-contain" />
+              )}
+            </MediaUploadOverlay>
           )}
         </div>
       )}

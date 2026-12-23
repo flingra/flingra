@@ -1,4 +1,11 @@
-import { apiRequest, ensureCsrfHeaders, pollingApiRequest, resolveMediaUrl, uploadFile } from './client'
+import {
+  apiRequest,
+  ensureCsrfHeaders,
+  pollingApiRequest,
+  resolveMediaUrl,
+  uploadFile,
+  uploadLargeVideo,
+} from './client'
 import {
   type DiscoveryFilters,
   type DojahVerificationStartResponse,
@@ -19,6 +26,7 @@ export const DEFAULT_FILTERS: DiscoveryFilters = {
   liveOnly: false,
   lookingFor: 'everyone',
 }
+const DIRECT_VIDEO_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024
 
 export interface DiscoveryFeedResult extends PagedResult<MemberProfile> {
   distanceExpanded?: boolean
@@ -160,8 +168,15 @@ export async function startDojahVerification(
   })
 }
 
-export async function uploadVideo(file: File): Promise<string> {
-  const result = await apiRequest<{ url: string }>(`/media/videos?purpose=profile`, {
+export async function uploadVideo(file: File, purpose: 'profile' | 'post' = 'profile'): Promise<string> {
+  if (
+    file.size > DIRECT_VIDEO_UPLOAD_THRESHOLD_BYTES &&
+    (file.type === 'video/mp4' || file.type === 'video/webm')
+  ) {
+    const result = await uploadLargeVideo<{ url: string }>(file, purpose)
+    return result.url
+  }
+  const result = await apiRequest<{ url: string }>(`/media/videos?purpose=${purpose}`, {
     method: 'POST',
     headers: await ensureCsrfHeaders(),
     body: (() => {

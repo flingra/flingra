@@ -135,7 +135,10 @@ def test_privacy_deletion_worker_erases_account_content_and_revokes_sessions(api
     storage = client.app.state.media_storage
     media_id = uuid.uuid4().hex
     object_key = f"accounts/{account_id}/{media_id}"
+    pending_upload_id = uuid.uuid4().hex
+    pending_object_key = f"accounts/{account_id}/profile-video/{pending_upload_id}"
     storage.put(object_key, b"private media", "image/jpeg")
+    storage.objects[pending_object_key] = (b"pending video", "video/mp4")
     db, generator = _session(client)
     try:
         db.execute(
@@ -147,6 +150,25 @@ def test_privacy_deletion_worker_erases_account_content_and_revokes_sessions(api
                 """
             ),
             {"id": media_id, "account_id": account_id, "object_key": object_key},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO media_upload_intents (
+                    id, account_id, purpose, object_key, content_type,
+                    expected_size_bytes, max_size_bytes, status, expires_at
+                )
+                VALUES (
+                    :id, :account_id, 'profile-video', :object_key, 'video/mp4',
+                    9, 100, 'pending', CURRENT_TIMESTAMP
+                )
+                """
+            ),
+            {
+                "id": pending_upload_id,
+                "account_id": account_id,
+                "object_key": pending_object_key,
+            },
         )
         db.commit()
     finally:
@@ -220,9 +242,14 @@ def test_privacy_deletion_worker_erases_account_content_and_revokes_sessions(api
             text("SELECT COUNT(*) FROM media_objects WHERE account_id = :account_id"),
             {"account_id": account_id},
         ).scalar_one() == 0
+        assert db.execute(
+            text("SELECT COUNT(*) FROM media_upload_intents WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 0
     finally:
         generator.close()
     assert object_key not in storage.objects
+    assert pending_object_key not in storage.objects
     assert client.get("/settings/sessions").status_code == 401
 
 

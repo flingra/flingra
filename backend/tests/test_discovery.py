@@ -130,6 +130,63 @@ def _create_candidate(
     return account_id
 
 
+def test_vip_listing_and_nearby_videos_use_visible_profiles(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    vip_id = _create_candidate(client, username="activevip", display_name="Active VIP")
+    expired_id = _create_candidate(client, username="expiredvip", display_name="Expired VIP")
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET subscription_tier = 'vip', vip_expires_at = :active_expiry
+                WHERE account_id = :id
+                """
+            ),
+            {"id": vip_id, "active_expiry": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1)},
+        )
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET subscription_tier = 'vip', vip_expires_at = :expired_expiry,
+                    videos = :videos
+                WHERE account_id = :id
+                """
+            ),
+            {
+                "id": expired_id,
+                "expired_expiry": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1),
+                "videos": json.dumps(
+                    [
+                        {"url": "/media/11111111111111111111111111111111", "locked": True},
+                        {"url": "/media/22222222222222222222222222222222", "locked": True},
+                    ]
+                ),
+            },
+        )
+        db.execute(
+            text("UPDATE profiles SET videos = :videos WHERE account_id = :id"),
+            {
+                "id": vip_id,
+                "videos": json.dumps([{"url": "/media/33333333333333333333333333333333", "locked": False}]),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    vip_payload = client.get("/profiles").json()
+    assert {profile["id"] for profile in vip_payload} == {vip_id}
+
+    nearby_payload = client.get("/videos/nearby").json()
+    assert {video["authorId"] for video in nearby_payload} == {vip_id}
+    assert nearby_payload[0]["video"] == "/media/33333333333333333333333333333333"
+
+
 def test_people_search_returns_only_visible_profiles_with_avatar(api_client, monkeypatch) -> None:
     client, _ = api_client
     _create_viewer(client, monkeypatch)

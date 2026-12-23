@@ -252,6 +252,36 @@ def test_reverse_geocode_uses_nominatim_without_opencage_key(api_client, monkeyp
     assert [request.url.host for request in requests] == ["nominatim.openstreetmap.org"]
 
 
+def test_reverse_geocode_broadens_to_nearest_named_area(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    responses = [
+        httpx.Response(
+            200,
+            json={"address": {"country_code": "ng"}, "display_name": "Nigeria"},
+            request=httpx.Request("GET", location.NOMINATIM_REVERSE_URL),
+        ),
+        httpx.Response(
+            200,
+            json={
+                "address": {
+                    "city": "Lagos",
+                    "state": "Lagos",
+                    "country_code": "ng",
+                },
+                "display_name": "Lagos, Nigeria",
+            },
+            request=httpx.Request("GET", location.NOMINATIM_REVERSE_URL),
+        ),
+    ]
+    requests = mock_provider_responses(client, monkeypatch, responses)
+
+    result = client.get("/location/reverse", params={"latitude": 6.452, "longitude": 3.472})
+
+    assert result.status_code == 200
+    assert result.json() == {"area": "Lagos"}
+    assert [request.url.params["zoom"] for request in requests] == ["14", "10"]
+
+
 def test_nominatim_request_gate_spaces_concurrent_requests() -> None:
     async def check_spacing() -> None:
         gate = location._NominatimRequestGate(min_interval_s=0.02)

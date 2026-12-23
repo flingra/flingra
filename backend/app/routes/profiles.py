@@ -43,14 +43,29 @@ def _visible_profile_rows(
     profile_id: str | None = None,
     search_term: str | None = None,
     limit: int | None = None,
+    cursor: int = 0,
     min_age: int | None = None,
     max_age: int | None = None,
     target_identity: str | None = None,
+    interests: set[str] | list[str] | None = None,
+    live_only: bool = False,
+    origin_latitude: float | None = None,
+    origin_longitude: float | None = None,
+    max_distance_km: float | None = None,
+    viewer_is_vip: bool = False,
+    vip_only: bool = False,
+    has_videos: bool = False,
 ) -> list[dict[str, Any]]:
     profile_condition = "AND a.id = :profile_id" if profile_id is not None else ""
     search_condition = ""
     age_condition = ""
     identity_condition = ""
+    interest_condition = ""
+    live_condition = ""
+    videos_condition = ""
+    distance_condition = ""
+    distance_select = ""
+    offset_clause = ""
     order_clause = "ORDER BY p.created_at DESC, a.id ASC"
     limit_clause = ""
     parameters: dict[str, Any] = {
@@ -84,6 +99,9 @@ def _visible_profile_rows(
     if limit is not None:
         parameters["result_limit"] = limit
         limit_clause = "LIMIT :result_limit"
+        if cursor:
+            parameters["result_offset"] = cursor
+            offset_clause = "OFFSET :result_offset"
     if min_age is not None and max_age is not None:
         today = date.today()
         parameters["youngest_birth_date"] = _date_years_ago(today, min_age)
@@ -95,6 +113,75 @@ def _visible_profile_rows(
     if target_identity is not None:
         parameters["target_identity"] = target_identity
         identity_condition = "AND p.identity = :target_identity"
+    requested_interests = list(dict.fromkeys(interests or []))
+    if requested_interests:
+        dialect = db.get_bind().dialect.name
+        interest_matches: list[str] = []
+        for index, interest in enumerate(requested_interests):
+            parameter_name = f"requested_interest_{index}"
+            if dialect == "sqlite":
+                escaped = interest.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                parameters[parameter_name] = escaped
+                interest_matches.append(
+                    "p.interests LIKE '%\"' || :" + parameter_name + " || '\"%' ESCAPE '!'"
+                )
+            else:
+                parameters[parameter_name] = interest
+                interest_matches.append(f"JSON_CONTAINS(p.interests, JSON_QUOTE(:{parameter_name}))")
+        interest_condition = "AND (" + " OR ".join(interest_matches) + ")"
+    if live_only:
+        live_condition = """
+                  AND EXISTS (
+                      SELECT 1 FROM live_streams ls
+                      WHERE ls.host_account_id = a.id AND ls.status = 'live'
+                  )
+        """
+    if has_videos:
+        videos_condition = "AND p.videos IS NOT NULL AND p.videos NOT IN ('[]', 'null')"
+    if vip_only:
+        vip_only_condition = """
+                  AND p.subscription_tier = 'vip'
+                  AND p.vip_expires_at IS NOT NULL
+                  AND p.vip_expires_at > :now
+        """
+        parameters["now"] = datetime.now(timezone.utc).replace(tzinfo=None)
+    else:
+        vip_only_condition = ""
+    if origin_latitude is not None and origin_longitude is not None:
+        parameters["origin_latitude"] = round(origin_latitude, 2)
+        parameters["origin_longitude"] = round(origin_longitude, 2)
+        live_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - LIVE_LOCATION_TTL
+        parameters["live_cutoff"] = live_cutoff
+        candidate_latitude = (
+            "CASE WHEN p.live_latitude IS NOT NULL AND p.live_longitude IS NOT NULL "
+            "AND p.location_shared_at IS NOT NULL AND p.location_shared_at >= :live_cutoff "
+            "THEN ROUND(p.live_latitude, 2) ELSE ROUND(p.latitude, 2) END"
+        )
+        candidate_longitude = (
+            "CASE WHEN p.live_latitude IS NOT NULL AND p.live_longitude IS NOT NULL "
+            "AND p.location_shared_at IS NOT NULL AND p.location_shared_at >= :live_cutoff "
+            "THEN ROUND(p.live_longitude, 2) ELSE ROUND(p.longitude, 2) END"
+        )
+        distance_expression = (
+            "6371.0 * 2 * ASIN(SQRT("
+            "POWER(SIN(RADIANS((%s - :origin_latitude) / 2)), 2)"
+            " + COS(RADIANS(:origin_latitude)) * COS(RADIANS(%s))"
+            " * POWER(SIN(RADIANS((%s - :origin_longitude) / 2)), 2)"
+            "))" % (candidate_latitude, candidate_latitude, candidate_longitude)
+        )
+        distance_select = f", {distance_expression} AS distance_km"
+        if max_distance_km is not None:
+            parameters["max_distance_km"] = max_distance_km
+            parameters["viewer_is_vip"] = viewer_is_vip
+            parameters["now"] = datetime.now(timezone.utc).replace(tzinfo=None)
+            distance_condition = (
+                "AND ((%s IS NOT NULL AND %s <= :max_distance_km)"
+                " OR (:viewer_is_vip = TRUE "
+                "AND p.subscription_tier = 'vip' "
+                "AND p.vip_expires_at IS NOT NULL AND p.vip_expires_at > :now))"
+                % (distance_expression, distance_expression)
+            )
+        order_clause = "ORDER BY (CASE WHEN " + distance_expression + " IS NULL THEN 1 ELSE 0 END), " + distance_expression + ", a.id ASC"
     return list(
         db.execute(
             text(
@@ -105,6 +192,7 @@ def _visible_profile_rows(
                        p.location_shared_at, p.interests, p.discoverable_by,
                        p.wants_to_discover, p.identity, p.show_identity,
                        p.subscription_tier, p.vip_expires_at, p.created_at, p.demo_cohort_id
+                       {distance_select}
                 FROM profiles p
                 JOIN accounts a ON a.id = p.account_id
                 JOIN accounts viewer_account ON viewer_account.id = :viewer_id
@@ -138,10 +226,16 @@ def _visible_profile_rows(
                   )
                   {age_condition}
                   {identity_condition}
+                  {interest_condition}
+                  {live_condition}
+                  {videos_condition}
+                  {distance_condition}
+                  {vip_only_condition}
                   {search_condition}
                   {profile_condition}
                 {order_clause}
                 {limit_clause}
+                {offset_clause}
                 """
             ),
             parameters,
@@ -786,38 +880,93 @@ def get_discovery_feed(
     if max_distance_km is not None and origin_latitude is None:
         raise ApiException("LOCATION_REQUIRED", "Choose a location to filter by distance.", 400)
 
-    visible_rows = _visible_profile_rows(
-        db,
-        account.account_id,
-        viewer["identity"],
-        settings.demo_profiles_enabled,
-    )
-    live_host_ids = (
-        {
-            str(row[0])
-            for row in db.execute(
-                text("SELECT host_account_id FROM live_streams WHERE status = 'live'")
-            ).all()
-        }
-        if live_only
-        else None
-    )
     target_identity = {"men": "man", "women": "woman"}.get(looking_for)
-    requested_interests = set(interests)
-    candidates: list[DiscoveryProfileResponse] = []
-    all_matching_candidates: list[DiscoveryProfileResponse] = []
-    for row in visible_rows:
-        if live_host_ids is not None and str(row["id"]) not in live_host_ids:
-            continue
-        age = _current_age(row["date_of_birth"])
-        if age < max(min_age, 21) or age > max_age:
-            continue
-        if target_identity is not None and row["identity"] != target_identity:
-            continue
-        profile_interests = _parse_json_list(row["interests"])
-        if requested_interests and not requested_interests.intersection(profile_interests):
-            continue
+    distance_expanded = False
+    candidate_rows: list[dict[str, Any]]
+    if max_distance_km is not None:
+        nearby_rows = _visible_profile_rows(
+            db,
+            account.account_id,
+            viewer["identity"],
+            settings.demo_profiles_enabled,
+            limit=1,
+            min_age=max(min_age, 21),
+            max_age=max_age,
+            target_identity=target_identity,
+            interests=set(interests),
+            live_only=live_only,
+            origin_latitude=origin_latitude,
+            origin_longitude=origin_longitude,
+            max_distance_km=max_distance_km,
+            viewer_is_vip=viewer["subscription_tier"] == "vip",
+        )
+        if nearby_rows:
+            candidate_rows = _visible_profile_rows(
+                db,
+                account.account_id,
+                viewer["identity"],
+                settings.demo_profiles_enabled,
+                limit=DISCOVERY_PAGE_SIZE + 1,
+                cursor=cursor,
+                min_age=max(min_age, 21),
+                max_age=max_age,
+                target_identity=target_identity,
+                interests=set(interests),
+                live_only=live_only,
+                origin_latitude=origin_latitude,
+                origin_longitude=origin_longitude,
+                max_distance_km=max_distance_km,
+                viewer_is_vip=viewer["subscription_tier"] == "vip",
+            )
+        else:
+            any_rows = _visible_profile_rows(
+                db,
+                account.account_id,
+                viewer["identity"],
+                settings.demo_profiles_enabled,
+                limit=1,
+                min_age=max(min_age, 21),
+                max_age=max_age,
+                target_identity=target_identity,
+                interests=set(interests),
+                live_only=live_only,
+            )
+            if any_rows:
+                distance_expanded = True
+                candidate_rows = _visible_profile_rows(
+                    db,
+                    account.account_id,
+                    viewer["identity"],
+                    settings.demo_profiles_enabled,
+                    limit=DISCOVERY_PAGE_SIZE + 1,
+                    cursor=cursor,
+                    min_age=max(min_age, 21),
+                    max_age=max_age,
+                    target_identity=target_identity,
+                    interests=set(interests),
+                    live_only=live_only,
+                    origin_latitude=origin_latitude,
+                    origin_longitude=origin_longitude,
+                )
+            else:
+                candidate_rows = []
+    else:
+        candidate_rows = _visible_profile_rows(
+            db,
+            account.account_id,
+            viewer["identity"],
+            settings.demo_profiles_enabled,
+            limit=DISCOVERY_PAGE_SIZE + 1,
+            cursor=cursor,
+            min_age=max(min_age, 21),
+            max_age=max_age,
+            target_identity=target_identity,
+            interests=set(interests),
+            live_only=live_only,
+        )
 
+    candidates: list[DiscoveryProfileResponse] = []
+    for row in candidate_rows[:DISCOVERY_PAGE_SIZE]:
         distance = None
         candidate_latitude, candidate_longitude = _profile_coordinates(row)
         if (
@@ -832,31 +981,12 @@ def get_discovery_feed(
                 origin_latitude,
                 origin_longitude,
             )
-        viewer_is_vip = viewer["subscription_tier"] == "vip"
-        target_is_vip = (
-            _effective_subscription_tier(row["subscription_tier"], row["vip_expires_at"]) == "vip"
-        )
-        distance_waived = viewer_is_vip and target_is_vip
-        candidate = _member_profile(row, distance, viewer["gender"])
-        all_matching_candidates.append(candidate)
-        if (
-            max_distance_km is not None
-            and not distance_waived
-            and (distance is None or distance > max_distance_km)
-        ):
-            continue
-        candidates.append(candidate)
+        candidates.append(_member_profile(row, distance, viewer["gender"]))
 
-    distance_expanded = max_distance_km is not None and not candidates and bool(all_matching_candidates)
-    if distance_expanded:
-        candidates = all_matching_candidates
-    if origin_latitude is not None and origin_longitude is not None:
-        candidates.sort(key=lambda profile: (profile.distance_km is None, profile.distance_km or 0, profile.id))
-
-    page = candidates[cursor : cursor + DISCOVERY_PAGE_SIZE]
+    page = candidates
     next_cursor = (
         cursor + DISCOVERY_PAGE_SIZE
-        if cursor + DISCOVERY_PAGE_SIZE < len(candidates)
+        if len(candidate_rows) > DISCOVERY_PAGE_SIZE
         else None
     )
     record_audit_event(

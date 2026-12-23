@@ -45,7 +45,14 @@ import {
   stopLocationSharing,
 } from '@/lib/api/profiles'
 import type { DiscoveryFilters, MemberProfile, ProfileSearchResult } from '@/lib/api/types'
-import { getCurrentLocation, searchLocations, type CurrentLocation, type LocationSearchResult } from '@/lib/location'
+import {
+  getApproximateArea,
+  getCurrentLocation,
+  getPrefetchedCurrentLocation,
+  searchLocations,
+  type CurrentLocation,
+  type LocationSearchResult,
+} from '@/lib/location'
 import { CircleCard } from '../components/circle-card'
 import { FiltersDrawer } from '../components/filters-drawer'
 import { GoogleMapView, isGoogleMapsConfigured } from '../components/google-map-view'
@@ -413,8 +420,8 @@ export function DiscoverPage() {
   const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
   const [mapLocationLabel, setMapLocationLabel] = useState('')
 
-  const initialLocationRequest = useRef<Promise<CurrentLocation> | null>(null)
   const manualMapLocationSelected = useRef(false)
+  const savedAreaLookup = useRef<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listboxId = useId()
 
@@ -457,6 +464,83 @@ export function DiscoverPage() {
   )
   const hasOrigin = Boolean(userLocation || mapCenter || savedMapCenter)
 
+  useEffect(() => {
+    const area = ownProfile?.area.trim()
+    if (
+      savedMapCenter &&
+      area?.toLowerCase() === 'nearby' &&
+      !mapLocationLabel &&
+      !userLocation &&
+      !manualMapLocationSelected.current
+    ) {
+      const lookupKey = `${savedMapCenter[0]},${savedMapCenter[1]}`
+      if (savedAreaLookup.current === lookupKey) return
+      savedAreaLookup.current = lookupKey
+      let active = true
+      void getApproximateArea({
+        latitude: savedMapCenter[0],
+        longitude: savedMapCenter[1],
+        accuracyMeters: 0,
+      })
+        .then((approximateArea) => {
+          if (!active || manualMapLocationSelected.current) return
+          if (approximateArea) {
+            setMapLocationLabel(approximateArea)
+            setCurrentLocationMessage(null)
+          } else {
+            setCurrentLocationMessage('We could not name your saved area. Search for a nearby place instead.')
+          }
+        })
+        .catch(() => {
+          if (active && !manualMapLocationSelected.current) {
+            setCurrentLocationMessage('We could not name your saved area. Search for a nearby place instead.')
+          }
+        })
+
+      return () => {
+        active = false
+      }
+    }
+
+    if (
+      !area ||
+      area.toLowerCase() === 'nearby' ||
+      savedMapCenter ||
+      mapCenter ||
+      userLocation ||
+      manualMapLocationSelected.current ||
+      savedAreaLookup.current === area
+    ) {
+      return
+    }
+
+    savedAreaLookup.current = area
+    let active = true
+    setCurrentLocationMessage('Finding your saved area…')
+    void searchLocations(area)
+      .then((results) => {
+        if (!active || manualMapLocationSelected.current) return
+        const match = results[0]
+        if (!match) {
+          setCurrentLocationMessage('We could not locate your saved area. Search for a nearby place instead.')
+          return
+        }
+        setMapCenter([match.latitude, match.longitude])
+        setMapLocationLabel(match.area)
+        setCurrentLocationMessage(null)
+        resetPaging()
+      })
+      .catch(() => {
+        if (active && !manualMapLocationSelected.current) {
+          setCurrentLocationMessage('We could not locate your saved area. Search for a nearby place instead.')
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [mapCenter, mapLocationLabel, ownProfile?.area, savedMapCenter, userLocation])
+
   const effectiveFilters = useMemo(
     () => (locationEnabled ? filters : { ...filters, maxDistanceKm: 200 }),
     [filters, locationEnabled],
@@ -466,28 +550,13 @@ export function DiscoverPage() {
     return filters.interests.length + (strip(filters) !== strip(DEFAULT_FILTERS) ? 1 : 0)
   }, [filters])
 
-  /* ---- initial location fix ---- */
+  /* ---- location explicitly prepared during authentication ---- */
 
   useEffect(() => {
-    let active = true
-    setCurrentLocationMessage('Requesting your current location…')
-    initialLocationRequest.current ??= getCurrentLocation()
-    initialLocationRequest.current
-      .then((location) => {
-        if (!active || manualMapLocationSelected.current) return
-        setUserLocation(location)
-        resetPaging()
-        setCurrentLocationMessage(null)
-      })
-      .catch(() => {
-        if (!active || manualMapLocationSelected.current) return
-        setCurrentLocationMessage(
-          'Location is unavailable. Showing your saved area if available; search for a place to choose another area.',
-        )
-      })
-    return () => {
-      active = false
-    }
+    const location = getPrefetchedCurrentLocation()
+    if (!location) return
+    setUserLocation(location)
+    resetPaging()
   }, [])
 
   /* ---- feed ---- */
@@ -922,7 +991,7 @@ export function DiscoverPage() {
 
       {/* Map */}
       <div className="relative isolate mt-3 h-[54dvh] max-h-[480px] min-h-[360px] w-full overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-sm sm:mt-4 sm:h-[70vh] sm:max-h-none sm:min-h-[520px]">
-        {googleMapsReady ? (
+        {googleMapsReady && hasOrigin ? (
           <GoogleMapView
             profiles={items}
             highlightedId={items[0]?.id}
@@ -934,7 +1003,9 @@ export function DiscoverPage() {
         ) : (
           <div className="flex size-full items-center justify-center bg-ink-100 p-6 text-center">
             <p className="max-w-sm text-sm font-medium text-ink-600" role="status">
-              Google Maps is not configured for this environment.
+              {googleMapsReady
+                ? 'Choose or confirm your main area to place nearby profiles on the map.'
+                : 'Google Maps is not configured for this environment.'}
             </p>
           </div>
         )}

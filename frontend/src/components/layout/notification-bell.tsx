@@ -11,6 +11,7 @@ import {
   listRealtimeEvents,
   realtimeWebSocketProtocols,
   realtimeWebSocketUrl,
+  setRealtimeConnectionState,
   type RealtimeEvent,
 } from '@/lib/api/realtime'
 import { ApiError } from '@/lib/api/types'
@@ -48,6 +49,8 @@ export function NotificationBell() {
     let reportedFailure = false
     let fallbackInFlight = false
     let socket: WebSocket | undefined
+
+    setRealtimeConnectionState('connecting')
 
     function consumeEvent(event: RealtimeEvent) {
       if (cursor !== undefined && event.id <= cursor) return
@@ -137,7 +140,7 @@ export function NotificationBell() {
       })
     }
 
-    function scheduleFallbackPoll(delay = (document.hidden ? 60_000 : 15_000)) {
+    function scheduleFallbackPoll(delay = (document.hidden ? 60_000 : 30_000)) {
       if (disposed || fallbackTimer !== undefined || socket?.readyState === WebSocket.OPEN) return
       fallbackTimer = window.setTimeout(() => {
         fallbackTimer = undefined
@@ -201,6 +204,7 @@ export function NotificationBell() {
         nextSocket.onopen = () => {
           reconnectDelay = 1000
           reportedFailure = false
+          setRealtimeConnectionState('connected')
           if (fallbackTimer !== undefined) {
             window.clearTimeout(fallbackTimer)
             fallbackTimer = undefined
@@ -223,16 +227,18 @@ export function NotificationBell() {
         }
         nextSocket.onclose = (event) => {
           if (disposed) return
+          setRealtimeConnectionState('fallback')
           if (event.code === 4401) {
             window.dispatchEvent(new Event(SESSION_INVALIDATED_EVENT))
             return
           }
-          scheduleFallbackPoll(0)
+          scheduleFallbackPoll(3000)
           scheduleReconnect()
         }
         nextSocket.onerror = () => nextSocket.close()
       } catch {
-        scheduleFallbackPoll(0)
+        setRealtimeConnectionState('fallback')
+        scheduleFallbackPoll(3000)
         scheduleReconnect()
       }
     }
@@ -251,6 +257,7 @@ export function NotificationBell() {
     void connect()
     return () => {
       disposed = true
+      setRealtimeConnectionState('fallback')
       document.removeEventListener('visibilitychange', handleVisibilityChange)
       if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer)
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)

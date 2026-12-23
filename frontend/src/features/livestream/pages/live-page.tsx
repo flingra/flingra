@@ -9,10 +9,12 @@ import type {
   IRemoteVideoTrack,
 } from 'agora-rtc-sdk-ng'
 import { Gift, Loader2, PhoneCall, RefreshCcw, UserPlus, X } from 'lucide-react'
+import { Avatar } from '@/components/ui/avatar'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useToast } from '@/components/ui/toast'
+import { resolveMediaUrl } from '@/lib/api/client'
 import { cn } from '@/lib/utils'
 import { useSessionStore } from '@/lib/stores/session-store'
 import { getOwnedGifts, spendOwnedGift } from '@/lib/api/wallet'
@@ -39,6 +41,7 @@ import { ChatPanel } from '../components/chat-panel'
 import { ParticipantStack } from '../components/participant-stack'
 import { ViewerStrip } from '../components/viewer-strip'
 import { JoinRequestPanel } from '../components/join-request-panel'
+import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
 
 export function LivePage() {
   const { streamId = '' } = useParams()
@@ -68,11 +71,13 @@ export function LivePage() {
   const heartbeatFailedRef = useRef(false)
   const canChatRef = useRef(false)
   const sendingGiftRef = useRef(false)
+  const livePollingInterval = useRealtimeFallbackRefetchInterval(30_000)
+  const liveMessagePollingInterval = useRealtimeFallbackRefetchInterval(15_000)
 
   const { data: stream, isLoading, isError } = useQuery({
     queryKey: ['live-stream', streamId],
     queryFn: () => getLiveStream(streamId),
-    refetchInterval: 10000,
+    refetchInterval: livePollingInterval,
     refetchIntervalInBackground: false,
     retry: false,
   })
@@ -82,7 +87,7 @@ export function LivePage() {
   const { data: participants = [] } = useQuery({
     queryKey: ['live-participants', streamId],
     queryFn: () => listParticipants(streamId),
-    refetchInterval: 10000,
+    refetchInterval: livePollingInterval,
     refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
@@ -92,21 +97,21 @@ export function LivePage() {
   const { data: viewers = [] } = useQuery({
     queryKey: ['live-viewers', streamId],
     queryFn: () => listStreamViewers(streamId),
-    refetchInterval: 10000,
+    refetchInterval: livePollingInterval,
     refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
   const { data: messages = [] } = useQuery({
     queryKey: ['live-messages', streamId],
     queryFn: () => listStreamMessages(streamId),
-    refetchInterval: 5000,
+    refetchInterval: liveMessagePollingInterval,
     refetchIntervalInBackground: false,
     enabled: Boolean(stream),
   })
   const { data: joinRequests = [] } = useQuery({
     queryKey: ['live-join-requests', streamId],
     queryFn: () => listJoinRequests(streamId),
-    refetchInterval: 10000,
+    refetchInterval: livePollingInterval,
     refetchIntervalInBackground: false,
     enabled: Boolean(stream) && isHost,
   })
@@ -420,7 +425,7 @@ export function LivePage() {
         ) : (
           <div
             className="size-full scale-110 bg-cover bg-center blur-md"
-            style={{ backgroundImage: `url(${focused?.photo ?? stream.hostPhoto})` }}
+            style={{ backgroundImage: `url(${resolveMediaUrl(focused?.photo || stream.hostPhoto)})` }}
             aria-hidden="true"
           />
         )}
@@ -430,7 +435,7 @@ export function LivePage() {
       {/* Top bar */}
       <div className="relative z-10 flex items-center gap-3 p-4">
         <ProfileAvatarLink id={stream.hostId} name={stream.hostName}>
-          <img src={stream.hostPhoto} alt="" className="size-10 rounded-full border-2 border-white/70 object-cover" />
+          <Avatar name={stream.hostName} src={stream.hostPhoto} size="md" className="border-2 border-white/70" />
         </ProfileAvatarLink>
         <div className="min-w-0 flex-1">
           <p className="truncate font-bold">{stream.title}</p>

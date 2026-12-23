@@ -12,6 +12,7 @@ from app.database import (
     _apply_admin_mfa_migration,
     _apply_chat_interest_approval_migration,
     _apply_dojah_identity_verification_migration,
+    _apply_signed_media_uploads_migration,
     _apply_two_factor_challenge_repair_migration,
     run_migrations,
 )
@@ -168,6 +169,43 @@ def test_dojah_migration_matches_account_and_media_id_collations() -> None:
     assert create_table_sql.count(
         "CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
     ) == 4
+    assert "utf8mb4_0900_ai_ci" not in create_table_sql
+    assert len(connection.exec_driver_sql.call_args_list) == 2
+
+
+def test_signed_media_upload_migration_matches_account_and_media_collations() -> None:
+    connection = MagicMock()
+    column_results = [
+        {
+            "column_type": "varchar(64)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_general_ci",
+        },
+    ]
+    execute_results = []
+    for result in column_results:
+        query_result = MagicMock()
+        query_result.mappings.return_value.one_or_none.return_value = result
+        execute_results.append(query_result)
+    connection.execute.side_effect = execute_results
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000037_signed_media_uploads.sql"
+    )
+
+    _apply_signed_media_uploads_migration(connection, migration_path)
+
+    create_table_sql = connection.exec_driver_sql.call_args_list[1].args[0]
+    assert "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" in create_table_sql
+    assert "CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci" in create_table_sql
     assert "utf8mb4_0900_ai_ci" not in create_table_sql
     assert len(connection.exec_driver_sql.call_args_list) == 2
 

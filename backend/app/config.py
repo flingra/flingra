@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     db_password: SecretStr | None = None
     db_ssl_mode: str = "REQUIRED"
     db_ssl_ca: Path | None = None
+    db_pool_size: int = Field(default=5, ge=1, le=50)
+    db_max_overflow: int = Field(default=5, ge=0, le=50)
+    db_pool_timeout: float = Field(default=30.0, gt=0, le=300)
     session_cookie_name: str = "flingra_session"
     session_ttl_hours: int = 720
     admin_session_ttl_hours: int = Field(default=8, ge=1, le=24)
@@ -55,6 +58,7 @@ class Settings(BaseSettings):
     cloudinary_cloud_name: str | None = None
     cloudinary_api_key: str | None = None
     cloudinary_api_secret: SecretStr | None = None
+    cloudinary_video_upload_preset: str | None = None
     media_upload_max_bytes: int = Field(default=10_485_760, ge=1)
     video_upload_max_bytes: int = Field(default=52_428_800, ge=1)
     brevo_api_key: SecretStr | None = None

@@ -1,7 +1,8 @@
-import { type ChangeEvent, useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Camera, Crown, Images, Lock, Unlock, Video as VideoIcon, X } from 'lucide-react'
 import { Card } from '@/components/ui/card'
+import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -28,11 +29,24 @@ export function EditProfilePage() {
   const [bio, setBio] = useState('')
   const [photos, setPhotos] = useState<string[]>([])
   const [videos, setVideos] = useState<ProfileVideo[]>([])
+  const [photoPreview, setPhotoPreview] = useState<{ url: string; state: MediaUploadState } | null>(null)
+  const [videoPreview, setVideoPreview] = useState<{ url: string; state: MediaUploadState } | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadingVideo, setUploadingVideo] = useState(false)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
+  const localPreviewUrls = useRef(new Set<string>())
+
+  useEffect(() => () => {
+    localPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPreviewUrls.current.clear()
+  }, [])
+
+  function revokePreview(url: string) {
+    URL.revokeObjectURL(url)
+    localPreviewUrls.current.delete(url)
+  }
 
   useEffect(() => {
     if (!data) return
@@ -46,12 +60,25 @@ export function EditProfilePage() {
 
   async function handleAddPhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (!file) return
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    setPhotoPreview({ url: previewUrl, state: 'uploading' })
     setUploading(true)
     try {
       const url = await uploadPhoto(file)
       setPhotos((current) => [...current, url])
       setDirty(true)
+      setPhotoPreview(null)
+      revokePreview(previewUrl)
+    } catch (error) {
+      setPhotoPreview({ url: previewUrl, state: 'failed' })
+      showToast({
+        title: 'Could not upload photo',
+        description: error instanceof Error ? error.message : 'Check your connection and try again.',
+        variant: 'error',
+      })
     } finally {
       setUploading(false)
     }
@@ -64,7 +91,11 @@ export function EditProfilePage() {
 
   async function handleAddVideo(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (!file) return
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    setVideoPreview({ url: previewUrl, state: 'uploading' })
     setUploadingVideo(true)
     try {
       let previewImage: string | undefined
@@ -80,9 +111,28 @@ export function EditProfilePage() {
       const url = await uploadVideo(file)
       setVideos((current) => [...current, { url, ...(previewImage ? { previewImage } : {}) }])
       setDirty(true)
+      setVideoPreview(null)
+      revokePreview(previewUrl)
+    } catch (error) {
+      setVideoPreview({ url: previewUrl, state: 'failed' })
+      showToast({
+        title: 'Could not upload video',
+        description: error instanceof Error ? error.message : 'Check your connection and try again.',
+        variant: 'error',
+      })
     } finally {
       setUploadingVideo(false)
     }
+  }
+
+  function removePhotoPreview() {
+    if (photoPreview) revokePreview(photoPreview.url)
+    setPhotoPreview(null)
+  }
+
+  function removeVideoPreview() {
+    if (videoPreview) revokePreview(videoPreview.url)
+    setVideoPreview(null)
   }
 
   function removeVideo(index: number) {
@@ -178,10 +228,27 @@ export function EditProfilePage() {
                   </button>
                 </div>
               ))}
+              {photoPreview && (
+                <div className="relative size-20">
+                  <MediaUploadOverlay state={photoPreview.state} label="profile photo" className="size-full rounded-2xl">
+                    <img src={photoPreview.url} alt="" className="size-full object-cover" />
+                  </MediaUploadOverlay>
+                  {photoPreview.state === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={removePhotoPreview}
+                      aria-label="Remove failed photo preview"
+                      className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
               {data?.canCreateContent && (
                 <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
                   <Camera className="size-5" aria-hidden="true" />
-                  <span className="text-xs">{uploading ? 'Uploading' : 'Add'}</span>
+                  <span className="text-xs">Add</span>
                   <input type="file" accept="image/*" className="sr-only" onChange={handleAddPhoto} disabled={uploading} />
                 </label>
               )}
@@ -230,9 +297,27 @@ export function EditProfilePage() {
                     )}
                   </div>
                 ))}
+                {videoPreview && (
+                  <div className="relative rounded-2xl border border-ink-100 p-2">
+                    <MediaUploadOverlay state={videoPreview.state} label="profile video" className="aspect-square w-full rounded-xl">
+                      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                      <video src={videoPreview.url} controls className="size-full object-cover" />
+                    </MediaUploadOverlay>
+                    {videoPreview.state === 'failed' && (
+                      <button
+                        type="button"
+                        onClick={removeVideoPreview}
+                        aria-label="Remove failed video preview"
+                        className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                )}
                 <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
                   <VideoIcon className="size-5" aria-hidden="true" />
-                  <span className="text-xs">{uploadingVideo ? 'Uploading' : 'Add'}</span>
+                  <span className="text-xs">Add</span>
                   <input type="file" accept="video/*" className="sr-only" onChange={handleAddVideo} disabled={uploadingVideo} />
                 </label>
               </div>

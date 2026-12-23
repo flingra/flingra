@@ -2,6 +2,7 @@ import logging
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 from pydantic import SecretStr
 
 from app.config import Settings
@@ -55,6 +56,28 @@ def test_readiness_reports_missing_database_configuration() -> None:
                 "FLINGRA_DB_HOST, FLINGRA_DB_NAME, FLINGRA_DB_USER, and "
                 "FLINGRA_DB_PASSWORD fields."
             ),
+        }
+    }
+
+
+def test_database_pool_exhaustion_returns_retryable_service_unavailable() -> None:
+    application = create_app(
+        Settings(database_url="mysql+pymysql://test", rate_limiting_enabled=False)
+    )
+
+    def pool_exhausted() -> None:
+        raise SQLAlchemyTimeoutError("pool timeout")
+
+    application.add_api_route("/test-pool-exhaustion", pool_exhausted)
+    with TestClient(application) as client:
+        response = client.get("/test-pool-exhaustion")
+
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "1"
+    assert response.json() == {
+        "error": {
+            "code": "SERVICE_UNAVAILABLE",
+            "message": "The database is busy. Please retry shortly.",
         }
     }
 

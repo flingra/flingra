@@ -1,7 +1,7 @@
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
+import { ArrowLeft, Check, CircleAlert, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
@@ -15,8 +15,12 @@ import { listMessages, listThreads, proposePaymentInChat, sendMessage, uploadCha
 import { getOwnProfile, getProfile } from '@/lib/api/profiles'
 import { acceptMeetupPayment, cancelMeetupPayment, declineMeetupPayment, listMeetupPayments } from '@/lib/api/wallet'
 import { useSessionStore } from '@/lib/stores/session-store'
-import { ApiError } from '@/lib/api/types'
+import { ApiError, type DirectMessage } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
+import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
+
+type LocalMessageStatus = 'pending' | 'failed'
+type ChatMessage = DirectMessage & { localStatus?: LocalMessageStatus }
 
 function formatMessageTime(value: string) {
   const date = new Date(value)
@@ -32,8 +36,7 @@ export function ChatPage() {
   const queryClient = useQueryClient()
   const accountId = useSessionStore((state) => state.session?.accountId)
   const [text, setText] = useState('')
-  const [sending, setSending] = useState(false)
-  const [uploadingAttachment, setUploadingAttachment] = useState(false)
+  const [optimisticMessages, setOptimisticMessages] = useState<ChatMessage[]>([])
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [proposingPayment, setProposingPayment] = useState(false)
@@ -43,6 +46,8 @@ export function ChatPage() {
   } | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const localAttachmentUrls = useRef(new Set<string>())
+  const realtimePollingInterval = useRealtimeFallbackRefetchInterval(60_000)
 
   const { data: threads, isLoading: threadsLoading } = useQuery({ queryKey: ['chat-threads'], queryFn: listThreads })
   const thread = threads?.find((item) => item.id === threadId)
@@ -59,17 +64,28 @@ export function ChatPage() {
     queryKey: ['chat-messages', threadId],
     queryFn: () => listMessages(threadId),
     enabled: !!thread,
-    refetchInterval: 15000,
+    refetchInterval: realtimePollingInterval,
     refetchIntervalInBackground: false,
   })
   const { data: meetupPayments = [] } = useQuery({
     queryKey: ['meetup-payments'],
     queryFn: listMeetupPayments,
   })
+  const visibleMessages: ChatMessage[] = [
+    ...messages,
+    ...optimisticMessages.filter((pending) => (
+      pending.threadId === threadId && !messages.some((message) => message.id === pending.id)
+    )),
+  ].sort((first, second) => first.createdAt.localeCompare(second.createdAt))
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' })
-  }, [messages.length])
+  }, [visibleMessages.length])
+
+  useEffect(() => () => {
+    localAttachmentUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localAttachmentUrls.current.clear()
+  }, [])
 
   async function refresh() {
     await queryClient.invalidateQueries({ queryKey: ['chat-messages', threadId] })
@@ -83,35 +99,79 @@ export function ChatPage() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!text.trim() || sending || !thread) return
-    setSending(true)
+    const messageText = text.trim()
+    if (!messageText || !thread) return
+    const id = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const optimisticMessage: ChatMessage = {
+      id,
+      threadId,
+      authorId: accountId ?? '',
+      text: messageText,
+      createdAt: new Date().toISOString(),
+      localStatus: 'pending',
+    }
+    setOptimisticMessages((current) => [...current, optimisticMessage])
+    setText('')
     try {
-      await sendMessage(threadId, text.trim())
-      setText('')
-      await refresh()
-    } finally {
-      setSending(false)
+      const sentMessage = await sendMessage(threadId, messageText)
+      setOptimisticMessages((current) => current.map((message) => (
+        message.id === id ? { ...sentMessage } : message
+      )))
+      void refresh()
+    } catch (error) {
+      setOptimisticMessages((current) => current.map((message) => (
+        message.id === id ? { ...message, localStatus: 'failed' } : message
+      )))
+      showToast({
+        title: "Couldn't send message",
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     }
   }
 
   async function handleAttachment(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     if (!file || !thread) return
-    setUploadingAttachment(true)
+    const messageText = text.trim()
+    const id = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    const previewUrl = URL.createObjectURL(file)
+    localAttachmentUrls.current.add(previewUrl)
+    const attachmentType = file.type.startsWith('image/')
+      ? 'image'
+      : file.type.startsWith('video/')
+        ? 'video'
+        : 'file'
+    const optimisticMessage: ChatMessage = {
+      id,
+      threadId,
+      authorId: accountId ?? '',
+      text: messageText,
+      attachment: { url: previewUrl, type: attachmentType, name: file.name },
+      createdAt: new Date().toISOString(),
+      localStatus: 'pending',
+    }
+    setOptimisticMessages((current) => [...current, optimisticMessage])
+    setText('')
+    event.target.value = ''
     try {
       const attachment = await uploadChatAttachment(file)
-      await sendMessage(threadId, text.trim(), attachment)
-      setText('')
-      await refresh()
+      const sentMessage = await sendMessage(threadId, messageText, attachment)
+      setOptimisticMessages((current) => current.map((message) => (
+        message.id === id ? { ...sentMessage } : message
+      )))
+      URL.revokeObjectURL(previewUrl)
+      localAttachmentUrls.current.delete(previewUrl)
+      void refresh()
     } catch (error) {
+      setOptimisticMessages((current) => current.map((message) => (
+        message.id === id ? { ...message, localStatus: 'failed' } : message
+      )))
       showToast({
         title: "Couldn't send attachment",
         description: error instanceof ApiError ? error.message : 'Try again.',
         variant: 'error',
       })
-    } finally {
-      setUploadingAttachment(false)
-      event.target.value = ''
     }
   }
 
@@ -269,7 +329,7 @@ export function ChatPage() {
             className="min-h-0 flex-1 overflow-y-auto bg-ink-50/60 px-3 py-5 sm:px-6 sm:py-7 lg:px-8"
           >
             <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-3">
-        {messages.length === 0 ? (
+        {visibleMessages.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 py-8 text-center">
             <ProfileAvatarLink id={thread.otherId} name={thread.otherName}>
               <Avatar name={thread.otherName} src={thread.otherPhoto} size="lg" />
@@ -280,7 +340,7 @@ export function ChatPage() {
             </div>
           </div>
         ) : (
-          messages.map((message) => {
+          visibleMessages.map((message) => {
             const fromOther = message.authorId === thread.otherId
             const payment = message.paymentId ? meetupPayments.find((item) => item.id === message.paymentId) : undefined
             const isRespondingToPayment = payment && responding?.id === payment.id
@@ -347,22 +407,56 @@ export function ChatPage() {
               >
                 {message.attachment &&
                   (message.attachment.type === 'image' ? (
-                    <img
-                      src={message.attachment.url}
-                      alt={message.attachment.name}
-                      className="max-h-[min(60vh,28rem)] max-w-[88%] rounded-2xl border border-ink-100 object-cover shadow-sm"
-                    />
+                    <div className="relative max-w-[88%] overflow-hidden rounded-2xl border border-ink-100 shadow-sm">
+                      <img
+                        src={message.attachment.url}
+                        alt={message.attachment.name}
+                        className="max-h-[min(60vh,28rem)] object-cover"
+                      />
+                      {message.localStatus === 'pending' && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-ink-900/25">
+                          <Loader2 className="size-9 animate-spin text-white drop-shadow" aria-label="Sending image" />
+                        </div>
+                      )}
+                      {message.localStatus === 'failed' && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-ink-900/35">
+                          <CircleAlert className="size-9 text-white drop-shadow" aria-label="Image failed to send" />
+                        </div>
+                      )}
+                    </div>
                   ) : message.attachment.type === 'video' ? (
-                    // eslint-disable-next-line jsx-a11y/media-has-caption
-                    <video src={message.attachment.url} controls className="max-h-[min(60vh,28rem)] max-w-[88%] rounded-2xl border border-ink-100 shadow-sm" />
+                    <div className="relative max-w-[88%] overflow-hidden rounded-2xl border border-ink-100 shadow-sm">
+                      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                      <video src={message.attachment.url} controls className="max-h-[min(60vh,28rem)]" />
+                      {message.localStatus === 'pending' && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-ink-900/25">
+                          <Loader2 className="size-9 animate-spin text-white drop-shadow" aria-label="Sending video" />
+                        </div>
+                      )}
+                      {message.localStatus === 'failed' && (
+                        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-ink-900/35">
+                          <CircleAlert className="size-9 text-white drop-shadow" aria-label="Video failed to send" />
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <a
                       href={message.attachment.url}
                       download={message.attachment.name}
-                      className="flex max-w-[88%] items-center gap-2 rounded-2xl border border-ink-200 bg-white px-3.5 py-2.5 text-sm font-medium text-ink-700 shadow-sm hover:bg-ink-50"
+                      className="relative flex max-w-[88%] items-center gap-2 rounded-2xl border border-ink-200 bg-white px-3.5 py-2.5 text-sm font-medium text-ink-700 shadow-sm hover:bg-ink-50"
                     >
                       <FileText className="size-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">{message.attachment.name}</span>
+                      {message.localStatus === 'pending' && (
+                        <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/80">
+                          <Loader2 className="size-6 animate-spin text-primary-600" aria-label="Sending document" />
+                        </span>
+                      )}
+                      {message.localStatus === 'failed' && (
+                        <span className="absolute inset-0 flex items-center justify-center rounded-2xl bg-white/80">
+                          <CircleAlert className="size-6 text-danger" aria-label="Document failed to send" />
+                        </span>
+                      )}
                     </a>
                   ))}
                 {message.text && (
@@ -383,6 +477,36 @@ export function ChatPage() {
                 >
                   {formatMessageTime(message.createdAt)}
                 </time>
+                {!fromOther && (
+                  <span
+                    className={cn(
+                      'flex items-center gap-1 px-1 text-[11px]',
+                      message.localStatus === 'failed' ? 'text-danger' : 'text-ink-400',
+                    )}
+                    aria-label={
+                      message.localStatus === 'pending'
+                        ? 'Sending'
+                        : message.localStatus === 'failed'
+                          ? 'Failed to send'
+                          : 'Sent'
+                    }
+                    title={
+                      message.localStatus === 'pending'
+                        ? 'Sending'
+                        : message.localStatus === 'failed'
+                          ? 'Failed to send'
+                          : 'Sent'
+                    }
+                  >
+                    {message.localStatus === 'pending' ? (
+                      <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                    ) : message.localStatus === 'failed' ? (
+                      <CircleAlert className="size-3" aria-hidden="true" />
+                    ) : (
+                      <Check className="size-3.5" aria-hidden="true" />
+                    )}
+                  </span>
+                )}
               </div>
             )
           })
@@ -399,22 +523,18 @@ export function ChatPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*,video/*,.pdf,.doc,.docx"
+            accept="image/*,video/*,.pdf"
             className="sr-only"
             onChange={handleAttachment}
-            disabled={uploadingAttachment}
           />
               <div className="flex min-h-12 min-w-0 flex-1 items-center gap-1 rounded-2xl border border-ink-100 bg-ink-50 p-1.5 transition focus-within:border-primary-300 focus-within:bg-white focus-within:ring-4 focus-within:ring-primary-100">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={uploadingAttachment}
                   aria-label="Attach a file"
                   className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-ink-500 transition-colors hover:bg-ink-100 hover:text-ink-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {uploadingAttachment
-                    ? <Loader2 className="size-4 animate-spin" aria-hidden="true" />
-                    : <Paperclip className="size-4" aria-hidden="true" />}
+                  <Paperclip className="size-4" aria-hidden="true" />
                 </button>
                 {canProposePayment && (
                   <button
@@ -436,7 +556,7 @@ export function ChatPage() {
                 />
                 <button
                   type="submit"
-                  disabled={!text.trim() || sending}
+                  disabled={!text.trim()}
                   aria-label="Send message"
                   className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-primary-500 text-white transition-colors hover:bg-primary-600 disabled:cursor-not-allowed disabled:opacity-45"
                 >

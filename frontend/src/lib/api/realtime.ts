@@ -4,6 +4,46 @@ import {
   ensureCsrfHeaders,
   pollingApiRequest,
 } from './client'
+import { useSyncExternalStore } from 'react'
+
+export type RealtimeConnectionState = 'connecting' | 'connected' | 'fallback'
+
+let realtimeConnectionState: RealtimeConnectionState = 'fallback'
+const realtimeConnectionListeners = new Set<() => void>()
+
+function subscribeRealtimeConnection(listener: () => void) {
+  realtimeConnectionListeners.add(listener)
+  return () => realtimeConnectionListeners.delete(listener)
+}
+
+export function setRealtimeConnectionState(nextState: RealtimeConnectionState) {
+  if (realtimeConnectionState === nextState) return
+  realtimeConnectionState = nextState
+  for (const listener of realtimeConnectionListeners) listener()
+}
+
+export function getRealtimeConnectionState() {
+  return realtimeConnectionState
+}
+
+export function useRealtimeConnectionState() {
+  return useSyncExternalStore(
+    subscribeRealtimeConnection,
+    getRealtimeConnectionState,
+    getRealtimeConnectionState,
+  )
+}
+
+export function realtimeFallbackRefetchInterval(baseInterval: number): number | false {
+  if (document.hidden || realtimeConnectionState === 'connected') return false
+  const jitter = 0.9 + (Math.random() * 0.2)
+  return Math.round(baseInterval * jitter)
+}
+
+export function useRealtimeFallbackRefetchInterval(baseInterval: number): number | false {
+  useRealtimeConnectionState()
+  return realtimeFallbackRefetchInterval(baseInterval)
+}
 
 export interface RealtimeEvent {
   id: number

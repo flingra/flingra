@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { useToast } from '@/components/ui/toast'
 import { signOut } from '@/lib/api/auth'
+import { clearPrefetchedCurrentLocation } from '@/lib/location'
 import { ApiError } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
@@ -22,6 +23,7 @@ export function useSignOut() {
     try {
       await signOut()
       queryClient.clear()
+      clearPrefetchedCurrentLocation()
       setSession(null)
       navigate(path, { replace: true })
       return true

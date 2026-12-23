@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { GoogleButton } from '@/components/ui/google-button'
 import { ProgressSteps } from '@/components/ui/progress-steps'
 import { AuthPageShell } from '../components/auth-page-shell'
+import { LocationWarmupButton } from '../components/location-warmup-button'
 import { continueWithGoogle, currentSession, signUp } from '@/lib/api/auth'
 import { ApiError, type AccountStage } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
@@ -360,6 +361,10 @@ export function SignUpPage() {
                 <Input id="referralCode" autoComplete="off" placeholder="FLINGRA-XXXX" {...register('referralCode')} />
               </Field>
             </>
+          )}
+
+          {((step === 3 && !googlePending) || (step === 2 && googlePending)) && (
+            <LocationWarmupButton />
           )}
 
           <div className="mt-1 flex gap-3">

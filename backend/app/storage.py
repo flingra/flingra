@@ -3,6 +3,7 @@ import time
 from typing import Protocol
 
 import cloudinary
+from cloudinary import api
 from cloudinary import uploader, utils
 from cloudinary.exceptions import Error as CloudinaryError
 from fastapi import Request
@@ -19,6 +20,14 @@ class ObjectStorage(Protocol):
 
     def get_url(self, key: str, content_type: str = "image/jpeg") -> str: ...
 
+    def create_signed_video_upload(
+        self,
+        key: str,
+        content_type: str,
+    ) -> dict[str, object]: ...
+
+    def get_video_resource(self, key: str) -> dict[str, object]: ...
+
 
 class CloudinaryObjectStorage:
     def __init__(self, settings: Settings) -> None:
@@ -29,10 +38,14 @@ class CloudinaryObjectStorage:
         ):
             raise ServiceUnavailable("Media storage is not configured.")
 
+        self.cloud_name = settings.cloudinary_cloud_name
+        self.api_key = settings.cloudinary_api_key
+        self.api_secret = settings.cloudinary_api_secret.get_secret_value()
+        self.video_upload_preset = settings.cloudinary_video_upload_preset
         cloudinary.config(
             cloud_name=settings.cloudinary_cloud_name,
             api_key=settings.cloudinary_api_key,
-            api_secret=settings.cloudinary_api_secret.get_secret_value(),
+            api_secret=self.api_secret,
             secure=True,
         )
 
@@ -55,6 +68,40 @@ class CloudinaryObjectStorage:
                 use_filename=False,
                 unique_filename=False,
             )
+        except (CloudinaryError, HTTPError, OSError) as exc:
+            raise ServiceUnavailable("Media storage is temporarily unavailable.") from exc
+
+    def create_signed_video_upload(
+        self,
+        key: str,
+        content_type: str,
+    ) -> dict[str, object]:
+        if not self.video_upload_preset:
+            raise ServiceUnavailable("Direct video uploads are not configured.")
+        if content_type not in {"video/mp4", "video/webm"}:
+            raise ValueError("Unsupported Cloudinary video type.")
+        timestamp = int(time.time())
+        params = {
+            "overwrite": "false",
+            "public_id": key,
+            "timestamp": str(timestamp),
+            "type": "authenticated",
+            "upload_preset": self.video_upload_preset,
+        }
+        signature = utils.api_sign_request(params, self.api_secret)
+        return {
+            "uploadUrl": (
+                f"https://api.cloudinary.com/v1_1/"
+                f"{self.cloud_name}/video/upload"
+            ),
+            "apiKey": self.api_key,
+            "signature": signature,
+            "params": params,
+        }
+
+    def get_video_resource(self, key: str) -> dict[str, object]:
+        try:
+            return api.resource(key, resource_type="video", type="authenticated")
         except (CloudinaryError, HTTPError, OSError) as exc:
             raise ServiceUnavailable("Media storage is temporarily unavailable.") from exc
 
@@ -100,7 +147,6 @@ class CloudinaryObjectStorage:
         if content_type == "application/pdf":
             return "raw"
         raise ValueError("Unsupported Cloudinary media type.")
-
 
 def get_object_storage(request: Request) -> ObjectStorage:
     storage = request.app.state.media_storage

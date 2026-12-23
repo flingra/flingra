@@ -11,8 +11,10 @@ import { PasswordInput } from '@/components/ui/password-input'
 import { Button } from '@/components/ui/button'
 import { GoogleButton } from '@/components/ui/google-button'
 import { AuthPageShell } from '../components/auth-page-shell'
+import { LocationWarmupButton } from '../components/location-warmup-button'
 import { continueWithGoogle, signIn } from '@/lib/api/auth'
-import { getOwnProfile } from '@/lib/api/profiles'
+import { preloadAuthenticatedHome } from '@/lib/auth-warmup'
+import { getPrefetchedCurrentLocation } from '@/lib/location'
 import { ApiError, type Session } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
@@ -48,12 +50,8 @@ export function LoginPage() {
     queryClient.clear()
     setSession(session)
     const from = (location.state as { from?: string } | null)?.from
-    if (session.stage === 'active' && !from) {
-      void queryClient.prefetchQuery({
-        queryKey: ['own-profile'],
-        queryFn: getOwnProfile,
-        staleTime: 30_000,
-      })
+    if (session.stage === 'active') {
+      preloadAuthenticatedHome(queryClient, getPrefetchedCurrentLocation(), !from)
     }
     navigate(from && session.stage === 'active' ? from : STAGE_ROUTE[session.stage])
   }
@@ -181,6 +179,8 @@ export function LoginPage() {
               />
             </Field>
           )}
+
+          {mfaMethod === null && <LocationWarmupButton />}
 
           <Button
             type="submit"

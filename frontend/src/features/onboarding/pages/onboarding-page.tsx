@@ -1,5 +1,6 @@
-import { type ChangeEvent, useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useQuery } from '@tanstack/react-query'
 import { Camera, KeyRound, Mail } from 'lucide-react'
 import { Card } from '@/components/ui/card'
@@ -11,8 +12,10 @@ import { Chip } from '@/components/ui/chip'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/ui/avatar'
+import { MediaUploadOverlay } from '@/components/ui/media-upload-overlay'
 import { ProgressSteps } from '@/components/ui/progress-steps'
 import { useToast } from '@/components/ui/toast'
+import { preloadAuthenticatedHome } from '@/lib/auth-warmup'
 import { getOwnProfile, saveOwnProfile, uploadPhoto } from '@/lib/api/profiles'
 import {
   completeOnboarding,
@@ -27,6 +30,7 @@ import { INTERESTS } from '@/lib/constants/interests'
 import {
   getApproximateArea,
   getCurrentLocation,
+  getPrefetchedCurrentLocation,
   searchLocations,
   type LocationSearchResult,
 } from '@/lib/location'
@@ -79,6 +83,7 @@ interface SavedOnboardingProgress {
 
 export function OnboardingPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { showToast } = useToast()
   const setSession = useSessionStore((state) => state.setSession)
   const { data: existingProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
@@ -89,6 +94,8 @@ export function OnboardingPage() {
   const [draft, setDraft] = useState<Draft>(initialDraft)
   const [photoPreview, setPhotoPreview] = useState<string | null>(null)
   const [uploading, setUploading] = useState(false)
+  const [photoUploadFailed, setPhotoUploadFailed] = useState(false)
+  const localPhotoUrls = useRef(new Set<string>())
   const [finishing, setFinishing] = useState(false)
   const [locating, setLocating] = useState(false)
   const [locationError, setLocationError] = useState<string | null>(null)
@@ -106,6 +113,12 @@ export function OnboardingPage() {
   const [twoFactorError, setTwoFactorError] = useState<string | null>(null)
   const [twoFactorSending, setTwoFactorSending] = useState(false)
   const [progressHydrated, setProgressHydrated] = useState(false)
+  const prefetchedLocationApplied = useRef(false)
+
+  useEffect(() => () => {
+    localPhotoUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPhotoUrls.current.clear()
+  }, [])
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     setDraft((current) => ({ ...current, [key]: value }))
@@ -152,6 +165,36 @@ export function OnboardingPage() {
     }
     window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(progress))
   }, [draft, locationAccuracyMeters, progressHydrated, step, twoFactorMethod])
+
+  useEffect(() => {
+    if (!progressHydrated || prefetchedLocationApplied.current) return
+    prefetchedLocationApplied.current = true
+    const location = getPrefetchedCurrentLocation()
+    if (!location || draft.area.trim() || draft.latitude !== null || draft.longitude !== null) return
+
+    setDraft((current) => ({
+      ...current,
+      useBrowserLocation: true,
+      latitude: location.latitude,
+      longitude: location.longitude,
+    }))
+    setLocationAccuracyMeters(location.accuracyMeters)
+    void getApproximateArea(location)
+      .then((area) => {
+        if (area) {
+          setDraft((current) =>
+            current.latitude === location.latitude && current.longitude === location.longitude
+              ? { ...current, area }
+              : current,
+          )
+        } else {
+          setLocationError('We could not find a named nearby area. Search for your city or area instead.')
+        }
+      })
+      .catch(() => {
+        setLocationError('We could not find a named nearby area. Search for your city or area instead.')
+      })
+  }, [draft, progressHydrated])
 
   useEffect(() => {
     return () => {
@@ -260,15 +303,31 @@ export function OnboardingPage() {
   async function handlePhotoChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     if (!file) return
+    if (photoPreview) {
+      URL.revokeObjectURL(photoPreview)
+      localPhotoUrls.current.delete(photoPreview)
+    }
     const previewUrl = URL.createObjectURL(file)
+    localPhotoUrls.current.add(previewUrl)
     setPhotoPreview(previewUrl)
+    setPhotoUploadFailed(false)
     setUploading(true)
     try {
       const url = await uploadPhoto(file)
       update('photo', url)
       setPhotoPreview(null)
+      URL.revokeObjectURL(previewUrl)
+      localPhotoUrls.current.delete(previewUrl)
+    } catch (error) {
+      setPhotoUploadFailed(true)
+      showToast({
+        title: 'Could not upload photo',
+        description: error instanceof Error ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setUploading(false)
+      event.target.value = ''
     }
   }
 
@@ -293,7 +352,7 @@ export function OnboardingPage() {
 
     setFinishing(true)
     try {
-      await saveOwnProfile({
+      const savedProfile = await saveOwnProfile({
         displayName: draft.displayName,
         bio: draft.bio,
         photos: draft.photo ? [draft.photo] : [],
@@ -309,9 +368,11 @@ export function OnboardingPage() {
         moderationStatus: 'pending',
         onboardingComplete: true,
       })
+      queryClient.setQueryData(['own-profile'], savedProfile)
       const updated = await completeOnboarding()
       window.localStorage.removeItem(ONBOARDING_STORAGE_KEY)
       setSession(updated)
+      preloadAuthenticatedHome(queryClient, getPrefetchedCurrentLocation())
       navigate('/discover')
     } catch (error) {
       showToast({
@@ -356,10 +417,16 @@ export function OnboardingPage() {
           </div>
 
           <div className="flex items-center gap-4">
-            <Avatar name={draft.displayName || '?'} src={photoPreview ?? draft.photo ?? undefined} size="xl" />
+            <MediaUploadOverlay
+              state={photoPreview ? (uploading ? 'uploading' : photoUploadFailed ? 'failed' : null) : null}
+              label="profile photo"
+              className="size-16 shrink-0 rounded-full"
+            >
+              <Avatar name={draft.displayName || '?'} src={photoPreview ?? draft.photo ?? undefined} size="xl" />
+            </MediaUploadOverlay>
             <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-ink-200 px-4 py-2 text-sm font-semibold text-ink-700 hover:bg-ink-50">
               <Camera className="size-4" aria-hidden="true" />
-              {uploading ? 'Uploading…' : 'Add photo'}
+              Add photo
               <input type="file" accept="image/*" className="sr-only" onChange={handlePhotoChange} disabled={uploading} />
             </label>
           </div>

@@ -6,6 +6,11 @@ export interface CurrentLocation {
   accuracyMeters: number
 }
 
+const PREFETCHED_LOCATION_TTL_MS = 15 * 60 * 1000
+let prefetchedLocation: CurrentLocation | null = null
+let prefetchedLocationExpiresAt = 0
+let locationRequest: Promise<CurrentLocation> | null = null
+
 export function getCurrentLocation(): Promise<CurrentLocation> {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) {
@@ -41,6 +46,37 @@ export function getCurrentLocation(): Promise<CurrentLocation> {
 
     requestPosition()
   })
+}
+
+export function prefetchCurrentLocation(): Promise<CurrentLocation> {
+  if (prefetchedLocation && Date.now() < prefetchedLocationExpiresAt) {
+    return Promise.resolve(prefetchedLocation)
+  }
+  if (locationRequest) return locationRequest
+
+  locationRequest = getCurrentLocation()
+    .then((location) => {
+      prefetchedLocation = location
+      prefetchedLocationExpiresAt = Date.now() + PREFETCHED_LOCATION_TTL_MS
+      return location
+    })
+    .finally(() => {
+      locationRequest = null
+    })
+  return locationRequest
+}
+
+export function getPrefetchedCurrentLocation(): CurrentLocation | null {
+  if (Date.now() >= prefetchedLocationExpiresAt) {
+    prefetchedLocation = null
+    prefetchedLocationExpiresAt = 0
+  }
+  return prefetchedLocation
+}
+
+export function clearPrefetchedCurrentLocation(): void {
+  prefetchedLocation = null
+  prefetchedLocationExpiresAt = 0
 }
 
 export interface LocationSearchResult {

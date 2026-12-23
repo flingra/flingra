@@ -20,13 +20,34 @@ ADMIN_MFA_COLUMNS = {
 
 
 @lru_cache(maxsize=4)
-def _engine_for_url(database_url: str) -> Engine:
-    return create_engine(database_url, pool_pre_ping=True)
+def _engine_for_url(
+    database_url: str,
+    pool_size: int,
+    max_overflow: int,
+    pool_timeout: float,
+) -> Engine:
+    engine_options: dict[str, object] = {"pool_pre_ping": True}
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite" or url.database not in (None, "", ":memory:"):
+        engine_options.update(
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=pool_timeout,
+        )
+    return create_engine(database_url, **engine_options)
 
 
 @lru_cache(maxsize=4)
-def _sessionmaker_for_url(database_url: str) -> sessionmaker[Session]:
-    return sessionmaker(bind=_engine_for_url(database_url), expire_on_commit=False)
+def _sessionmaker_for_url(
+    database_url: str,
+    pool_size: int,
+    max_overflow: int,
+    pool_timeout: float,
+) -> sessionmaker[Session]:
+    return sessionmaker(
+        bind=_engine_for_url(database_url, pool_size, max_overflow, pool_timeout),
+        expire_on_commit=False,
+    )
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -108,7 +129,12 @@ def build_database_url(settings: Settings) -> str:
 
 
 def get_engine(settings: Settings) -> Engine:
-    return _engine_for_url(normalize_database_url(build_database_url(settings)))
+    return _engine_for_url(
+        normalize_database_url(build_database_url(settings)),
+        settings.db_pool_size,
+        settings.db_max_overflow,
+        settings.db_pool_timeout,
+    )
 
 
 def check_database(settings: Settings) -> bool:
@@ -124,7 +150,12 @@ def check_database(settings: Settings) -> bool:
 
 def get_db(settings: Settings) -> Iterator[Session]:
     database_url = normalize_database_url(build_database_url(settings))
-    session_factory = _sessionmaker_for_url(database_url)
+    session_factory = _sessionmaker_for_url(
+        database_url,
+        settings.db_pool_size,
+        settings.db_max_overflow,
+        settings.db_pool_timeout,
+    )
     with session_factory() as session:
         yield session
 
@@ -234,6 +265,8 @@ def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
                 _apply_two_factor_challenge_repair_migration(connection, path)
             elif path.name == "000035_dojah_identity_verification.sql":
                 _apply_dojah_identity_verification_migration(connection, path)
+            elif path.name == "000037_signed_media_uploads.sql":
+                _apply_signed_media_uploads_migration(connection, path)
             else:
                 statements = [
                     statement.strip()
@@ -328,6 +361,47 @@ def _apply_dojah_identity_verification_migration(
     if account_replacements != 1 or media_replacements != 4:
         raise RuntimeError(
             "Migration 000035 expected one account ID and four media ID collation definitions."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_signed_media_uploads_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000037",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    media_character_set, media_collation = _get_column_character_set_and_collation(
+        connection,
+        "000037",
+        table_name="media_objects",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, media_replacements = re.subn(
+        r"CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"CHAR(32) CHARACTER SET {media_character_set} COLLATE {media_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 1 or media_replacements != 1:
+        raise RuntimeError(
+            "Migration 000037 expected one account ID and one media ID collation definition."
         )
 
     statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
