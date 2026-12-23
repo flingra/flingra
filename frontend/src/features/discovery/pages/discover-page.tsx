@@ -422,6 +422,7 @@ export function DiscoverPage() {
 
   const manualMapLocationSelected = useRef(false)
   const savedAreaLookup = useRef<string | null>(null)
+  const initialLocationRequest = useRef<Promise<CurrentLocation> | null>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const listboxId = useId()
 
@@ -550,14 +551,39 @@ export function DiscoverPage() {
     return filters.interests.length + (strip(filters) !== strip(DEFAULT_FILTERS) ? 1 : 0)
   }, [filters])
 
-  /* ---- location explicitly prepared during authentication ---- */
+  /* ---- saved or explicitly prepared location, with GPS as a last resort ---- */
 
   useEffect(() => {
-    const location = getPrefetchedCurrentLocation()
-    if (!location) return
-    setUserLocation(location)
-    resetPaging()
-  }, [])
+    const preparedLocation = getPrefetchedCurrentLocation()
+    if (preparedLocation) {
+      setUserLocation(preparedLocation)
+      resetPaging()
+      return
+    }
+
+    const savedArea = ownProfile?.area.trim()
+    if (!ownProfile || savedMapCenter || (savedArea && savedArea.toLowerCase() !== 'nearby')) return
+
+    let active = true
+    setCurrentLocationMessage('Requesting your current location…')
+    initialLocationRequest.current ??= getCurrentLocation()
+    initialLocationRequest.current
+      .then((location) => {
+        if (!active || manualMapLocationSelected.current) return
+        setUserLocation(location)
+        resetPaging()
+        setCurrentLocationMessage(null)
+      })
+      .catch(() => {
+        if (!active || manualMapLocationSelected.current) return
+        setCurrentLocationMessage(
+          'Location is unavailable. Search for an area or use the distance control to try again.',
+        )
+      })
+    return () => {
+      active = false
+    }
+  }, [ownProfile?.area, ownProfile?.latitude, ownProfile?.longitude, savedMapCenter])
 
   /* ---- feed ---- */
 
