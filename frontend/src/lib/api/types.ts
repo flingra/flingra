@@ -316,6 +316,7 @@ export interface DirectMessage {
   /** Set when this message is an embedded meetup-payment proposal card rather than plain text. */
   paymentId?: string
   createdAt: string
+  readAt?: string | null
 }
 
 export interface EmergencyContact {

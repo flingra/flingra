@@ -15,6 +15,7 @@ import {
   type RealtimeEvent,
 } from '@/lib/api/realtime'
 import { ApiError } from '@/lib/api/types'
+import type { ChatThread } from '@/lib/api/types'
 import { SESSION_INVALIDATED_EVENT } from '@/lib/api/client'
 import { useSessionStore } from '@/lib/stores/session-store'
 
@@ -102,6 +103,22 @@ export function NotificationBell() {
           queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
           queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
         ])
+      } else if (
+        event.type === 'chat.message'
+        && typeof event.data.threadId === 'string'
+        && typeof event.data.text === 'string'
+      ) {
+        const thread = queryClient
+          .getQueryData<ChatThread[]>(['chat-threads'])
+          ?.find((item) => item.id === event.data.threadId)
+        const messagePreview = event.data.text.trim()
+        notification = {
+          id: `message-${event.id}`,
+          icon: MessageCircle,
+          title: thread ? `New message from ${thread.otherName}` : 'New message',
+          body: messagePreview.length > 120 ? `${messagePreview.slice(0, 117)}…` : messagePreview,
+          href: `/messages/${encodeURIComponent(event.data.threadId)}`,
+        }
       } else if (
         event.type === 'chat.interest_received'
         && typeof event.data.interestId === 'string'

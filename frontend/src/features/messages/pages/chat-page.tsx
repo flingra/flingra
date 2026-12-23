@@ -1,7 +1,7 @@
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Check, CircleAlert, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
+import { ArrowLeft, Check, CheckCheck, CircleAlert, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
@@ -481,27 +481,37 @@ export function ChatPage() {
                   <span
                     className={cn(
                       'flex items-center gap-1 px-1 text-[11px]',
-                      message.localStatus === 'failed' ? 'text-danger' : 'text-ink-400',
+                      message.localStatus === 'failed'
+                        ? 'text-danger'
+                        : message.readAt
+                          ? 'text-primary-600'
+                          : 'text-ink-400',
                     )}
                     aria-label={
                       message.localStatus === 'pending'
                         ? 'Sending'
                         : message.localStatus === 'failed'
                           ? 'Failed to send'
-                          : 'Sent'
+                          : message.readAt
+                            ? 'Read'
+                            : 'Sent'
                     }
                     title={
                       message.localStatus === 'pending'
                         ? 'Sending'
                         : message.localStatus === 'failed'
                           ? 'Failed to send'
-                          : 'Sent'
+                          : message.readAt
+                            ? 'Read'
+                            : 'Sent'
                     }
                   >
                     {message.localStatus === 'pending' ? (
                       <Loader2 className="size-3 animate-spin" aria-hidden="true" />
                     ) : message.localStatus === 'failed' ? (
                       <CircleAlert className="size-3" aria-hidden="true" />
+                    ) : message.readAt ? (
+                      <CheckCheck className="size-3.5" aria-hidden="true" />
                     ) : (
                       <Check className="size-3.5" aria-hidden="true" />
                     )}

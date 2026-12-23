@@ -661,11 +661,24 @@ def list_messages(
     thread = _get_thread(db, thread_id, account.account_id)
     _ensure_not_blocked(db, account.account_id, thread["other_id"])
     _ensure_interest_accepted(db, account.account_id, thread["other_id"])
+    read_at = _now()
+    read_result = db.execute(
+        text(
+            """
+            UPDATE chat_messages
+            SET read_at = :read_at
+            WHERE thread_id = :thread_id
+              AND author_id = :author_id
+              AND read_at IS NULL
+            """
+        ),
+        {"read_at": read_at, "thread_id": thread_id, "author_id": thread["other_id"]},
+    )
     rows = list(
         db.execute(
             text(
                 """
-                SELECT id, thread_id, author_id, message_text, attachment_json, payment_id, created_at
+                SELECT id, thread_id, author_id, message_text, attachment_json, payment_id, created_at, read_at
                 FROM chat_messages
                 WHERE thread_id = :thread_id
                 ORDER BY created_at DESC, id DESC
@@ -685,6 +698,13 @@ def list_messages(
         subject_account_id=thread["other_id"],
         outcome="success",
     )
+    if read_result.rowcount:
+        enqueue_realtime_event(
+            db,
+            thread["other_id"],
+            "chat.messages_viewed",
+            {"threadId": thread_id, "readAt": read_at.isoformat()},
+        )
     db.commit()
     return [
         DirectMessageResponse(
@@ -701,6 +721,7 @@ def list_messages(
             else None,
             payment_id=str(row["payment_id"]) if row["payment_id"] else None,
             created_at=row["created_at"],
+            read_at=row["read_at"],
         )
         for row in rows
     ]

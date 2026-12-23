@@ -186,9 +186,46 @@ def test_interest_requires_woman_approval_before_chat(api_client, monkeypatch) -
     )
     assert sent.status_code == 201
     assert sent.json()["text"] == "Hello there"
-    assert client.get(f"/chat/threads/{thread_id}/messages").json()[0]["authorId"] == client.get(
-        "/auth/session"
-    ).json()["accountId"]
+    assert sent.json()["readAt"] is None
+    sender_messages = client.get(f"/chat/threads/{thread_id}/messages").json()
+    assert sender_messages[0]["authorId"] == client.get("/auth/session").json()["accountId"]
+    assert sender_messages[0]["readAt"] is None
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE sessions SET account_id = :recipient_id WHERE id = :session_id"),
+            {"recipient_id": target_id, "session_id": session_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    recipient_messages = client.get(f"/chat/threads/{thread_id}/messages")
+    assert recipient_messages.status_code == 200
+    assert recipient_messages.json()[0]["readAt"] is not None
+
+    db, generator = _session(client)
+    try:
+        viewed_event = db.execute(
+            text(
+                """
+                SELECT payload_json FROM realtime_events
+                WHERE recipient_id = :recipient_id AND event_type = 'chat.messages_viewed'
+                """
+            ),
+            {"recipient_id": sender_id},
+        ).scalar_one()
+        assert json.loads(viewed_event)["threadId"] == thread_id
+        db.execute(
+            text("UPDATE sessions SET account_id = :sender_id WHERE id = :session_id"),
+            {"sender_id": sender_id, "session_id": session_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    assert client.get(f"/chat/threads/{thread_id}/messages").json()[0]["readAt"] is not None
 
 
 def test_declined_interest_can_be_resent(api_client, monkeypatch) -> None:

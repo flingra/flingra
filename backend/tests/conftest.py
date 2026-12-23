@@ -262,7 +262,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE chat_messages (
                 id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, author_id TEXT NOT NULL,
                 message_text TEXT NOT NULL DEFAULT '', attachment_json TEXT, attachment_media_id TEXT,
-                payment_id TEXT UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                payment_id TEXT UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, read_at DATETIME
             )
             """
         )

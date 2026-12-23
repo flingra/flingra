@@ -110,6 +110,7 @@ class DirectMessageResponse(BaseModel):
     attachment: ChatAttachment | None = None
     payment_id: str | None = Field(default=None, serialization_alias="paymentId")
     created_at: datetime = Field(serialization_alias="createdAt")
+    read_at: datetime | None = Field(default=None, serialization_alias="readAt")
 
 
 class MeetupPaymentCreateRequest(BaseModel):
