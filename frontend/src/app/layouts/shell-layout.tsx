@@ -38,7 +38,7 @@ export function ShellLayout() {
         </div>
       </main>
       {!signedIn && !fullscreen && <Footer />}
-      {signedIn && !conversation && <BottomNav />}
+      {signedIn && !fullscreen && !conversation && <BottomNav />}
       {signedIn && <IncomingCallListener />}
     </div>
   )
