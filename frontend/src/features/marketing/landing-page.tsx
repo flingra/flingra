@@ -2,11 +2,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, Heart, MapPin, MessageCircle, ShieldCheck } from 'lucide-react'
 import { buttonVariants } from '@/components/ui/button'
 import { Logo } from '@/components/logo'
-import { cn, hashSeed } from '@/lib/utils'
-
-function avatar(seed: string) {
-  return `https://i.pravatar.cc/200?img=${hashSeed(seed, 70) + 1}`
-}
+import { cn } from '@/lib/utils'
 
 function AvatarCluster() {
   return (
@@ -16,7 +12,7 @@ function AvatarCluster() {
 
       <div className="landing-card-left absolute left-[8%] top-5 w-[44%] -rotate-[8deg] rounded-[1.35rem] border border-white bg-[#fffaf7] p-2 shadow-[0_22px_55px_rgba(91,50,36,0.16)] sm:left-[7%] sm:top-7 sm:p-2.5 lg:left-[9%] lg:top-14 lg:w-[43%]">
         <img
-          src={avatar('Tunde-hero')}
+          src="/images/nigerian-man.jpg"
           alt=""
           className="h-36 w-full rounded-[0.95rem] object-cover sm:h-44 lg:h-[270px] lg:rounded-2xl"
         />
@@ -24,7 +20,7 @@ function AvatarCluster() {
 
       <div className="landing-card-right absolute right-[7%] top-10 w-[46%] rotate-[7deg] rounded-[1.35rem] border border-white bg-primary-500 p-2 shadow-[0_22px_55px_rgba(91,50,36,0.18)] sm:right-[6%] sm:top-12 sm:p-2.5 lg:right-[8%] lg:top-20 lg:w-[44%]">
         <img
-          src={avatar('Amaka-hero')}
+          src="/images/nigerian-woman.jpg"
           alt=""
           className="h-40 w-full rounded-[0.95rem] object-cover sm:h-48 lg:h-[280px] lg:rounded-2xl"
         />
