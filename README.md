@@ -23,6 +23,8 @@ source code alone cannot verify those deployments.
 - Brevo handles transactional email; Termii is required for SMS safety
   notifications.
 - Referral codes are available, but referral bonus crediting is disabled.
+- Mapbox provides map display and location search/geocoding; the polling
+  fallback serves selected authenticated reads through a Vercel function.
 
 See [backend/README.md](./backend/README.md) and the
 [frontend integration guide](./frontend/docs/frontend-backend-integration-guide.md)

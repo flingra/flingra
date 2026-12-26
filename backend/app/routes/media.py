@@ -20,7 +20,7 @@ from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
 from app.routes.auth import CurrentAccount, IdentityVerifiedAccount, get_app_settings, require_csrf
-from app.routes.profiles import _visible_profile_rows
+from app.routes.profiles import _parse_json_list, _visible_profile_rows
 from app.schemas import MediaUploadResponse, VerificationDocumentType
 from app.feature_schemas import StatusResponse
 from app.storage import ObjectStorage, get_object_storage
@@ -867,7 +867,9 @@ def get_media(
         text(
             """
             SELECT m.account_id, m.purpose, m.object_key, m.content_type,
-                   p.moderation_status, a.account_state
+                   p.moderation_status, p.photos AS profile_photos,
+                   p.onboarding_complete, p.document_verification,
+                   a.email_verified, a.account_state
             FROM media_objects m
             JOIN profiles p ON p.account_id = m.account_id
             JOIN accounts a ON a.id = m.account_id
@@ -904,10 +906,71 @@ def get_media(
         )
         db.commit()
         raise ApiException("MEDIA_NOT_FOUND", "This media is unavailable.", 404)
+    is_visible_profile_photo = False
+    if item["purpose"] == "profile-photo" and not is_owner:
+        viewer_identity = db.execute(
+            text("SELECT identity FROM profiles WHERE account_id = :account_id"),
+            {"account_id": account.account_id},
+        ).scalar_one_or_none()
+        visible_profile = viewer_identity is not None and any(
+            str(row["id"]) == str(item["account_id"])
+            for row in _visible_profile_rows(
+                db,
+                account.account_id,
+                viewer_identity,
+                settings.demo_profiles_enabled,
+                profile_id=str(item["account_id"]),
+                min_age=21,
+                max_age=99,
+                limit=1,
+            )
+        )
+        accepted_conversation = db.execute(
+            text(
+                """
+                SELECT 1
+                FROM chat_interest_requests i
+                JOIN chat_threads t
+                  ON (
+                      t.participant_a_id = i.sender_id
+                      AND t.participant_b_id = i.recipient_id
+                  )
+                  OR (
+                      t.participant_a_id = i.recipient_id
+                      AND t.participant_b_id = i.sender_id
+                  )
+                WHERE i.status = 'accepted'
+                  AND (
+                      (i.sender_id = :viewer_id AND i.recipient_id = :owner_id)
+                      OR (i.sender_id = :owner_id AND i.recipient_id = :viewer_id)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM safety_blocks b
+                      WHERE (b.blocker_id = :viewer_id AND b.blocked_id = :owner_id)
+                         OR (b.blocker_id = :owner_id AND b.blocked_id = :viewer_id)
+                  )
+                LIMIT 1
+                """
+            ),
+            {"viewer_id": account.account_id, "owner_id": item["account_id"]},
+        ).first() is not None
+        owner_account_allowed = bool(
+            item["email_verified"]
+            and item["account_state"] not in {"deletion_requested", "deleted"}
+            and item["onboarding_complete"]
+            and item["document_verification"] == "verified"
+            and item["moderation_status"] == "approved"
+        )
+        is_visible_profile_photo = (
+            f"/media/{media_id}" in _parse_json_list(item["profile_photos"])
+            and owner_account_allowed
+            and (visible_profile or accepted_conversation)
+        )
     is_approved_public_photo = (
         item["purpose"] == "profile-photo"
         and item["moderation_status"] == "approved"
         and item["account_state"] not in {"deletion_requested", "deleted"}
+        and is_visible_profile_photo
     )
     is_visible_status = False
     if item["purpose"] == "status-media":

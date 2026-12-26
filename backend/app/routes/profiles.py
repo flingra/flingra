@@ -20,6 +20,8 @@ from app.schemas import (
     DiscoveryProfileResponse,
     LiveLocationUpdate,
     LocationSharingResponse,
+    NearbyMapProfileResponse,
+    NearbyMapResponse,
     OwnProfilePatch,
     OwnProfileResponse,
     ProfileSearchResult,
@@ -28,6 +30,8 @@ from app.schemas import (
 router = APIRouter(prefix="/profiles", tags=["profiles"])
 discovery_router = APIRouter(prefix="/discovery", tags=["discovery"])
 DISCOVERY_PAGE_SIZE = 6
+MAP_PAGE_SIZE = 100
+MAP_DEFAULT_RADIUS_KM = 25.0
 PROFILE_SEARCH_LIMIT = 10
 EARTH_RADIUS_KM = 6371.0
 LIVE_LOCATION_TTL = timedelta(minutes=5)
@@ -55,6 +59,10 @@ def _visible_profile_rows(
     viewer_is_vip: bool = False,
     vip_only: bool = False,
     has_videos: bool = False,
+    map_visible_only: bool = False,
+    map_bounds: tuple[float, float, list[tuple[float, float]]] | None = None,
+    precise_distance: bool = False,
+    allow_vip_distance_override: bool = True,
 ) -> list[dict[str, Any]]:
     profile_condition = "AND a.id = :profile_id" if profile_id is not None else ""
     search_condition = ""
@@ -65,6 +73,8 @@ def _visible_profile_rows(
     videos_condition = ""
     distance_condition = ""
     distance_select = ""
+    map_visibility_condition = "AND p.show_on_map = TRUE" if map_visible_only else ""
+    map_bounds_condition = ""
     offset_clause = ""
     order_clause = "ORDER BY p.created_at DESC, a.id ASC"
     limit_clause = ""
@@ -148,19 +158,23 @@ def _visible_profile_rows(
     else:
         vip_only_condition = ""
     if origin_latitude is not None and origin_longitude is not None:
-        parameters["origin_latitude"] = round(origin_latitude, 2)
-        parameters["origin_longitude"] = round(origin_longitude, 2)
+        parameters["origin_latitude"] = origin_latitude if precise_distance else round(origin_latitude, 2)
+        parameters["origin_longitude"] = origin_longitude if precise_distance else round(origin_longitude, 2)
         live_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - LIVE_LOCATION_TTL
         parameters["live_cutoff"] = live_cutoff
+        use_live_location = (
+            "p.live_latitude IS NOT NULL AND p.live_longitude IS NOT NULL "
+            "AND p.location_shared_at IS NOT NULL AND p.location_shared_at >= :live_cutoff"
+        )
         candidate_latitude = (
-            "CASE WHEN p.live_latitude IS NOT NULL AND p.live_longitude IS NOT NULL "
-            "AND p.location_shared_at IS NOT NULL AND p.location_shared_at >= :live_cutoff "
-            "THEN ROUND(p.live_latitude, 2) ELSE ROUND(p.latitude, 2) END"
+            f"CASE WHEN {use_live_location} THEN "
+            f"{'p.live_latitude' if precise_distance else 'ROUND(p.live_latitude, 2)'} "
+            f"ELSE {'p.latitude' if precise_distance else 'ROUND(p.latitude, 2)'} END"
         )
         candidate_longitude = (
-            "CASE WHEN p.live_latitude IS NOT NULL AND p.live_longitude IS NOT NULL "
-            "AND p.location_shared_at IS NOT NULL AND p.location_shared_at >= :live_cutoff "
-            "THEN ROUND(p.live_longitude, 2) ELSE ROUND(p.longitude, 2) END"
+            f"CASE WHEN {use_live_location} THEN "
+            f"{'p.live_longitude' if precise_distance else 'ROUND(p.live_longitude, 2)'} "
+            f"ELSE {'p.longitude' if precise_distance else 'ROUND(p.longitude, 2)'} END"
         )
         distance_expression = (
             "6371.0 * 2 * ASIN(SQRT("
@@ -172,7 +186,7 @@ def _visible_profile_rows(
         distance_select = f", {distance_expression} AS distance_km"
         if max_distance_km is not None:
             parameters["max_distance_km"] = max_distance_km
-            parameters["viewer_is_vip"] = viewer_is_vip
+            parameters["viewer_is_vip"] = viewer_is_vip and allow_vip_distance_override
             parameters["now"] = datetime.now(timezone.utc).replace(tzinfo=None)
             distance_condition = (
                 "AND ((%s IS NOT NULL AND %s <= :max_distance_km)"
@@ -182,6 +196,38 @@ def _visible_profile_rows(
                 % (distance_expression, distance_expression)
             )
         order_clause = "ORDER BY (CASE WHEN " + distance_expression + " IS NULL THEN 1 ELSE 0 END), " + distance_expression + ", a.id ASC"
+        if map_bounds is not None:
+            min_latitude, max_latitude, longitude_ranges = map_bounds
+            parameters.update(map_min_latitude=min_latitude, map_max_latitude=max_latitude)
+            live_longitude_bounds: list[str] = []
+            saved_longitude_bounds: list[str] = []
+            for index, (min_longitude, max_longitude) in enumerate(longitude_ranges):
+                parameters[f"map_live_min_longitude_{index}"] = min_longitude
+                parameters[f"map_live_max_longitude_{index}"] = max_longitude
+                parameters[f"map_saved_min_longitude_{index}"] = min_longitude
+                parameters[f"map_saved_max_longitude_{index}"] = max_longitude
+                live_longitude_bounds.append(
+                    f"(p.live_longitude BETWEEN :map_live_min_longitude_{index} "
+                    f"AND :map_live_max_longitude_{index})"
+                )
+                saved_longitude_bounds.append(
+                    f"(p.longitude BETWEEN :map_saved_min_longitude_{index} "
+                    f"AND :map_saved_max_longitude_{index})"
+                )
+            map_bounds_condition = f"""
+                  AND (
+                      (
+                          ({use_live_location})
+                          AND p.live_latitude BETWEEN :map_min_latitude AND :map_max_latitude
+                          AND ({' OR '.join(live_longitude_bounds)})
+                      )
+                      OR (
+                          NOT ({use_live_location})
+                          AND p.latitude BETWEEN :map_min_latitude AND :map_max_latitude
+                          AND ({' OR '.join(saved_longitude_bounds)})
+                      )
+                  )
+            """
     return list(
         db.execute(
             text(
@@ -191,7 +237,8 @@ def _visible_profile_rows(
                        p.latitude, p.longitude, p.live_latitude, p.live_longitude,
                        p.location_shared_at, p.interests, p.discoverable_by,
                        p.wants_to_discover, p.identity, p.show_identity,
-                       p.subscription_tier, p.vip_expires_at, p.created_at, p.demo_cohort_id
+                       p.subscription_tier, p.vip_expires_at, p.created_at, p.demo_cohort_id,
+                       p.show_on_map
                        {distance_select}
                 FROM profiles p
                 JOIN accounts a ON a.id = p.account_id
@@ -230,6 +277,8 @@ def _visible_profile_rows(
                   {live_condition}
                   {videos_condition}
                   {distance_condition}
+                  {map_visibility_condition}
+                  {map_bounds_condition}
                   {vip_only_condition}
                   {search_condition}
                   {profile_condition}
@@ -317,6 +366,38 @@ def _distance_km(
     return EARTH_RADIUS_KM * 2 * math.asin(math.sqrt(min(1.0, haversine)))
 
 
+def _map_search_bounds(
+    latitude: float,
+    longitude: float,
+    radius_km: float,
+) -> tuple[float, float, list[tuple[float, float]]]:
+    angular_radius = radius_km / EARTH_RADIUS_KM
+    latitude_delta = math.degrees(angular_radius)
+    min_latitude = max(-90.0, latitude - latitude_delta)
+    max_latitude = min(90.0, latitude + latitude_delta)
+    if min_latitude == -90.0 or max_latitude == 90.0:
+        return min_latitude, max_latitude, [(-180.0, 180.0)]
+
+    longitude_ratio = math.sin(angular_radius) / math.cos(math.radians(latitude))
+    if longitude_ratio >= 1.0:
+        return min_latitude, max_latitude, [(-180.0, 180.0)]
+
+    longitude_delta = math.degrees(math.asin(longitude_ratio))
+    min_longitude = longitude - longitude_delta
+    max_longitude = longitude + longitude_delta
+    if min_longitude < -180.0:
+        return min_latitude, max_latitude, [
+            (-180.0, max_longitude),
+            (min_longitude + 360.0, 180.0),
+        ]
+    if max_longitude > 180.0:
+        return min_latitude, max_latitude, [
+            (-180.0, max_longitude - 360.0),
+            (min_longitude, 180.0),
+        ]
+    return min_latitude, max_latitude, [(min_longitude, max_longitude)]
+
+
 def _location_sharing_active(shared_at: datetime | str | None) -> bool:
     if shared_at is None:
         return False
@@ -345,7 +426,6 @@ def _member_profile(
     *,
     include_video_previews: bool = False,
 ) -> DiscoveryProfileResponse:
-    latitude, longitude = _profile_coordinates(row)
     videos = _profile_videos(row["videos"])
     if not include_video_previews:
         videos = [
@@ -367,8 +447,8 @@ def _member_profile(
         videos=videos or None,
         age_range=_age_range(_current_age(row["date_of_birth"])),
         area=row["area"],
-        latitude=round(latitude, 2) if latitude is not None else None,
-        longitude=round(longitude, 2) if longitude is not None else None,
+        latitude=None,
+        longitude=None,
         distance_km=round(distance_km, 1) if distance_km is not None else None,
         interests=_parse_json_list(row["interests"]),
         discoverable_by=row["discoverable_by"],
@@ -426,8 +506,8 @@ def get_own_profile(
                    p.distance_km, p.interests, p.discoverable_by, p.wants_to_discover,
                    p.identity, p.show_identity, p.subscription_tier, p.moderation_status,
                    p.two_factor_enabled, p.two_factor_method, p.onboarding_complete,
-                   p.document_verification,
-                   p.document_type, p.vip_expires_at, p.location_shared_at
+                   p.document_verification, p.document_type, p.vip_expires_at,
+                   p.location_shared_at, p.show_on_map
             FROM profiles p
             JOIN accounts a ON a.id = p.account_id
             WHERE p.account_id = :account_id
@@ -465,6 +545,7 @@ def get_own_profile(
     )
     profile["distance_km"] = float(profile["distance_km"])
     profile["location_sharing_enabled"] = _location_sharing_active(profile["location_shared_at"])
+    profile["show_on_map"] = bool(profile["show_on_map"])
     if isinstance(profile["photos"], str):
         profile["photos"] = json.loads(profile["photos"])
     if isinstance(profile["interests"], str):
@@ -754,6 +835,7 @@ def save_own_profile(
         "wants_to_discover": "wants_to_discover",
         "identity": "identity",
         "show_identity": "show_identity",
+        "show_on_map": "show_on_map",
     }
     assignments: list[str] = []
     parameters: dict[str, Any] = {
@@ -1005,6 +1087,83 @@ def get_discovery_feed(
         next_cursor=next_cursor,
         distance_expanded=distance_expanded,
     )
+
+
+@discovery_router.get("/map", response_model=NearbyMapResponse)
+def get_nearby_map_profiles(
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: Annotated[Session, Depends(db_session)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+    radius_km: float = Query(default=MAP_DEFAULT_RADIUS_KM, alias="radiusKm", gt=0, le=200),
+    cursor: int = Query(default=0, ge=0, le=1_000_000),
+    min_age: int = Query(default=21, alias="minAge", ge=18, le=99),
+    max_age: int = Query(default=45, alias="maxAge", ge=18, le=99),
+    interests: list[str] = Query(default=[], max_length=30),
+    live_only: bool = Query(default=False, alias="liveOnly"),
+    looking_for: AudiencePreference = Query(default="everyone", alias="lookingFor"),
+) -> NearbyMapResponse:
+    _require_discovery_ready(account)
+    if max_age < min_age:
+        raise ApiException("INVALID_DISCOVERY_FILTERS", "Maximum age must be at least the minimum age.", 422)
+    if any(not interest.strip() or len(interest) > 100 for interest in interests):
+        raise ApiException("INVALID_DISCOVERY_FILTERS", "Each interest must contain 1 to 100 characters.", 422)
+
+    viewer = _viewer_profile(db, account.account_id)
+    rows = _visible_profile_rows(
+        db,
+        account.account_id,
+        viewer["identity"],
+        settings.demo_profiles_enabled,
+        limit=MAP_PAGE_SIZE + 1,
+        cursor=cursor,
+        min_age=max(min_age, 21),
+        max_age=max_age,
+        target_identity={"men": "man", "women": "woman"}.get(looking_for),
+        interests=set(interests),
+        live_only=live_only,
+        origin_latitude=latitude,
+        origin_longitude=longitude,
+        max_distance_km=radius_km,
+        viewer_is_vip=viewer["subscription_tier"] == "vip",
+        map_visible_only=True,
+        map_bounds=_map_search_bounds(latitude, longitude, radius_km),
+        precise_distance=True,
+        allow_vip_distance_override=False,
+    )
+
+    items: list[NearbyMapProfileResponse] = []
+    for row in rows[:MAP_PAGE_SIZE]:
+        profile_latitude, profile_longitude = _profile_coordinates(row)
+        if profile_latitude is None or profile_longitude is None:
+            continue
+        distance = _distance_km(profile_latitude, profile_longitude, latitude, longitude)
+        items.append(
+            NearbyMapProfileResponse(
+                id=str(row["id"]),
+                display_name=row["display_name"],
+                photo=next(iter(_parse_json_list(row["photos"])), None),
+                latitude=round(profile_latitude, 2),
+                longitude=round(profile_longitude, 2),
+                distance_km=round(distance, 1),
+            )
+        )
+
+    next_cursor = cursor + MAP_PAGE_SIZE if len(rows) > MAP_PAGE_SIZE else None
+    record_audit_event(
+        db,
+        request,
+        event_type="discovery.map_viewed",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"resultCount": len(items), "cursor": cursor},
+    )
+    db.commit()
+    return NearbyMapResponse(items=items, next_cursor=next_cursor)
 
 
 @router.get("/{profile_id}", response_model=DiscoveryProfileResponse)

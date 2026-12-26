@@ -633,7 +633,6 @@ export function OnboardingPage() {
                       : { lat: 6.4698, lng: 3.5852 }
                   }
                   zoom={draft.latitude !== null && draft.longitude !== null ? 13 : 11}
-                  locationLabel={draft.area}
                   userLocation={
                     draft.latitude !== null && draft.longitude !== null
                       ? { latitude: draft.latitude, longitude: draft.longitude }

@@ -62,6 +62,8 @@ interface MemberProfile {
 
 interface OwnProfile extends MemberProfile {
   moderationStatus: 'approved' | 'pending' | 'rejected'
+  locationSharingEnabled?: boolean
+  showOnMap: boolean
   usernameChangeAvailableAt?: string | null
   displayNameChangeAvailableAt?: string | null
   twoFactorEnabled?: boolean
@@ -176,18 +178,46 @@ interface SafetyCheckIn { id: string; message: string; notifiedContacts: string[
 | Function | Endpoint | Notes |
 |---|---|---|
 | `getDiscoveryFeed(filters: DiscoveryFilters, cursor = 0)` → `PagedResult<MemberProfile>` | `GET /discovery?minAge&maxAge&maxDistanceKm&interests&liveOnly&lookingFor&cursor&latitude&longitude` | Implemented against verified, onboarded, approved profiles. Page size is 6. Excludes self and applies audience preferences and VIP distance waiver. Distance filtering is only applied when enabled. Synthetic profiles require the private-only `FLINGRA_DEMO_PROFILES_ENABLED` flag and are marked `isDemo`; `liveOnly` is unavailable until livestream presence is backed by the API. |
+| `getNearbyMapProfiles(...)` → `PagedResult<NearbyMapProfile>` | `GET /discovery/map?latitude&longitude&radiusKm&minAge&maxAge&interests&liveOnly&lookingFor&cursor` | Dedicated map endpoint, independent of feed pagination. Returns at most 100 items per page, follows `nextCursor`, and returns no exact GPS coordinates. |
 | `searchDiscoverableProfiles(query, filters)` → profile suggestions | `GET /discovery/search?q&minAge&maxAge&lookingFor` | Returns up to 10 username/display-name matches with their profile image, while applying the current discovery age/audience filters and the same verification, moderation, block, and discoverability rules. |
 | `getDiscoverableProfile(id)` → `MemberProfile` | `GET /profiles/:id` | Returns only currently discoverable, email-verified, document-verified, approved profiles; otherwise 404 → `PROFILE_NOT_FOUND`. Demo profiles are hidden unless the private-only flag is enabled and are labelled as test profiles. |
 | `getOwnProfile()` → `OwnProfile` | `GET /profiles/me` | No profile yet → `NO_PROFILE`. |
-| `saveOwnProfile(partial: Partial<OwnProfile>)` → `OwnProfile` | `PATCH /profiles/me` | Partial update; username changes are limited to once per 60 days and display-name changes once per 21 days. The own-profile response provides each next-available timestamp. |
-| `publishCurrentLocation({ latitude, longitude })` / `stopLocationSharing()` | `PUT` / `DELETE /profiles/me/location-sharing` | Sharing is explicitly enabled by the user and updates only while Discover is open. The server stops using coordinates after 5 minutes without an update. Discovery uses exact coordinates only for distance calculations and returns map coordinates rounded to 0.01 degrees. |
+| `saveOwnProfile(partial: Partial<OwnProfile>)` → `OwnProfile` | `PATCH /profiles/me` | Partial update; username changes are limited to once per 60 days and display-name changes once per 21 days. The own-profile response provides each next-available timestamp. `showOnMap` is persisted separately and must not be reset by unrelated profile or discovery-preference saves. |
+| `publishCurrentLocation({ latitude, longitude })` / `stopLocationSharing()` | `PUT` / `DELETE /profiles/me/location-sharing` | Sharing is explicitly enabled by the user and updates only while Discover is open. The server stops using live coordinates after 5 minutes without an update. Live sharing is independent of `showOnMap`; turning live sharing off does not hide or opt the account back in. Discovery exact coordinates are used only for server-side distance calculations and are never returned through the map contract except as rounded approximate coordinates. |
 | `uploadPhoto(file)` → `string` (URL) | `POST /media/photos` (multipart) | Backend stores decoded/re-encoded JPEGs as authenticated Cloudinary assets and returns `{ mediaId, url, contentType, sizeBytes }`. Persist only the returned `/media/{mediaId}` URL; the database stores the Cloudinary public ID, and the backend enforces ownership and pending-review visibility before issuing a short-lived URL. The mock still returns a blob URL. |
 | `uploadIdentityDocument(file, documentType)` | `POST /media/documents` (multipart `file`, `documentType`) | Required for all accounts. Stored as an authenticated Cloudinary asset; status becomes `pending`. The user media endpoint is owner-only, and authorized review admins access documents through the admin review endpoint. Messaging, livestreaming, and payments stay blocked until approved. |
 | `uploadVideo(file)` → `string` (URL) | `POST /media/videos` (multipart) | Same. |
 | `listVipProfiles()` → `MemberProfile[]` | `GET /profiles?subscriptionTier=vip` | Powers the `/vip` showcase page — visible to everyone, **interaction** gated separately (§6.3). |
 | `listNearbyVideos()` → `{ authorId, authorName, authorPhoto, video }[]` | `GET /videos/nearby` | Only **unlocked (free)** videos — paywalled videos never appear in this teaser feed, only on the profile itself. |
 
+Profile-photo media access is owner-authorized or granted to a currently
+eligible discovery viewer. Participants in a real accepted conversation may
+also access each other's current profile photo, even if later discovery
+preferences exclude them, when an accepted interest pair and chat thread exist
+and neither participant has blocked the other. The owner must remain active,
+onboarded, approved, email-verified, and document-verified. Blocks, pending
+requests, missing threads, moderation restrictions, account restrictions, and
+unauthorized viewers continue to receive 404 for the media. This conversation
+exception does not change map visibility or discovery eligibility.
+
 `DEFAULT_FILTERS` the frontend starts with: `{ minAge: 20, maxAge: 45, maxDistanceKm: 25, interests: [], liveOnly: false, lookingFor: 'everyone' }`.
+
+### Discover map implementation
+
+The frontend keeps Mapbox as the provider and renders approximately 44px
+circular profile-photo markers. Individual markers navigate to the exact
+profile ID. Nearby overlapping markers are grouped by screen position and
+present individual avatars with profile links rather than one permanent
+aggregate-only result. Images fall back to initials and retry when URLs change.
+The map refreshes every 30 seconds only in the foreground while Discover is
+mounted.
+
+`/discovery/map` applies the existing discovery eligibility rules and exact
+server-side radius, while returning only rounded coordinates. It can page
+through 100-item results. `show_on_map` defaults to false; users can change it
+from either Discover or Privacy Settings. Live sharing remains a separate
+five-minute live-coordinate preference and may fall back to a saved
+approximate coordinate while map visibility remains enabled.
 
 Interest tag pool (`lib/constants/interests.ts`, 28 items) and `CATEGORY_CHIPS` (10 quick filters on Discover) are UI-only constants today — if interests become backend-validated, keep the same string values so existing data doesn't mismatch.
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Download, Eye } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Field } from '@/components/ui/field'
@@ -17,11 +17,13 @@ import type { AudiencePreference } from '@/lib/api/types'
 
 export function PrivacyPage() {
   const { showToast } = useToast()
+  const queryClient = useQueryClient()
   const { signOutAndRedirect } = useSignOut()
   const { data, isLoading } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
 
   const [wantsToDiscover, setWantsToDiscover] = useState<AudiencePreference>('everyone')
   const [discoverableBy, setDiscoverableBy] = useState<AudiencePreference>('everyone')
+  const [showOnMap, setShowOnMap] = useState(false)
   const [saving, setSaving] = useState(false)
   const [exportRequested, setExportRequested] = useState(false)
   const [exportStepUpOpen, setExportStepUpOpen] = useState(false)
@@ -34,12 +36,15 @@ export function PrivacyPage() {
     if (!data) return
     setWantsToDiscover(data.wantsToDiscover)
     setDiscoverableBy(data.discoverableBy)
+    setShowOnMap(data.showOnMap)
   }, [data])
 
   async function handleSavePreferences() {
     setSaving(true)
     try {
-      await saveOwnProfile({ wantsToDiscover, discoverableBy })
+      const updatedProfile = await saveOwnProfile({ wantsToDiscover, discoverableBy, showOnMap })
+      queryClient.setQueryData(['own-profile'], updatedProfile)
+      setShowOnMap(updatedProfile.showOnMap)
       showToast({ title: 'Preferences saved', variant: 'success' })
     } finally {
       setSaving(false)
@@ -94,6 +99,19 @@ export function PrivacyPage() {
               <option value="women">Women</option>
             </Select>
           </Field>
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-ink-100 p-3">
+            <Checkbox
+              checked={showOnMap}
+              onChange={(event) => setShowOnMap(event.target.checked)}
+              disabled={saving}
+            />
+            <span>
+              <span className="block text-sm font-semibold text-ink-900">Visible on map</span>
+              <span className="mt-1 block text-xs leading-5 text-ink-500">
+                Show my approximate location on the Discover map. This is independent of live-location sharing.
+              </span>
+            </span>
+          </label>
           <Button onClick={handleSavePreferences} loading={saving}>
             Save preferences
           </Button>

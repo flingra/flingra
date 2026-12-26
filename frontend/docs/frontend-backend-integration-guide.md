@@ -76,6 +76,7 @@ The backend currently sends verification codes to email. Phone identifiers are r
 | `GET /profiles/{profile_id}` | — | discoverable `MemberProfile` |
 | `GET /profiles` | — | VIP showcase profile array |
 | `GET /discovery` | Query: `minAge`, `maxAge`, `maxDistanceKm?`, repeated `interests`, `liveOnly`, `lookingFor`, `cursor`, `latitude?`, `longitude?` | `{items: MemberProfile[], nextCursor}` |
+| `GET /discovery/map` | Query: `latitude`, `longitude`, `radiusKm` (1–200, default 25), `minAge`, `maxAge`, repeated `interests`, `liveOnly`, `lookingFor`, `cursor` (100-item pages) | `{items: NearbyMapProfile[], nextCursor}` |
 | `GET /discovery/search` | Query: `q`, `minAge`, `maxAge`, `lookingFor` | Up to 10 visible profile suggestions with `id`, `username`, `displayName`, and `photo` |
 | `PUT /profiles/me/location-sharing` | `{latitude, longitude}` + CSRF | `{locationSharingEnabled: true}` |
 | `DELETE /profiles/me/location-sharing` | — + CSRF | `{locationSharingEnabled: false}` |
@@ -89,7 +90,82 @@ The backend currently sends verification codes to email. Phone identifiers are r
 | `GET /videos/nearby` | — | free/teaser video array |
 | `GET /presence/{author_id}` | — | `{hasStatus, isLive, streamId?}` |
 
-Profile patch fields include `username`, `displayName`, `bio`, `photos`, `videos`, `area`, `latitude`, `longitude`, `interests`, `discoverableBy`, `wantsToDiscover`, `identity`, `showIdentity`, `twoFactorEnabled`, and `twoFactorMethod`. Usernames are unique and accept 3–30 letters, numbers, or underscores. Username changes are limited to once every 60 days; display-name changes are limited to once every 21 days. Omit unchanged fields; do not send mock blob URLs.
+Profile patch fields include `username`, `displayName`, `bio`, `photos`, `videos`, `area`, `latitude`, `longitude`, `interests`, `discoverableBy`, `wantsToDiscover`, `identity`, `showIdentity`, `showOnMap`, `twoFactorEnabled`, and `twoFactorMethod`. Usernames are unique and accept 3–30 letters, numbers, or underscores. Username changes are limited to once every 60 days; display-name changes are limited to once every 21 days. Omit unchanged fields; do not send mock blob URLs.
+
+#### Discover map
+
+The Discover feed and Discover map are intentionally independent. `GET /discovery`
+is a six-item paginated feed. `GET /discovery/map` is a dedicated map endpoint:
+
+```json
+{
+  "items": [
+    {
+      "id": "<account-id>",
+      "displayName": "Example",
+      "photo": "/media/<media-id>",
+      "latitude": 6.51,
+      "longitude": 3.46,
+      "distanceKm": 1.2
+    }
+  ],
+  "nextCursor": 100
+}
+```
+
+The map endpoint uses the same server-side account, onboarding, verification,
+moderation, age, audience, interest, block, demo-profile, and discovery rules
+as the feed. It applies a bounding-box prefilter and exact Haversine distance
+filtering. The requested radius is capped at 200 km and map pages contain at
+most 100 users. VIP status does not waive the map radius. The frontend follows
+`nextCursor` until it is `null`; feed pagination does not control map markers.
+
+Map coordinates are returned only rounded to two decimal places. The endpoint
+does not expose exact live or saved GPS coordinates, live timestamps, or other
+private location fields. Existing discovery/profile responses do not return
+candidate coordinates. The marker photo URL uses the authorized `/media/{id}`
+endpoint.
+
+`showOnMap` is a separate preference from live-location sharing:
+
+- `showOnMap=false` means the account never appears in map results.
+- `showOnMap=true` allows the account to appear using an active live coordinate,
+  or a saved approximate coordinate if live sharing has expired or is off.
+- Live sharing starts/stops through
+  `PUT/DELETE /profiles/me/location-sharing`; turning it off does not change
+  `showOnMap`.
+- The migration defaults existing and new accounts to `showOnMap=false`.
+- Turning map visibility on without a saved or active coordinate is rejected by
+  the Discover UI until location is available.
+
+Both the Discover page and Privacy Settings edit the same `showOnMap` backend
+field. The frontend invalidates/updates the shared `own-profile` React Query
+cache after saving, so other screens reflect the saved value.
+
+Map markers are 44px circular profile photos with a white border. Individual
+markers link to `/profiles/{id}`. Zoom-aware screen-position grouping provides
+a list for overlapping markers; the list contains individual profile links,
+and no individual user is permanently hidden. Marker images retry or fall back
+to initials when the URL changes or fails. The map polls independently every
+30 seconds while Discover remains mounted and visible; it does not poll in
+the background. Map results replace the previous snapshot, so opted-out or
+blocked users disappear after the next successful refresh.
+
+#### Profile-photo authorization
+
+`GET /media/{media_id}` remains protected and does not expose identity documents
+or arbitrary media. Profile photos are returned when the media object is owned,
+or when the photo is the owner's current profile-photo reference and the
+requesting account can currently discover the profile.
+
+For a legitimate accepted conversation, profile-photo access may also continue
+after discovery preferences exclude the partner. This exception requires an
+accepted `chat_interest_requests` pair, an existing chat thread, no block in
+either direction, and an active owner account that is onboarded, approved,
+email-verified, and document-verified. Pending interest requests, absent chat
+threads, blocks, moderation restrictions, account deletion/deactivation, and
+unauthorized users do not receive the photo. This exception does not grant
+access to the map or change discovery eligibility.
 
 ### Posts and status
 

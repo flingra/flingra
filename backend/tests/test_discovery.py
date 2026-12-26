@@ -66,6 +66,7 @@ def _create_candidate(
     wants_to_discover="men",
     latitude=6.51,
     longitude=3.4,
+    show_on_map=False,
     demo_cohort_id=None,
 ):
     account_id = uuid.uuid4().hex
@@ -98,7 +99,7 @@ def _create_candidate(
                     account_id, username, display_name, bio, photos, videos, age_range, area,
                     interests, discoverable_by, wants_to_discover, identity, show_identity,
                     subscription_tier, moderation_status, onboarding_complete,
-                    document_verification, latitude, longitude, demo_cohort_id
+                    document_verification, latitude, longitude, show_on_map, demo_cohort_id
                 )
                 VALUES (
                     :account_id, :username, :display_name, 'A test profile',
@@ -106,6 +107,7 @@ def _create_candidate(
                     '[{"url":"https://media.example.test/demo.mp4"}]', '30–35', 'Yaba, Lagos',
                     '["Tech"]', :discoverable_by, :wants_to_discover, :identity, TRUE,
                     'free', :moderation_status, TRUE, :document_status, :latitude, :longitude,
+                    :show_on_map,
                     :demo_cohort_id
                 )
                 """
@@ -121,6 +123,7 @@ def _create_candidate(
                 "document_status": document_status,
                 "latitude": latitude,
                 "longitude": longitude,
+                "show_on_map": show_on_map,
                 "demo_cohort_id": demo_cohort_id,
             },
         )
@@ -492,8 +495,8 @@ def test_discovery_uses_recent_live_coordinates_and_returns_coarse_location(api_
     )
     assert nearby.status_code == 200
     candidate = next(item for item in nearby.json()["items"] if item["id"] == candidate_id)
-    assert candidate["latitude"] == 6.51
-    assert candidate["longitude"] == 3.46
+    assert candidate["latitude"] is None
+    assert candidate["longitude"] is None
     assert candidate["distanceKm"] < 10
 
     db, generator = _session(client)
@@ -524,6 +527,220 @@ def test_discovery_uses_recent_live_coordinates_and_returns_coarse_location(api_
     fallback_payload = no_longer_nearby.json()
     assert fallback_payload["distanceExpanded"] is True
     fallback_candidate = next(item for item in fallback_payload["items"] if item["id"] == candidate_id)
-    assert fallback_candidate["latitude"] == 7.0
-    assert fallback_candidate["longitude"] == 3.4
+    assert fallback_candidate["latitude"] is None
+    assert fallback_candidate["longitude"] is None
     assert fallback_candidate["distanceKm"] > 10
+
+
+def _map_query(client, **overrides):
+    params = {
+        "latitude": 6.5,
+        "longitude": 3.4,
+        "radiusKm": 25,
+        "lookingFor": "women",
+    }
+    params.update(overrides)
+    return client.get("/discovery/map", params=params)
+
+
+def test_map_requires_visibility_and_preserves_discovery_eligibility(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    viewer_id = _create_viewer(client, monkeypatch)
+    visible_id = _create_candidate(client, latitude=6.51234, longitude=3.45678, show_on_map=True)
+    opted_out_id = _create_candidate(client, show_on_map=False)
+    outside_id = _create_candidate(client, latitude=7.0, show_on_map=True)
+    no_location_id = _create_candidate(client, latitude=None, longitude=None, show_on_map=True)
+    unverified_id = _create_candidate(client, document_status="pending", show_on_map=True)
+    unverified_contact_id = _create_candidate(client, email_verified=False, show_on_map=True)
+    unmoderated_id = _create_candidate(client, moderation_status="pending", show_on_map=True)
+    wrong_audience_id = _create_candidate(client, discoverable_by="women", show_on_map=True)
+    wrong_intent_id = _create_candidate(client, wants_to_discover="women", show_on_map=True)
+    wrong_identity_id = _create_candidate(client, identity="man", show_on_map=True)
+    demo_id = _create_candidate(client, demo_cohort_id="map-test", show_on_map=True)
+    blocked_id = _create_candidate(client, show_on_map=True)
+    reverse_blocked_id = _create_candidate(client, show_on_map=True)
+    too_young_id = _create_candidate(client, show_on_map=True)
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO safety_blocks (blocker_id, blocked_id)
+                VALUES (:viewer_id, :blocked_id)
+                """
+            ),
+            {"viewer_id": viewer_id, "blocked_id": blocked_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO safety_blocks (blocker_id, blocked_id)
+                VALUES (:blocker_id, :viewer_id)
+                """
+            ),
+            {"blocker_id": reverse_blocked_id, "viewer_id": viewer_id},
+        )
+        db.execute(
+            text("UPDATE accounts SET date_of_birth = '2006-02-10' WHERE id = :account_id"),
+            {"account_id": too_young_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    response = _map_query(client)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["nextCursor"] is None
+    assert [item["id"] for item in payload["items"]] == [visible_id]
+    marker = payload["items"][0]
+    assert marker["latitude"] == 6.51
+    assert marker["longitude"] == 3.46
+    assert marker["photo"] == "/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert set(marker) == {"id", "displayName", "photo", "latitude", "longitude", "distanceKm"}
+    assert opted_out_id not in {item["id"] for item in payload["items"]}
+    assert outside_id not in {item["id"] for item in payload["items"]}
+    assert no_location_id not in {item["id"] for item in payload["items"]}
+    assert unverified_id not in {item["id"] for item in payload["items"]}
+    assert unverified_contact_id not in {item["id"] for item in payload["items"]}
+    assert unmoderated_id not in {item["id"] for item in payload["items"]}
+    assert wrong_audience_id not in {item["id"] for item in payload["items"]}
+    assert wrong_intent_id not in {item["id"] for item in payload["items"]}
+    assert wrong_identity_id not in {item["id"] for item in payload["items"]}
+    assert demo_id not in {item["id"] for item in payload["items"]}
+    assert blocked_id not in {item["id"] for item in payload["items"]}
+    assert reverse_blocked_id not in {item["id"] for item in payload["items"]}
+    assert too_young_id not in {item["id"] for item in payload["items"]}
+
+
+def test_map_uses_fresh_live_location_and_falls_back_to_saved_location(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    live_id = _create_candidate(client, latitude=7.0, show_on_map=True)
+    saved_fallback_id = _create_candidate(client, latitude=6.51, show_on_map=True)
+    expired_far_id = _create_candidate(client, latitude=7.0, show_on_map=True)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET live_latitude = :latitude, live_longitude = :longitude,
+                    location_shared_at = :shared_at
+                WHERE account_id = :account_id
+                """
+            ),
+            [
+                {
+                    "account_id": live_id,
+                    "latitude": 6.51234,
+                    "longitude": 3.45678,
+                    "shared_at": datetime.now(timezone.utc).replace(tzinfo=None),
+                },
+                {
+                    "account_id": saved_fallback_id,
+                    "latitude": 7.0,
+                    "longitude": 3.4,
+                    "shared_at": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=6),
+                },
+                {
+                    "account_id": expired_far_id,
+                    "latitude": 6.51234,
+                    "longitude": 3.45678,
+                    "shared_at": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=6),
+                },
+            ],
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    response = _map_query(client)
+
+    assert response.status_code == 200
+    markers = {item["id"]: item for item in response.json()["items"]}
+    assert markers[live_id]["latitude"] == 6.51
+    assert markers[live_id]["longitude"] == 3.46
+    assert markers[saved_fallback_id]["latitude"] == 6.51
+    assert markers[saved_fallback_id]["longitude"] == 3.4
+    assert expired_far_id not in markers
+
+
+def test_map_visibility_preference_can_be_updated(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    candidate_id = _create_candidate(client, show_on_map=True)
+    csrf_token = client.cookies["flingra_csrf"]
+
+    assert client.get("/profiles/me").json()["showOnMap"] is False
+    assert candidate_id in {item["id"] for item in _map_query(client).json()["items"]}
+    enabled = client.patch(
+        "/profiles/me",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"showOnMap": True},
+    )
+    assert enabled.status_code == 200
+    assert enabled.json()["showOnMap"] is True
+
+    disabled = client.patch(
+        "/profiles/me",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"showOnMap": False},
+    )
+    assert disabled.status_code == 200
+    assert disabled.json()["showOnMap"] is False
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE profiles SET show_on_map = FALSE WHERE account_id = :account_id"),
+            {"account_id": candidate_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+    assert candidate_id not in {item["id"] for item in _map_query(client).json()["items"]}
+
+
+def test_map_results_are_paginated_without_collapsing_overlapping_users(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    profile_ids = {_create_candidate(client, show_on_map=True) for _ in range(101)}
+
+    first_page = _map_query(client)
+    assert first_page.status_code == 200
+    first_payload = first_page.json()
+    assert len(first_payload["items"]) == 100
+    assert first_payload["nextCursor"] == 100
+    assert len({item["id"] for item in first_payload["items"]}) == 100
+    assert len({(item["latitude"], item["longitude"]) for item in first_payload["items"]}) == 1
+
+    second_page = _map_query(client, cursor=first_payload["nextCursor"])
+    assert second_page.status_code == 200
+    second_payload = second_page.json()
+    assert len(second_payload["items"]) == 1
+    assert second_payload["nextCursor"] is None
+    assert first_payload["items"][0]["id"] != second_payload["items"][0]["id"]
+    assert {
+        item["id"] for item in first_payload["items"] + second_payload["items"]
+    } == profile_ids
+
+
+def test_map_empty_results_and_radius_validation(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+
+    empty = _map_query(client)
+    assert empty.status_code == 200
+    assert empty.json() == {"items": [], "nextCursor": None}
+
+    invalid_radius = _map_query(client, radiusKm=201)
+    assert invalid_radius.status_code == 422
+
+    invalid_cursor = _map_query(client, cursor=1_000_001)
+    assert invalid_cursor.status_code == 422
+
+    invalid_interest = _map_query(client, interests="x" * 101)
+    assert invalid_interest.status_code == 422

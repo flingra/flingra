@@ -11,6 +11,7 @@ import {
   type DojahVerificationStartResponse,
   type DojahVerificationStatusResponse,
   type MemberProfile,
+  type NearbyMapProfile,
   type OwnProfile,
   type PagedResult,
   type ProfileSearchResult,
@@ -31,6 +32,8 @@ const DIRECT_VIDEO_UPLOAD_THRESHOLD_BYTES = 8 * 1024 * 1024
 export interface DiscoveryFeedResult extends PagedResult<MemberProfile> {
   distanceExpanded?: boolean
 }
+
+export type NearbyMapPage = PagedResult<NearbyMapProfile>
 
 function resolveProfileMedia(profile: MemberProfile): MemberProfile {
   return {
@@ -65,6 +68,37 @@ export async function getDiscoveryFeed(
 
   const result = await pollingApiRequest<DiscoveryFeedResult>(`/discovery?${params.toString()}`)
   return { ...result, items: result.items.map(resolveProfileMedia) }
+}
+
+export async function getNearbyMapProfiles(
+  filters: DiscoveryFilters,
+  origin: { latitude: number; longitude: number },
+  radiusKm: number,
+  cursor = 0,
+  signal?: AbortSignal,
+): Promise<NearbyMapPage> {
+  const params = new URLSearchParams({
+    latitude: String(origin.latitude),
+    longitude: String(origin.longitude),
+    radiusKm: String(radiusKm),
+    minAge: String(filters.minAge),
+    maxAge: String(filters.maxAge),
+    lookingFor: filters.lookingFor,
+    liveOnly: String(filters.liveOnly),
+    cursor: String(cursor),
+  })
+  filters.interests.forEach((interest) => params.append('interests', interest))
+
+  const result = await pollingApiRequest<NearbyMapPage>(`/discovery/map?${params.toString()}`, {
+    signal,
+  })
+  return {
+    ...result,
+    items: result.items.map((profile) => ({
+      ...profile,
+      photo: profile.photo ? resolveMediaUrl(profile.photo) : null,
+    })),
+  }
 }
 
 export async function getDiscoverableProfile(id: string): Promise<MemberProfile> {
@@ -127,6 +161,7 @@ export async function saveOwnProfile(partial: Partial<OwnProfile>): Promise<OwnP
     ...(partial.wantsToDiscover !== undefined ? { wantsToDiscover: partial.wantsToDiscover } : {}),
     ...(partial.identity !== undefined ? { identity: partial.identity } : {}),
     ...(partial.showIdentity !== undefined ? { showIdentity: partial.showIdentity } : {}),
+    ...(partial.showOnMap !== undefined ? { showOnMap: partial.showOnMap } : {}),
   }
   return apiRequest<OwnProfile>('/profiles/me', {
     method: 'PATCH',

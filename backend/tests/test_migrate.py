@@ -242,6 +242,47 @@ def test_live_location_migration_adds_private_live_location_columns(tmp_path) ->
     engine.dispose()
 
 
+def test_map_visibility_migration_adds_opt_in_and_coordinate_lookup_indexes(tmp_path) -> None:
+    engine = create_engine(f"sqlite:///{tmp_path / 'map-visibility.db'}")
+    migration_file = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000039_discovery_map_visibility.sql"
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE profiles (
+                account_id TEXT PRIMARY KEY,
+                latitude DECIMAL(9, 6),
+                longitude DECIMAL(9, 6),
+                live_latitude DECIMAL(9, 6),
+                live_longitude DECIMAL(9, 6),
+                location_shared_at DATETIME
+            )
+            """
+        )
+        for statement in migration_file.read_text().split(";"):
+            if statement.strip():
+                connection.exec_driver_sql(statement)
+        connection.exec_driver_sql("INSERT INTO profiles (account_id) VALUES ('legacy')")
+
+    columns = {column["name"] for column in inspect(engine).get_columns("profiles")}
+    indexes = {index["name"] for index in inspect(engine).get_indexes("profiles")}
+    with engine.connect() as connection:
+        assert connection.exec_driver_sql(
+            "SELECT show_on_map FROM profiles WHERE account_id = 'legacy'"
+        ).scalar_one() == 0
+    assert "show_on_map" in columns
+    assert {
+        "ix_profiles_map_saved_location",
+        "ix_profiles_map_live_location",
+    } <= indexes
+    engine.dispose()
+
+
 def test_completed_onboarding_migration_activates_only_eligible_accounts(tmp_path) -> None:
     engine = create_engine(f"sqlite:///{tmp_path / 'onboarding-state.db'}")
     migration_file = (

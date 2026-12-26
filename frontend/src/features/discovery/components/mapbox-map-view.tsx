@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Map as MapboxMap, Marker, NavigationControl, useMap } from 'react-map-gl/mapbox'
 import { Avatar } from '@/components/ui/avatar'
-import { cn } from '@/lib/utils'
-import type { MemberProfile } from '@/lib/api/types'
+import type { NearbyMapProfile } from '@/lib/api/types'
 import type { MapEvent } from 'mapbox-gl'
 import { DISCOVERY_MAP_ZOOM, geoPosition, LAGOS_CENTER } from './map-utils'
 import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
@@ -16,12 +15,8 @@ export function isMapboxConfigured() {
 
 function MapboxProfileMarker({
   profile,
-  highlighted,
-  locationLabel,
 }: {
-  profile: MemberProfile
-  highlighted: boolean
-  locationLabel?: string
+  profile: NearbyMapProfile
 }) {
   const prefetchProfile = usePrefetchProfile(profile.id)
   const position = geoPosition(profile)
@@ -30,35 +25,19 @@ function MapboxProfileMarker({
   return (
     <Marker longitude={position.lng} latitude={position.lat} anchor="center">
       <Link
-        to={`/profiles/${profile.id}`}
+        to={`/profiles/${encodeURIComponent(profile.id)}`}
         {...prefetchProfile}
         aria-label={`View ${profile.displayName}'s profile`}
-        className="relative flex -translate-y-1/2 flex-col items-center cursor-pointer select-none"
+        title={`View ${profile.displayName}'s profile`}
+        className="flex size-11 cursor-pointer items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
       >
-        <span
-          className={cn(
-            'absolute left-1/2 top-full -mt-1 h-2.5 -translate-x-1/2 rounded-full blur-[2px]',
-            highlighted ? 'w-10 bg-primary-500/35' : 'w-7 bg-ink-900/20',
-          )}
-        />
-        <Avatar
-          name={profile.displayName}
-          src={profile.photos[0]}
-          size={highlighted ? 'lg' : 'md'}
-          className={cn(
-            'border-4 shadow-float',
-            highlighted ? 'border-primary-500' : 'border-white',
-          )}
-        />
-        <span className="mt-1 max-w-32 truncate rounded-xl border border-white/80 bg-white/95 px-2.5 py-1 text-[10px] font-semibold text-ink-900 shadow-float backdrop-blur-sm">
-          {profile.displayName} · {locationLabel || profile.area}
-        </span>
+        <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="md" className="border-2 border-white shadow-float" />
       </Link>
     </Marker>
   )
 }
 
-function MapboxProfileGroupMarker({ profiles }: { profiles: MemberProfile[] }) {
+function MapboxProfileGroupMarker({ profiles }: { profiles: NearbyMapProfile[] }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const position = geoPosition(profiles[0])
@@ -99,19 +78,16 @@ function MapboxProfileGroupMarker({ profiles }: { profiles: MemberProfile[] }) {
               <Avatar
                 key={profile.id}
                 name={profile.displayName}
-                src={profile.photos[0]}
+                src={profile.photo ?? undefined}
                 size="md"
                 className="border-2 border-white shadow-float"
               />
             ))}
             {profiles.length > 3 && (
               <span className="flex size-11 items-center justify-center rounded-full border-2 border-white bg-primary-600 text-xs font-bold text-white shadow-float">
-                +{profiles.length - 3}
+                {profiles.length}
               </span>
             )}
-          </span>
-          <span className="mt-1 rounded-full border border-white/80 bg-white/95 px-2.5 py-1 text-[10px] font-bold text-ink-900 shadow-float backdrop-blur-sm">
-            {profiles.length} nearby
           </span>
         </button>
         {open && (
@@ -131,15 +107,13 @@ function MapboxProfileGroupMarker({ profiles }: { profiles: MemberProfile[] }) {
                   onClick={() => setOpen(false)}
                   className="flex items-center gap-2 rounded-xl px-2 py-2 hover:bg-ink-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                 >
-                  <Avatar name={profile.displayName} src={profile.photos[0]} size="sm" />
+                  <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="sm" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-xs font-semibold text-ink-900">
                       {profile.displayName}
                     </span>
                     <span className="block truncate text-[10px] text-ink-500">
-                      {profile.distanceKm == null
-                        ? profile.area
-                        : `${profile.distanceKm} km away`}
+                      {profile.distanceKm} km away
                     </span>
                   </span>
                 </Link>
@@ -184,44 +158,72 @@ function FitMapToProfiles({
   return null
 }
 
+function MapboxProfileMarkers({ profiles }: { profiles: NearbyMapProfile[] }) {
+  const { current: map } = useMap()
+  const [groups, setGroups] = useState<NearbyMapProfile[][]>([])
+
+  useEffect(() => {
+    if (!map) return
+    const updateGroups = () => {
+      const nextGroups = new Map<string, NearbyMapProfile[]>()
+      for (const profile of profiles) {
+        const position = geoPosition(profile)
+        if (!position) continue
+        const point = map.project([position.lng, position.lat])
+        const key = `${Math.floor(point.x / 56)}:${Math.floor(point.y / 56)}`
+        const group = nextGroups.get(key)
+        if (group) group.push(profile)
+        else nextGroups.set(key, [profile])
+      }
+      setGroups([...nextGroups.values()])
+    }
+
+    updateGroups()
+    map.on('moveend', updateGroups)
+    map.on('zoomend', updateGroups)
+    map.on('resize', updateGroups)
+    return () => {
+      map.off('moveend', updateGroups)
+      map.off('zoomend', updateGroups)
+      map.off('resize', updateGroups)
+    }
+  }, [map, profiles])
+
+  return groups.map((group) =>
+    group.length === 1 ? (
+      <MapboxProfileMarker key={group[0].id} profile={group[0]} />
+    ) : (
+      <MapboxProfileGroupMarker
+        key={group.map((profile) => profile.id).join(':')}
+        profiles={group}
+      />
+    ),
+  )
+}
+
 export function MapboxMapView({
   profiles,
-  highlightedId,
   center,
   zoom = DISCOVERY_MAP_ZOOM,
-  locationLabel,
   userLocation,
-  distanceExpanded = false,
 }: {
-  profiles: MemberProfile[]
-  highlightedId?: string
+  profiles: NearbyMapProfile[]
   center?: { lat: number; lng: number }
   zoom?: number
-  locationLabel?: string
   userLocation?: { latitude: number; longitude: number } | null
-  distanceExpanded?: boolean
 }) {
   if (!MAPBOX_ACCESS_TOKEN || !isMapboxConfigured()) return null
 
   const mapCenter = center ?? LAGOS_CENTER
-  const mapZoom = distanceExpanded ? 1 : zoom
-  const profileGroups = new Map<string, MemberProfile[]>()
-  for (const profile of profiles) {
+  const mapZoom = zoom
+  const positions = profiles.flatMap((profile) => {
     const position = geoPosition(profile)
-    if (!position) continue
-    const key = `${position.lat}:${position.lng}`
-    const group = profileGroups.get(key)
-    if (group) group.push(profile)
-    else profileGroups.set(key, [profile])
-  }
-  const positions = [...profileGroups.values()].flatMap((group) => {
-    const position = geoPosition(group[0])
     return position ? [[position.lng, position.lat] as [number, number]] : []
   })
   if (userLocation) positions.push([userLocation.longitude, userLocation.latitude])
 
   let bounds: [[number, number], [number, number]] | undefined
-  if (positions.length > 0 && !distanceExpanded) {
+  if (positions.length > 0) {
     const longitudes = positions.map(([longitude]) => longitude)
     const latitudes = positions.map(([, latitude]) => latitude)
     const minLongitude = Math.min(...longitudes)
@@ -260,7 +262,7 @@ export function MapboxMapView({
         cooperativeGestures
         style={{ width: '100%', height: '100%' }}
       >
-        <FitMapToProfiles bounds={distanceExpanded ? undefined : bounds} />
+        <FitMapToProfiles bounds={bounds} />
         <NavigationControl position="top-right" showCompass={false} />
         {userLocation && (
           <Marker longitude={userLocation.longitude} latitude={userLocation.latitude} anchor="center">
@@ -270,18 +272,7 @@ export function MapboxMapView({
             </span>
           </Marker>
         )}
-        {[...profileGroups.entries()].map(([key, group]) =>
-          group.length === 1 ? (
-            <MapboxProfileMarker
-              key={key}
-              profile={group[0]}
-              highlighted={group[0].id === highlightedId}
-              locationLabel={locationLabel}
-            />
-          ) : (
-            <MapboxProfileGroupMarker key={key} profiles={group} />
-          ),
-        )}
+        <MapboxProfileMarkers profiles={profiles} />
       </MapboxMap>
     </div>
   )

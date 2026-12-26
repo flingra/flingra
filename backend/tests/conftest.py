@@ -87,7 +87,8 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 onboarding_complete BOOLEAN NOT NULL DEFAULT FALSE,
                 document_verification TEXT, document_type TEXT, vip_expires_at DATETIME,
                 latitude REAL, longitude REAL, live_latitude REAL, live_longitude REAL,
-                location_shared_at DATETIME, demo_cohort_id TEXT,
+                location_shared_at DATETIME, show_on_map BOOLEAN NOT NULL DEFAULT FALSE,
+                demo_cohort_id TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )

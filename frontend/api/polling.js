@@ -1,6 +1,7 @@
 const POLLABLE_PATHS = [
   /^\/realtime\/events$/,
   /^\/discovery$/,
+  /^\/discovery\/map$/,
   /^\/chat\/threads\/[A-Za-z0-9_-]+\/messages$/,
   /^\/calls\/incoming$/,
   /^\/calls\/[A-Za-z0-9_-]+$/,

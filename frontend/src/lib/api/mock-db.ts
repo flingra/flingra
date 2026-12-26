@@ -143,6 +143,7 @@ export const PROFILES: OwnProfile[] = NAMES.map((person, index) => ({
   identity: person.identity,
   canCreateContent: person.identity === 'woman',
   showIdentity: index % 3 !== 0,
+  showOnMap: false,
   moderationStatus: 'approved',
   documentVerification: person.identity === 'woman' ? 'verified' : undefined,
   subscriptionTier: index % 5 === 1 ? ('vip' as const) : ('free' as const),

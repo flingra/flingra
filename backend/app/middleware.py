@@ -56,6 +56,7 @@ SENSITIVE_ROUTE_LIMITS: dict[tuple[str, str], tuple[int, int]] = {
     ("POST", "/payouts"): (5, 60 * 60),
     ("POST", "/live-streams"): (5, 60 * 60),
     ("GET", "/discovery"): (180, 60),
+    ("GET", "/discovery/map"): (180, 60),
 }
 
 _FIXED_WINDOW_SCRIPT = """

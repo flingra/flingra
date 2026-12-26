@@ -19,6 +19,44 @@ VITE_MAPBOX_ACCESS_TOKEN=pk.your-public-token
   restrict it to the frontend website origins. The map uses Mapbox Streets.
   Set this build-time variable in the frontend deployment environment as well.
 
+The frontend never replaces Mapbox. Discover uses it for circular user
+markers, while the backend remains the authority for eligibility and
+approximate locations.
+
+### Discover map behavior
+
+- The feed remains an independent six-item paginated feed.
+- The map calls `GET /discovery/map` with the chosen origin and active
+  discovery radius. It follows `nextCursor` through 100-item pages and replaces
+  the marker snapshot after every successful refresh.
+- Each eligible profile appears as an approximately 44px circular photo marker.
+  Individual markers navigate to `/profiles/{id}`. Zoom-aware screen-position
+  grouping opens a list of individual profiles instead of permanently hiding
+  overlapping users.
+- Image load failures fall back to initials, and the avatar retry state resets
+  when a photo URL changes.
+- The map refreshes every 30 seconds only while Discover is mounted and polling
+  is allowed by React Query; it does not poll in the background.
+- The map shows a useful empty state, loading state, and retryable error state.
+
+### Map and live-location privacy
+
+The `Visible on map` preference is separate from live-location sharing:
+
+- **Visible on map** controls whether the account may appear.
+- **Share location** controls whether fresh live GPS updates are published.
+- Turning off live sharing does not turn off map visibility.
+- While live sharing is active, the map may use recent live coordinates.
+- After live sharing expires or stops, an opted-in account may fall back to
+  saved approximate coordinates, where available.
+- Existing accounts default to map visibility off. Users may also change the
+  preference in Privacy Settings.
+
+The backend never returns exact coordinates to map consumers; only rounded
+approximate coordinates and a rounded distance are returned. It applies exact
+radius filtering and discovery, verification, moderation, age, audience,
+block, and account eligibility rules on the server.
+
 ## Vercel API routing
 
 `vercel.json` forwards normal `/api/*` requests to the main Render backend,
@@ -45,6 +83,10 @@ Vercel environment variable `POLLING_API_URL` to the polling service's HTTPS
 base URL (no endpoint path, query, or fragment); it defaults to
 `https://flingra-r9e3.onrender.com`. Local development defaults to
 `http://localhost:8000` and can override it with `VITE_API_URL`.
+
+`/discovery/map` must be included in the polling allowlist. In production,
+the frontend uses the polling proxy for this read, while local development
+calls the configured API URL directly.
 
 Location search and reverse geocoding use Mapbox when the backend has
 `FLINGRA_MAPBOX_GEOCODING_TOKEN` configured, with Nominatim/Photon and OpenCage

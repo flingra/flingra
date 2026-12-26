@@ -294,6 +294,208 @@ def test_non_owner_cannot_read_pending_photo_or_identity_document(api_client, mo
         assert other_client.get(document["url"], follow_redirects=False).status_code == 404
 
 
+def test_profile_photo_access_respects_profile_visibility_and_blocks(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    verified_woman_client(client, monkeypatch, "owner")
+    _enable_video_upload(client)
+    storage = FakeObjectStorage()
+    client.app.state.media_storage = storage
+    photo = client.post(
+        "/media/photos",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+        files={"file": ("profile.png", image_bytes(), "image/png")},
+    ).json()
+    owner_id = client.get("/auth/session").json()["accountId"]
+
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text("UPDATE profiles SET photos = :photos WHERE account_id = :account_id"),
+            {"photos": f'["{photo["url"]}"]', "account_id": owner_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    with TestClient(client.app) as viewer:
+        verified_woman_client(viewer, monkeypatch, "viewer")
+        _enable_video_upload(viewer)
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 307
+        viewer_id = viewer.get("/auth/session").json()["accountId"]
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text(
+                    """
+                    UPDATE profiles
+                    SET discoverable_by = 'men', wants_to_discover = 'men'
+                    WHERE account_id = :account_id
+                    """
+                ),
+                {"account_id": owner_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 404
+
+
+def test_profile_photo_access_is_preserved_for_accepted_conversation_participants(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    verified_woman_client(client, monkeypatch, "chatowner")
+    _enable_video_upload(client)
+    storage = FakeObjectStorage()
+    client.app.state.media_storage = storage
+    photo = client.post(
+        "/media/photos",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+        files={"file": ("chat-owner.png", image_bytes(), "image/png")},
+    ).json()
+    owner_id = client.get("/auth/session").json()["accountId"]
+
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text("UPDATE profiles SET photos = :photos WHERE account_id = :account_id"),
+            {"photos": f'["{photo["url"]}"]', "account_id": owner_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    with TestClient(client.app) as viewer:
+        verified_woman_client(viewer, monkeypatch, "chatviewer")
+        _enable_video_upload(viewer)
+        viewer_id = viewer.get("/auth/session").json()["accountId"]
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text(
+                    """
+                    UPDATE profiles
+                    SET discoverable_by = 'men', wants_to_discover = 'men'
+                    WHERE account_id = :account_id
+                    """
+                ),
+                {"account_id": owner_id},
+            )
+            db.execute(
+                text(
+                    """
+                    INSERT INTO chat_threads (id, participant_a_id, participant_b_id)
+                    VALUES ('chat-thread-test', :first_id, :second_id)
+                    """
+                ),
+                {
+                    "first_id": min(owner_id, viewer_id),
+                    "second_id": max(owner_id, viewer_id),
+                },
+            )
+            db.execute(
+                text(
+                    """
+                    INSERT INTO chat_interest_requests
+                        (id, sender_id, recipient_id, status)
+                    VALUES ('chat-interest-test', :owner_id, :viewer_id, 'accepted')
+                    """
+                ),
+                {"owner_id": owner_id, "viewer_id": viewer_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 307
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text(
+                    "INSERT INTO safety_blocks (blocker_id, blocked_id) VALUES (:viewer_id, :owner_id)"
+                ),
+                {"viewer_id": viewer_id, "owner_id": owner_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 404
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text("DELETE FROM safety_blocks WHERE blocker_id = :viewer_id AND blocked_id = :owner_id"),
+                {"viewer_id": viewer_id, "owner_id": owner_id},
+            )
+            db.execute(
+                text("UPDATE chat_interest_requests SET status = 'pending' WHERE id = 'chat-interest-test'")
+            )
+            db.commit()
+        finally:
+            generator.close()
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 404
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text("UPDATE chat_interest_requests SET status = 'accepted' WHERE id = 'chat-interest-test'")
+            )
+            db.execute(
+                text("UPDATE profiles SET moderation_status = 'pending' WHERE account_id = :owner_id"),
+                {"owner_id": owner_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 404
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text("UPDATE profiles SET moderation_status = 'approved' WHERE account_id = :owner_id"),
+                {"owner_id": owner_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+
+    with TestClient(client.app) as unauthorized:
+        verified_woman_client(unauthorized, monkeypatch, "chatunauthorized")
+        _enable_video_upload(unauthorized)
+        assert unauthorized.get(photo["url"], follow_redirects=False).status_code == 404
+
+        generator = viewer.app.dependency_overrides[db_session]()
+        db = next(generator)
+        try:
+            db.execute(
+                text(
+                    """
+                    UPDATE profiles
+                    SET discoverable_by = 'everyone', wants_to_discover = 'everyone'
+                    WHERE account_id = :account_id
+                    """
+                ),
+                {"account_id": owner_id},
+            )
+            db.execute(
+                text("INSERT INTO safety_blocks (blocker_id, blocked_id) VALUES (:viewer_id, :owner_id)"),
+                {"viewer_id": viewer_id, "owner_id": owner_id},
+            )
+            db.commit()
+        finally:
+            generator.close()
+        assert viewer.get(photo["url"], follow_redirects=False).status_code == 404
+
+
 def test_direct_video_upload_signs_server_key_and_persists_verified_provider_metadata(
     api_client, monkeypatch
 ) -> None:

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { resolveMediaUrl } from '@/lib/api/client'
 import { cn } from '@/lib/utils'
 
@@ -27,6 +27,7 @@ function initials(name: string) {
 
 export function Avatar({ src, name, size = 'md', className }: AvatarProps) {
   const [failed, setFailed] = useState(false)
+  useEffect(() => setFailed(false), [src])
   const showImage = src && !failed
 
   return (

@@ -80,6 +80,56 @@ Nominatim, or, before scaling out, replace that dependency with another
 geocoder or implement and verify a shared distributed limiter. Do not treat
 multiple instances using the current in-process gate as safe for Nominatim.
 
+### Discover map architecture
+
+Discover uses two independent read paths:
+
+- `GET /discovery` remains the six-item paginated feed.
+- `GET /discovery/map` is dedicated to map markers and paginates in 100-item
+  pages using `nextCursor`.
+
+The map endpoint requires an origin (`latitude` and `longitude`) and validates
+an optional radius of 1–200 km, defaulting to 25 km. It reuses the existing
+profile eligibility helper, preserving account state, email verification,
+onboarding, moderation, document verification, age, identity/audience,
+interests, live-only status, demo-profile, and block rules. VIP status does not
+bypass the map radius.
+
+The query bounding-box prefilters live or saved coordinates, then server-side
+Haversine calculations enforce the exact radius and exclude users with no
+usable coordinate. The migration adds B-tree indexes for saved and live
+coordinates. SQLite query-plan verification showed both indexes used for
+bounding-box reads; exact Haversine filtering remains server-side.
+
+Map `showOnMap` is independent of live sharing:
+
+- `show_on_map` is `FALSE` by default for every existing and newly created
+  account.
+- `showOnMap=true` permits appearance on the map.
+- Active live coordinates are used for at most five minutes.
+- When live sharing expires or is disabled, an opted-in account may use its
+  saved approximate coordinate.
+- Turning live sharing off does not change `show_on_map`.
+- Turning map visibility off removes the account from subsequent map results.
+
+Map responses contain only `id`, `displayName`, `photo`, `latitude`,
+`longitude`, and `distanceKm`. Coordinates are rounded to two decimal places;
+exact saved/live GPS coordinates and sharing timestamps are never returned.
+Profile/feed responses do not expose candidate coordinates.
+
+Profile-photo access uses media-object ownership/reference checks plus current
+discovery eligibility. Legitimate accepted-conversation participants retain
+access even if discovery preferences later exclude each other, provided they
+have an accepted interest pair and an existing chat thread and are not blocked.
+The owner must remain active, onboarded, approved, email-verified, and
+document-verified. This exception does not affect map visibility or discovery
+rules.
+
+The frontend uses 44px circular photo markers, screen-position groups for
+overlapping avatars, and individual profile links from groups. It polls
+`/discovery/map` every 30 seconds only in the foreground and replaces the
+marker snapshot after successful refresh.
+
 ### Staging capacity test and rollout
 
 There is no finite “unlimited users” setting. Establish a measured capacity
@@ -302,8 +352,17 @@ safety, chat, content, session-device, subscription-catalog, wallet-ledger,
 Paystack wallet-payment, safety-check-in delivery, payout, meetup-payment, and
 referral migrations, plus call billing, video unlock, livestream interactions,
 realtime event storage, and the per-minute call-credit/video-expiry update. It
-also applies signed direct-video upload intent storage and records applied
-migration filenames in `schema_migrations`.
+also applies signed direct-video upload intent storage, migration
+`000039_discovery_map_visibility.sql`, and records applied migration filenames
+in `schema_migrations`.
+
+Migration `000039` adds `profiles.show_on_map` with a `FALSE` default and
+saved/live coordinate indexes. It is forward-only, consistent with the existing
+numbered SQL migration convention. Before deployment, back up the database,
+verify migration history through `000038`, test 000039 against a
+production-shaped database copy, and then deploy it through the migration
+account or `python -m app.migrate`. The migration does not opt existing users
+in. Deploy the migration before enabling the updated frontend controls.
 For a database containing the legacy tables but no migration history, it marks
 the four existing migrations as the baseline, then applies the remaining
 migrations in order.
@@ -399,6 +458,8 @@ Implemented endpoints:
   distance and pagination filters, including the live-only filter
 - `GET /discovery/search` — username/display-name suggestions using the same
   verification, moderation, audience, age, and block filters as discovery
+- `GET /discovery/map` — privacy-safe, paginated nearby-map markers using the
+  dedicated map visibility preference and exact server-side radius filtering
 - `POST /media/photos`, `POST /media/documents`, `POST /media/videos`,
   `POST /statuses`, `GET /media/{media_id}`
 - `POST /media/videos?purpose=post` stores an owned private video for a post;
@@ -696,6 +757,41 @@ and removal are audit logged. Safety admins can monitor live media and send
 warnings or end streams.
 User-facing product flows are wired to the backend; external provider settings
 and deployment configuration remain environment-specific.
+
+### Discover map verification
+
+Automated verification currently includes 225 passing backend tests, including
+map visibility, live-coordinate fallback, saved coordinates, blocked and
+outside-radius users, ineligible profiles, map pagination, overlapping
+coordinates, empty results, radius validation, migration behavior,
+profile-photo authorization, accepted-conversation photo access, and existing
+Discover feed regressions. Frontend build/TypeScript and lint checks also pass.
+
+Manual two-device verification procedure:
+
+1. Use two separate Flingra accounts on separate devices or browsers.
+2. Set both accounts to `Discoverable by: Everyone`, `Who you want to discover:
+   Everyone`, and enable a verified onboarding profile.
+3. On Account A, enable `Visible on map`. Enable live sharing and grant
+   location permission, or save a profile location/area.
+4. On Account B, open Discover, enable Distance, select a nearby location, and
+   set a radius that includes Account A.
+5. Wait up to 30 seconds. Account A should appear as a circular profile photo
+   and click-through should open Account A's profile.
+6. Test overlapping positions by placing accounts at the same approximate
+   coordinate. Grouping should reveal a list of individual profiles.
+7. On Account A, disable `Visible on map` while leaving live sharing unchanged.
+   Wait up to 30 seconds on Account B; Account A's marker must disappear
+   without reloading Discover.
+8. Re-enable `Visible on map`. Disable live sharing. Account A should remain
+   visible at a saved approximate location when it has one. It should not appear
+   solely from stale/live coordinates after the five-minute live-location expiry.
+9. Verify the marker disappears for blocked users, users outside the radius,
+   and accounts that fail verification, moderation, onboarding, or audience
+   eligibility.
+
+These instructions are for staging/manual QA. They do not establish that a
+production migration or deployment has occurred.
 
 Media endpoints require verified, authenticated accounts and CSRF tokens.
 Uploaded JPEG/PNG/WebP images are decoded and re-encoded as JPEG to remove

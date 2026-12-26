@@ -47,6 +47,15 @@ export interface MemberProfile {
   isDemo?: boolean
 }
 
+export interface NearbyMapProfile {
+  id: string
+  displayName: string
+  photo: string | null
+  latitude: number
+  longitude: number
+  distanceKm: number
+}
+
 export interface VipPlan {
   id: string
   name: string
@@ -86,6 +95,7 @@ export interface OwnProfile extends MemberProfile {
   usernameChangeAvailableAt?: string | null
   displayNameChangeAvailableAt?: string | null
   locationSharingEnabled?: boolean
+  showOnMap: boolean
   twoFactorEnabled?: boolean
   twoFactorMethod?: 'email' | 'authenticator'
   onboardingComplete?: boolean

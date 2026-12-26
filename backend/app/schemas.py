@@ -246,6 +246,7 @@ class OwnProfileResponse(BaseModel):
         default=False,
         serialization_alias="locationSharingEnabled",
     )
+    show_on_map: bool = Field(default=False, serialization_alias="showOnMap")
 
 
 class DiscoveryProfileResponse(BaseModel):
@@ -298,6 +299,22 @@ class DiscoveryFeedResponse(BaseModel):
     distance_expanded: bool = Field(default=False, serialization_alias="distanceExpanded")
 
 
+class NearbyMapProfileResponse(BaseModel):
+    id: str
+    display_name: str = Field(serialization_alias="displayName")
+    photo: str | None
+    latitude: float
+    longitude: float
+    distance_km: float = Field(serialization_alias="distanceKm")
+
+
+class NearbyMapResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[NearbyMapProfileResponse]
+    next_cursor: int | None = Field(serialization_alias="nextCursor")
+
+
 class OwnProfilePatch(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -323,6 +340,7 @@ class OwnProfilePatch(BaseModel):
     wants_to_discover: AudiencePreference | None = Field(default=None, alias="wantsToDiscover")
     identity: Literal["man", "woman", "private"] | None = None
     show_identity: bool | None = Field(default=None, alias="showIdentity")
+    show_on_map: bool | None = Field(default=None, alias="showOnMap")
 
     @field_validator("username", mode="before")
     @classmethod

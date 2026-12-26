@@ -15,6 +15,8 @@ import {
   ChevronDown,
   Coffee,
   Dumbbell,
+  Eye,
+  EyeOff,
   Film,
   Laptop,
   LocateFixed,
@@ -39,12 +41,19 @@ import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import {
   DEFAULT_FILTERS,
   getDiscoveryFeed,
+  getNearbyMapProfiles,
   getOwnProfile,
   publishCurrentLocation,
+  saveOwnProfile,
   searchDiscoverableProfiles,
   stopLocationSharing,
 } from '@/lib/api/profiles'
-import type { DiscoveryFilters, MemberProfile, ProfileSearchResult } from '@/lib/api/types'
+import type {
+  DiscoveryFilters,
+  MemberProfile,
+  NearbyMapProfile,
+  ProfileSearchResult,
+} from '@/lib/api/types'
 import {
   getApproximateArea,
   getCurrentLocation,
@@ -79,6 +88,7 @@ const SEARCH_UNAVAILABLE = 'Location search is temporarily unavailable. Try agai
 const SEARCH_NO_RESULTS = 'No locations found. Try a nearby landmark or street.'
 const PROFILE_SEARCH_UNAVAILABLE = 'People search is temporarily unavailable. Try again in a moment.'
 const PROFILE_SEARCH_NO_RESULTS = 'No matching profiles found.'
+const EMPTY_MAP_PROFILES: NearbyMapProfile[] = []
 
 /* -------------------------------------------------------------------------- */
 /*  Small presentational pieces                                               */
@@ -417,6 +427,8 @@ export function DiscoverPage() {
   const [locationRequestMessage, setLocationRequestMessage] = useState<string | null>(null)
   const [currentLocationMessage, setCurrentLocationMessage] = useState<string | null>(null)
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
+  const [mapVisibilityBusy, setMapVisibilityBusy] = useState(false)
+  const [mapVisibilityMessage, setMapVisibilityMessage] = useState<string | null>(null)
   const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
   const [mapLocationLabel, setMapLocationLabel] = useState('')
 
@@ -435,6 +447,7 @@ export function DiscoverPage() {
     retry: false,
   })
   const share = useLocationSharing(ownProfile?.locationSharingEnabled)
+  const queryClient = useQueryClient()
 
   /* ---- derived map state (memoised so the map doesn't re-centre on every render) ---- */
 
@@ -550,6 +563,12 @@ export function DiscoverPage() {
     const strip = (f: DiscoveryFilters) => JSON.stringify({ ...f, interests: [] })
     return filters.interests.length + (strip(filters) !== strip(DEFAULT_FILTERS) ? 1 : 0)
   }, [filters])
+  const canEnableMapVisibility = Boolean(
+    ownProfile &&
+      ((ownProfile.latitude != null && ownProfile.longitude != null) ||
+        ownProfile.locationSharingEnabled ||
+        share.sharing),
+  )
 
   /* ---- saved or explicitly prepared location, with GPS as a last resort ---- */
 
@@ -592,6 +611,35 @@ export function DiscoverPage() {
     queryFn: () =>
       getDiscoveryFeed(effectiveFilters, cursor, hasOrigin ? discoveryOrigin : undefined, locationEnabled),
     refetchInterval: cursor === 0 ? FEED_REFRESH_MS : false,
+    refetchIntervalInBackground: false,
+  })
+
+  const {
+    data: nearbyMapProfiles = EMPTY_MAP_PROFILES,
+    isLoading: isMapLoading,
+    isError: isMapError,
+    error: mapError,
+    refetch: refetchMap,
+  } = useQuery({
+    queryKey: ['nearby-map', filters, discoveryOrigin.latitude, discoveryOrigin.longitude, hasOrigin],
+    queryFn: async ({ signal }) => {
+      const profiles: NearbyMapProfile[] = []
+      let cursor = 0
+      while (true) {
+        const page = await getNearbyMapProfiles(
+          filters,
+          discoveryOrigin,
+          filters.maxDistanceKm,
+          cursor,
+          signal,
+        )
+        profiles.push(...page.items)
+        if (page.nextCursor === null) return profiles
+        cursor = page.nextCursor
+      }
+    },
+    enabled: isMapboxConfigured() && hasOrigin,
+    refetchInterval: isMapboxConfigured() && hasOrigin ? FEED_REFRESH_MS : false,
     refetchIntervalInBackground: false,
   })
 
@@ -680,6 +728,34 @@ export function DiscoverPage() {
     if (await share.start()) setShareDialogOpen(false)
   }
 
+  async function toggleMapVisibility() {
+    if (!ownProfile || mapVisibilityBusy) return
+    const nextValue = !ownProfile.showOnMap
+    if (nextValue && !canEnableMapVisibility) {
+      setMapVisibilityMessage(
+        'Set a saved location or turn on live location sharing before appearing on the map.',
+      )
+      return
+    }
+    setMapVisibilityBusy(true)
+    setMapVisibilityMessage(null)
+    try {
+      const updatedProfile = await saveOwnProfile({ showOnMap: nextValue })
+      queryClient.setQueryData(['own-profile'], updatedProfile)
+      setMapVisibilityMessage(
+        updatedProfile.showOnMap
+          ? 'Your approximate location is visible on nearby maps.'
+          : 'You are hidden from nearby maps.',
+      )
+    } catch (error) {
+      setMapVisibilityMessage(
+        error instanceof Error ? error.message : 'Could not update your map visibility.',
+      )
+    } finally {
+      setMapVisibilityBusy(false)
+    }
+  }
+
   function selectLocation(result: LocationSearchResult) {
     manualMapLocationSelected.current = true
     setLocationEnabled(false)
@@ -744,7 +820,17 @@ export function DiscoverPage() {
   const mapboxReady = isMapboxConfigured()
   const showEmpty = !isLoading && !isError && items.length === 0
   const heading = userLocation ? 'Near you' : hasChosenArea ? `In ${activeMapLocationLabel}` : 'People to meet'
-  const statusNotes = [share.message, currentLocationMessage].filter((note): note is string => Boolean(note))
+  const mapVisibilityHint = ownProfile && !canEnableMapVisibility
+    ? ownProfile.showOnMap
+      ? 'Map visibility is on, but you need a saved location or active live sharing to appear.'
+      : 'Set a saved location or turn on live location sharing before appearing on the map.'
+    : null
+  const statusNotes = [
+    share.message,
+    currentLocationMessage,
+    mapVisibilityMessage,
+    mapVisibilityHint,
+  ].filter((note): note is string => Boolean(note))
 
   return (
     <div className="mx-auto max-w-5xl overflow-x-hidden px-3 pb-8 pt-3 sm:px-6 sm:pb-10 sm:pt-4">
@@ -788,6 +874,39 @@ export function DiscoverPage() {
         </button>
         <button
           type="button"
+          onClick={() => void toggleMapVisibility()}
+          aria-label={
+            ownProfile?.showOnMap
+              ? 'Hide your approximate location from the map'
+              : 'Show your approximate location on the map'
+          }
+          aria-pressed={ownProfile?.showOnMap ?? false}
+          title={
+            !canEnableMapVisibility
+              ? ownProfile?.showOnMap
+                ? 'Map visibility is on, but no location is available'
+                : 'Set a saved location or share live location to appear on the map'
+              : ownProfile?.showOnMap
+                ? 'You are visible on nearby maps'
+                : 'You are hidden from nearby maps'
+          }
+          disabled={
+            !ownProfile ||
+            mapVisibilityBusy ||
+            (!ownProfile.showOnMap && !canEnableMapVisibility)
+          }
+          className={`flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-soft transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:hidden ${
+            ownProfile?.showOnMap ? 'bg-primary-600 text-white' : 'bg-white text-ink-700 hover:bg-ink-100'
+          }`}
+        >
+          {ownProfile?.showOnMap ? (
+            <Eye className="size-4" aria-hidden="true" />
+          ) : (
+            <EyeOff className="size-4" aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => setFiltersOpen(true)}
           aria-label={activeFilterCount > 0 ? `Open filters, ${activeFilterCount} active` : 'Open filters'}
           className="relative cursor-pointer rounded-full bg-white p-3 text-ink-700 shadow-soft transition-shadow hover:shadow-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 sm:p-3.5"
@@ -819,6 +938,23 @@ export function DiscoverPage() {
         >
           {share.busy ? 'Updating…' : share.sharing ? 'Sharing location' : 'Share location'}
         </FilterChip>
+        <FilterChip
+          icon={ownProfile?.showOnMap ? Eye : EyeOff}
+          tone="brand"
+          pressed={ownProfile?.showOnMap ?? false}
+          disabled={
+            !ownProfile ||
+            mapVisibilityBusy ||
+            (!ownProfile.showOnMap && !canEnableMapVisibility)
+          }
+          onClick={() => void toggleMapVisibility()}
+        >
+          {mapVisibilityBusy
+            ? 'Updating map visibility…'
+            : ownProfile?.showOnMap
+              ? 'Visible on map'
+              : 'Hidden from map'}
+        </FilterChip>
         {filters.interests.length > 0 && (
           <button
             type="button"
@@ -849,6 +985,15 @@ export function DiscoverPage() {
               {note}
             </p>
           ))}
+        </div>
+      )}
+      {isError && (
+        <div className="mt-3">
+          <ErrorState
+            title="Couldn't load the Discover feed"
+            description={error instanceof Error ? error.message : undefined}
+            action={{ label: 'Retry feed', onClick: () => refetch() }}
+          />
         </div>
       )}
       {data?.distanceExpanded && (
@@ -1035,12 +1180,9 @@ export function DiscoverPage() {
       <div className="relative isolate mt-3 h-[54dvh] max-h-[480px] min-h-[360px] w-full overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-sm sm:mt-4 sm:h-[70vh] sm:max-h-none sm:min-h-[520px]">
         {mapboxReady && hasOrigin ? (
           <MapboxMapView
-            profiles={items}
-            highlightedId={items[0]?.id}
+            profiles={nearbyMapProfiles}
             center={mapCenterProp}
-            locationLabel={activeMapLocationLabel}
             userLocation={userLocation}
-            distanceExpanded={data?.distanceExpanded}
           />
         ) : (
           <div className="flex size-full items-center justify-center bg-ink-100 p-6 text-center">
@@ -1052,7 +1194,7 @@ export function DiscoverPage() {
           </div>
         )}
 
-        {isLoading && cursor === 0 && (
+        {isMapLoading && (
           <div className="absolute inset-0 z-[1100] bg-white/70" role="status" aria-label="Loading nearby profiles">
             <span className="sr-only">Loading nearby profiles</span>
             <Skeleton className="absolute left-[18%] top-[32%] size-11 rounded-full" />
@@ -1061,37 +1203,29 @@ export function DiscoverPage() {
           </div>
         )}
 
-        {isError && (
+        {isMapError && (
           <div className="absolute inset-0 z-[1100] flex items-center justify-center bg-white/80 p-6">
             <ErrorState
-              title="Couldn't load profiles"
-              description={error instanceof Error ? error.message : undefined}
-              action={{ label: 'Retry', onClick: () => refetch() }}
+              title="Couldn't load nearby map profiles"
+              description={mapError instanceof Error ? mapError.message : undefined}
+              action={{ label: 'Retry map', onClick: () => refetchMap() }}
             />
           </div>
         )}
 
-        {showEmpty && (
+        {!isMapLoading && !isMapError && hasOrigin && nearbyMapProfiles.length === 0 && (
           <div className="absolute inset-0 z-[1100] flex items-center justify-center bg-white/80 p-6">
             <EmptyState
-              title={filters.interests.length > 0 ? 'No profiles match these interests' : 'No matches yet'}
-              description={
-                filters.interests.length > 0
-                  ? 'Clear the interest filters to see everyone who fits your other preferences.'
-                  : 'Widen the age or distance range, switch Show me to Everyone, or reset your filters.'
-              }
-              action={
-                filters.interests.length > 0
-                  ? { label: 'Clear interest filters', onClick: clearInterestFilters }
-                  : { label: 'Reset all filters', onClick: resetAll }
-              }
+              title="No one nearby yet"
+              description="No discoverable members who have opted into the map are within this area and distance."
+              action={{ label: 'Widen the map radius', onClick: () => setFiltersOpen(true) }}
             />
           </div>
         )}
       </div>
 
       {/* Results */}
-      {(items.length > 0 || isLoading) && (
+      {(items.length > 0 || isLoading || showEmpty) && (
         <section className="mt-6" aria-labelledby="discover-results-heading">
           <div className="flex items-baseline justify-between gap-3">
             <h2 id="discover-results-heading" className="min-w-0 truncate text-base font-semibold text-ink-900">
@@ -1110,6 +1244,23 @@ export function DiscoverPage() {
             {isLoading &&
               Array.from({ length: 6 }, (_, index) => <DiscoveryCardSkeleton key={`loading-${index}`} />)}
           </div>
+          {showEmpty && (
+            <div className="mt-4">
+              <EmptyState
+                title={filters.interests.length > 0 ? 'No profiles match these interests' : 'No matches yet'}
+                description={
+                  filters.interests.length > 0
+                    ? 'Clear the interest filters to see everyone who fits your other preferences.'
+                    : 'Widen the age or distance range, switch Show me to Everyone, or reset your filters.'
+                }
+                action={
+                  filters.interests.length > 0
+                    ? { label: 'Clear interest filters', onClick: clearInterestFilters }
+                    : { label: 'Reset all filters', onClick: resetAll }
+                }
+              />
+            </div>
+          )}
         </section>
       )}
 
@@ -1145,8 +1296,8 @@ export function DiscoverPage() {
         locating={share.busy}
         message={share.message}
         title="Share your current location?"
-        description="People who discover profiles around your area can find you while sharing is on."
-        privacyMessage="Your exact coordinates are never shown. Others see an approximate area and distance. Sharing stops when you turn it off or location updates expire after 5 minutes."
+        description="Live sharing supplies temporary location updates. Whether you appear on the map is controlled separately by the Visible on map setting."
+        privacyMessage="Exact coordinates are never shown. Live updates expire after 5 minutes. If live sharing is off, your saved approximate location can still appear when Visible on map is enabled."
         actionLabel="Start sharing"
         onClose={() => setShareDialogOpen(false)}
         onAllow={() => void enableLocationSharing()}
