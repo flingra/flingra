@@ -22,14 +22,13 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
   // just a centered logo — no nav, no account chrome — until the user is in.
   if (minimal) {
     const landing = location.pathname === '/'
+    if (landing) return null
+
     return (
-      <header className={cn(
-        'sticky top-0 z-30 border-b backdrop-blur',
-        landing ? 'border-white/10 bg-[#17100e]' : 'border-ink-100 bg-white/90',
-      )}>
+      <header className="sticky top-0 z-30 border-b border-ink-100 bg-white/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-center px-4 sm:px-6">
           <Link to="/" aria-label="Flingra home">
-            <Logo className={landing ? 'text-white' : 'text-ink-900'} />
+            <Logo className="text-ink-900" />
           </Link>
         </div>
       </header>
