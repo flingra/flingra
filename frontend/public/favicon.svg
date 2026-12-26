@@ -2,7 +2,4 @@
   <circle cx="24" cy="24" r="24" fill="#FF5A3C"/>
   <circle cx="18" cy="20" r="7" fill="#FFFFFF"/>
   <circle cx="30" cy="28" r="7" fill="#FFFFFF" fill-opacity="0.55"/>
-  <path d="M23 13C27 7 34 5 39 9C35.5 11.5 34 15 33.5 19L23 13Z" fill="#EF4444"/>
-  <rect x="20" y="12" width="17" height="5" rx="2.5" transform="rotate(-2 20 12)" fill="#FFFFFF"/>
-  <circle cx="40" cy="9" r="4" fill="#FFFFFF"/>
 </svg>

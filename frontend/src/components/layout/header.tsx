@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { Menu } from 'lucide-react'
 import { Logo } from '@/components/logo'
@@ -13,6 +13,7 @@ import { NotificationBell } from './notification-bell'
 
 export function Header({ minimal = false }: { minimal?: boolean }) {
   const session = useSessionStore((state) => state.session)
+  const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const signedIn = session?.stage === 'active'
   const { data: profile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, enabled: signedIn, retry: false })
@@ -20,11 +21,15 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
   // The pre-access flow (landing, sign up, sign in, verify, password reset) gets
   // just a centered logo — no nav, no account chrome — until the user is in.
   if (minimal) {
+    const landing = location.pathname === '/'
     return (
-      <header className="sticky top-0 z-30 border-b border-ink-100 bg-white/90 backdrop-blur">
+      <header className={cn(
+        'sticky top-0 z-30 border-b backdrop-blur',
+        landing ? 'border-white/10 bg-[#17100e]' : 'border-ink-100 bg-white/90',
+      )}>
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-center px-4 sm:px-6">
           <Link to="/" aria-label="Flingra home">
-            <Logo className="text-ink-900" />
+            <Logo className={landing ? 'text-white' : 'text-ink-900'} />
           </Link>
         </div>
       </header>
