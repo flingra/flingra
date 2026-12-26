@@ -1,0 +1,20 @@
+User-agent: *
+Allow: /
+
+Disallow: /api/
+Disallow: /admin
+Disallow: /discover
+Disallow: /profiles/
+Disallow: /messages/
+Disallow: /settings/
+Disallow: /onboarding
+Disallow: /wallet
+Disallow: /vip
+Disallow: /gift-shop
+Disallow: /redeem-gifts
+Disallow: /payout
+Disallow: /referrals
+Disallow: /calls
+Disallow: /live
+
+Sitemap: https://flingra.com/sitemap.xml

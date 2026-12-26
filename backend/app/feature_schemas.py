@@ -387,7 +387,7 @@ class WalletTransactionResponse(BaseModel):
 
 
 class WalletTopUpRequest(BaseModel):
-    amount_naira: int = Field(alias="amountNaira", gt=0, le=10_000_000)
+    amount_naira: int = Field(alias="amountNaira", ge=100, le=10_000_000)
 
 
 class WalletTopUpVerificationRequest(BaseModel):
@@ -413,7 +413,7 @@ class PayoutBankAccountRequest(BaseModel):
 class PayoutRequestBody(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    amount_naira: int = Field(alias="amountNaira", gt=0, le=10_000_000)
+    amount_naira: int = Field(alias="amountNaira", ge=100, le=10_000_000)
     current_password: str | None = Field(default=None, alias="currentPassword", max_length=128)
     mfa_code: str | None = Field(default=None, alias="mfaCode", min_length=6, max_length=6)
 

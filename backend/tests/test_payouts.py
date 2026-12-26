@@ -19,6 +19,17 @@ def _session(client):
     return next(generator), generator
 
 
+def test_payout_rejects_amount_below_minimum(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    response = client.post(
+        "/payouts",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"], "Idempotency-Key": "payout-too-small"},
+        json={"amountNaira": 99, "currentPassword": "secure-password-123"},
+    )
+    assert response.status_code == 422
+
+
 def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_transfer(
     api_client, monkeypatch
 ) -> None:
@@ -77,9 +88,15 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
     headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "payout-test-001"}
     first = client.post("/payouts", headers=headers, json={"amountNaira": 1500, "currentPassword": "secure-password-123"})
     duplicate = client.post("/payouts", headers=headers, json={"amountNaira": 1500, "currentPassword": "secure-password-123"})
+    mismatched_retry = client.post(
+        "/payouts",
+        headers=headers,
+        json={"amountNaira": 1600, "currentPassword": "secure-password-123"},
+    )
     assert first.status_code == 201
     assert duplicate.status_code == 201
     assert duplicate.json()["reference"] == first.json()["reference"]
+    assert mismatched_retry.status_code == 409
     assert first.json()["status"] == "pending"
     assert len([item for item in requests if item.url.path == "/transfer"]) == 1
     assert client.get("/wallet/balance").json()["balanceNaira"] == 1500

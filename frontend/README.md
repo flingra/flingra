@@ -9,6 +9,7 @@ environment (for local development, create `frontend/.env`):
 
 ```
 VITE_API_URL=http://localhost:8000
+VITE_SITE_URL=https://flingra.com
 VITE_GOOGLE_MAPS_API_KEY=your-key-here
 VITE_GOOGLE_MAPS_MAP_ID=your-map-id-here
 ```

@@ -249,7 +249,7 @@ export interface ReferralRecord {
 export interface PayoutRequest {
   id: string
   amountNaira: number
-  status: 'pending' | 'completed'
+  status: 'initiating' | 'pending' | 'completed' | 'failed' | 'reversed'
   requestedAt: string
 }
 

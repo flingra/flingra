@@ -40,6 +40,17 @@ def _signature(body: bytes) -> str:
     return hmac.new(SECRET.encode(), body, hashlib.sha512).hexdigest()
 
 
+def test_wallet_top_up_rejects_amount_below_minimum(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch)
+    response = client.post(
+        "/wallet/top-ups",
+        headers={"X-CSRF-Token": client.cookies["flingra_csrf"]},
+        json={"amountNaira": 99},
+    )
+    assert response.status_code == 422
+
+
 def test_wallet_top_up_initializes_paystack_without_crediting_wallet(
     api_client, monkeypatch
 ) -> None:

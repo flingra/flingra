@@ -6,6 +6,7 @@ import { IdentityVerificationPrompt } from './components/layout/identity-verific
 import { currentSession, restoreSession } from './lib/api/auth'
 import { useSessionStore } from './lib/stores/session-store'
 import { useAdminStore } from './lib/stores/admin-store'
+import { RouteSeo } from './app/seo'
 
 export default function App() {
   const setSession = useSessionStore((state) => state.setSession)
@@ -25,6 +26,7 @@ export default function App() {
 
   return (
     <AppProviders>
+      <RouteSeo />
       <AppRouter />
       <IdentityVerificationPrompt />
       <Preloader />

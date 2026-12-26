@@ -37,11 +37,11 @@ export async function listPayoutRequests(): Promise<PayoutRequest[]> {
 export async function requestPayout(
   amountNaira: number,
   auth: { currentPassword?: string; mfaCode?: string } = {},
+  idempotencyKey: string = crypto.randomUUID(),
 ): Promise<PayoutRequest> {
-  const key = crypto.randomUUID()
   return apiRequest<PayoutRequest>('/payouts', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key, ...(await ensureCsrfHeaders()) },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey, ...(await ensureCsrfHeaders()) },
     body: JSON.stringify({ amountNaira, ...auth }),
   })
 }

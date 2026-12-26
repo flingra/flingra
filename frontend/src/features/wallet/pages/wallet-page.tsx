@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Coins, Gift, Share2, Wallet as WalletIcon, Landmark, HeartHandshake } from 'lucide-react'
+import { ChevronRight, Coins, Gift, Share2, Wallet as WalletIcon, Landmark, HeartHandshake, RefreshCw } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -70,6 +70,7 @@ export function WalletPage() {
   const [error, setError] = useState<string | null>(null)
   const [paymentStatus, setPaymentStatus] = useState<'verifying' | 'pending' | 'success' | null>(null)
   const [paymentError, setPaymentError] = useState<string | null>(null)
+  const [retryingVerification, setRetryingVerification] = useState(false)
   const paymentReference = searchParams.get('reference') ?? searchParams.get('trxref')
 
   const [resolving, setResolving] = useState<{
@@ -79,10 +80,24 @@ export function WalletPage() {
   const [disputePaymentId, setDisputePaymentId] = useState<string | null>(null)
   const [disputeReason, setDisputeReason] = useState('')
 
-  const { data: balance, isLoading: balanceLoading } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
-  const { data: transactions, isLoading: transactionsLoading } = useQuery({ queryKey: ['wallet-transactions'], queryFn: listTransactions })
-  const { data: meetupPayments = [] } = useQuery({ queryKey: ['meetup-payments'], queryFn: listMeetupPayments })
-  const { data: callCredits } = useQuery({ queryKey: ['call-credits'], queryFn: getCallCreditBalance })
+  const {
+    data: balance,
+    isLoading: balanceLoading,
+    isError: balanceError,
+    refetch: refetchBalance,
+  } = useQuery({ queryKey: ['wallet-balance'], queryFn: getWalletBalance })
+  const {
+    data: transactions,
+    isLoading: transactionsLoading,
+    isError: transactionsError,
+    refetch: refetchTransactions,
+  } = useQuery({ queryKey: ['wallet-transactions'], queryFn: listTransactions })
+  const {
+    data: meetupPayments = [],
+    isError: meetupPaymentsError,
+    refetch: refetchMeetupPayments,
+  } = useQuery({ queryKey: ['meetup-payments'], queryFn: listMeetupPayments })
+  const { data: callCredits, isError: callCreditsError } = useQuery({ queryKey: ['call-credits'], queryFn: getCallCreditBalance })
 
   useEffect(() => {
     if (!paymentReference) {
@@ -197,6 +212,10 @@ export function WalletPage() {
   }
 
   async function handleFund(amountNaira: number) {
+    if (!Number.isSafeInteger(amountNaira) || amountNaira < 100 || amountNaira > 10_000_000) {
+      setError('Enter an amount between ₦100 and ₦10,000,000.')
+      return
+    }
     setError(null)
     setFunding(true)
     try {
@@ -216,12 +235,35 @@ export function WalletPage() {
     }
   }
 
+  async function retryPaymentVerification() {
+    if (!paymentReference || retryingVerification) return
+    setRetryingVerification(true)
+    setPaymentError(null)
+    setPaymentStatus('verifying')
+    try {
+      const result = await verifyWalletTopUp(paymentReference)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+      ])
+      setPaymentStatus(result.status)
+    } catch (err) {
+      setPaymentStatus(null)
+      setPaymentError(err instanceof ApiError ? err.message : 'Could not verify this payment. Try again later.')
+    } finally {
+      setRetryingVerification(false)
+    }
+  }
+
   return (
-    <div className="mx-auto max-w-xl px-4 py-10">
-      <h1 className="text-2xl font-bold text-ink-900">Wallet</h1>
+    <div className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8 lg:py-10">
+      <header>
+        <h1 className="text-2xl font-bold text-ink-900 sm:text-3xl">Wallet</h1>
+        <p className="mt-1 text-sm text-ink-500">Manage your balance, activity and payouts.</p>
+      </header>
 
       {paymentReference && (
-        <div role="status" className="mt-4 rounded-2xl border border-ink-100 bg-white p-4 text-sm">
+        <div role="status" className="mt-5 flex flex-col gap-3 rounded-2xl border border-ink-100 bg-white p-4 text-sm shadow-soft sm:flex-row sm:items-center sm:justify-between">
           {paymentError ? (
             <p className="text-danger">{paymentError}</p>
           ) : paymentStatus === 'verifying' ? (
@@ -231,52 +273,70 @@ export function WalletPage() {
           ) : paymentStatus === 'pending' ? (
             <p className="text-ink-700">Payment is still processing. Your wallet will update after Paystack confirms it.</p>
           ) : null}
+          {(paymentError || paymentStatus === 'pending') && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="shrink-0"
+              loading={retryingVerification}
+              onClick={() => void retryPaymentVerification()}
+            >
+              <RefreshCw className="size-4" aria-hidden="true" />
+              Check payment
+            </Button>
+          )}
         </div>
       )}
 
-      <Card className="mt-6 bg-gradient-to-br from-primary-500 to-primary-600 text-white">
-        <p className="text-sm font-medium text-white/80">Balance</p>
-        {balanceLoading ? (
-          <div className="mt-2 h-9 w-32 animate-pulse rounded-lg bg-white/20" />
-        ) : (
-          <p className="mt-1 text-3xl font-extrabold">{formatNaira(balance ?? 0)}</p>
-        )}
-        <Button variant="primary" className="mt-4 bg-white text-primary-700 hover:bg-white/90" onClick={() => setFundOpen(true)}>
-          Fund wallet
-        </Button>
-      </Card>
+      <div className="mt-6 grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+        <Card className="flex min-h-52 flex-col justify-between gap-6 bg-gradient-to-br from-primary-500 to-primary-700 text-white sm:flex-row sm:items-end">
+          <div>
+            <p className="text-sm font-medium text-white/80">Available balance</p>
+            {balanceLoading ? (
+              <div className="mt-2 h-10 w-40 animate-pulse rounded-lg bg-white/20" />
+            ) : balanceError ? (
+              <button type="button" onClick={() => void refetchBalance()} className="mt-2 text-left text-sm font-semibold text-white underline">
+                Balance unavailable · Retry
+              </button>
+            ) : (
+              <p className="mt-1 text-3xl font-extrabold tracking-tight sm:text-4xl">{formatNaira(balance ?? 0)}</p>
+            )}
+          </div>
+          <Button variant="primary" className="bg-white text-primary-700 hover:bg-white/90" onClick={() => setFundOpen(true)}>
+            Fund wallet
+          </Button>
+        </Card>
 
-      <Link
-        to="/credits/shop"
-        className="mt-4 flex items-center gap-3 rounded-3xl border border-ink-100 bg-white px-5 py-4 shadow-soft transition-colors hover:bg-ink-50"
-      >
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary-600">
-          <Coins className="size-5" aria-hidden="true" />
-        </span>
-        <span className="flex-1">
-          <span className="block font-medium text-ink-800">Call credits</span>
-          <span className="block text-xs text-ink-500">{callCredits ?? 0} coins — spent on voice and video calls</span>
-        </span>
-        <ChevronRight className="size-4 text-ink-300" aria-hidden="true" />
-      </Link>
-
-      <div className="mt-4 overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-soft">
-        {LINKS.map(({ to, icon: Icon, label, description }, index) => (
+        <div className="grid gap-3 sm:grid-cols-2">
           <Link
-            key={to}
-            to={to}
-            className={`flex items-center gap-3 px-5 py-4 transition-colors hover:bg-ink-50 ${index < LINKS.length - 1 ? 'border-b border-ink-100' : ''}`}
+            to="/credits/shop"
+            className="flex min-h-20 items-center gap-3 rounded-2xl border border-ink-100 bg-white px-4 py-3 shadow-soft transition-colors hover:bg-ink-50 sm:col-span-2"
           >
-            <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary-50 text-primary-600">
-              <Icon className="size-5" aria-hidden="true" />
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
+              <Coins className="size-5" aria-hidden="true" />
             </span>
-            <span className="flex-1">
-              <span className="block font-medium text-ink-800">{label}</span>
-              <span className="block text-xs text-ink-500">{description}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-semibold text-ink-800">Call credits</span>
+              <span className="block truncate text-xs text-ink-500">
+                {callCreditsError ? 'Credits unavailable' : `${callCredits ?? 0} coins · voice and video calls`}
+              </span>
             </span>
-            <ChevronRight className="size-4 text-ink-300" aria-hidden="true" />
+            <ChevronRight className="size-4 shrink-0 text-ink-300" aria-hidden="true" />
           </Link>
-        ))}
+          {LINKS.map(({ to, icon: Icon, label }) => (
+            <Link
+              key={to}
+              to={to}
+              className="flex min-h-20 items-center gap-3 rounded-2xl border border-ink-100 bg-white px-4 py-3 shadow-soft transition-colors hover:bg-ink-50"
+            >
+              <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600">
+                <Icon className="size-5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0 flex-1 font-semibold text-ink-800">{label}</span>
+              <ChevronRight className="size-4 shrink-0 text-ink-300" aria-hidden="true" />
+            </Link>
+          ))}
+        </div>
       </div>
 
       {meetupPayments && meetupPayments.length > 0 && (
@@ -389,56 +449,104 @@ export function WalletPage() {
           </ul>
         </div>
       )}
+      {meetupPaymentsError && (
+        <div role="alert" className="mt-8 flex items-center justify-between gap-3 rounded-2xl border border-danger/10 bg-white p-4">
+          <p className="text-sm text-danger">Could not load meetup payments.</p>
+          <Button variant="outline" size="sm" onClick={() => void refetchMeetupPayments()}>Retry</Button>
+        </div>
+      )}
 
       <div className="mt-8">
         <h2 className="text-lg font-bold text-ink-900">Transactions</h2>
         {transactionsLoading && <PageSpinner label="Loading transactions" />}
+        {transactionsError && (
+          <div role="alert" className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-danger/10 bg-white p-4">
+            <p className="text-sm text-danger">Could not load wallet activity.</p>
+            <Button variant="outline" size="sm" onClick={() => void refetchTransactions()}>Retry</Button>
+          </div>
+        )}
         {transactions && transactions.length === 0 && (
           <div className="mt-3">
             <EmptyState title="No transactions yet" description="Funding, gifts and payouts will show up here." />
           </div>
         )}
         {transactions && transactions.length > 0 && (
-          <div className="mt-3 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-soft">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-ink-50 text-xs font-semibold uppercase tracking-wide text-ink-500">
-                <tr>
-                  <th className="px-4 py-3">Description</th>
-                  <th className="px-4 py-3">Date</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {transactions.map((transaction) => (
-                  <tr key={transaction.id} className="border-t border-ink-100">
-                    <td className="px-4 py-3">
-                      <p className="font-medium text-ink-800">{transaction.description}</p>
-                      <p className="text-xs text-ink-400">{TRANSACTION_LABELS[transaction.type]}</p>
-                    </td>
-                    <td className="px-4 py-3 text-ink-500">{new Date(transaction.createdAt).toLocaleDateString()}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
-                          transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
-                        }`}
-                      >
-                        {transaction.status}
-                      </span>
-                    </td>
-                    <td className={`px-4 py-3 text-right font-semibold ${transaction.amountNaira < 0 ? 'text-ink-700' : 'text-success'}`}>
-                      {transaction.amountNaira < 0 ? '' : '+'}
-                      {formatNaira(transaction.amountNaira)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <ul className="mt-3 flex flex-col gap-3 md:hidden">
+              {transactions.map((transaction) => (
+                <li key={transaction.id} className="rounded-2xl border border-ink-100 bg-white p-4 shadow-soft">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="break-words font-semibold text-ink-900">
+                        {TRANSACTION_LABELS[transaction.type] ?? transaction.type}
+                      </p>
+                      <p className="mt-0.5 line-clamp-2 break-words text-xs text-ink-500">{transaction.description}</p>
+                    </div>
+                    <p className={`shrink-0 text-right font-bold ${transaction.amountNaira < 0 ? 'text-ink-700' : 'text-success'}`}>
+                      {transaction.amountNaira > 0 ? '+' : ''}{formatNaira(transaction.amountNaira)}
+                    </p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between gap-3 border-t border-ink-100 pt-3">
+                    <time className="text-xs text-ink-500" dateTime={transaction.createdAt}>
+                      {new Date(transaction.createdAt).toLocaleDateString()}
+                    </time>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                      transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
+                    }`}>
+                      {transaction.status}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3 hidden overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-soft md:block">
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[700px] text-left text-sm">
+                  <thead className="bg-ink-50 text-xs font-semibold uppercase tracking-wide text-ink-500">
+                    <tr>
+                      <th className="px-4 py-3">Description</th>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {transactions.map((transaction) => (
+                      <tr key={transaction.id} className="border-t border-ink-100">
+                        <td className="px-4 py-3">
+                          <p className="max-w-md break-words font-medium text-ink-800">{transaction.description}</p>
+                          <p className="text-xs text-ink-400">{TRANSACTION_LABELS[transaction.type] ?? transaction.type}</p>
+                        </td>
+                        <td className="px-4 py-3 text-ink-500">{new Date(transaction.createdAt).toLocaleDateString()}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                              transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
+                            }`}
+                          >
+                            {transaction.status}
+                          </span>
+                        </td>
+                        <td className={`px-4 py-3 text-right font-semibold ${transaction.amountNaira < 0 ? 'text-ink-700' : 'text-success'}`}>
+                          {transaction.amountNaira < 0 ? '' : '+'}
+                          {formatNaira(transaction.amountNaira)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
         )}
       </div>
 
-      <Dialog open={fundOpen} onClose={() => setFundOpen(false)} title="Fund wallet" description="Complete payment securely on Paystack. Your balance updates after payment is confirmed.">
+      <Dialog
+        open={fundOpen}
+        onClose={() => setFundOpen(false)}
+        title="Fund wallet"
+        description="Pay securely with Paystack. Funds appear after the payment is verified."
+      >
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap gap-2">
             {QUICK_AMOUNTS.map((value) => (
@@ -453,11 +561,24 @@ export function WalletPage() {
             ))}
           </div>
           <Field id="fund-amount" label="Amount (₦)">
-            <Input id="fund-amount" type="number" min={100} value={amount} onChange={(event) => setAmount(event.target.value)} />
+            <Input
+              id="fund-amount"
+              type="number"
+              inputMode="numeric"
+              min={100}
+              max={10_000_000}
+              step={1}
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
           </Field>
           {error && <p role="alert" className="text-sm font-medium text-danger">{error}</p>}
-          <Button loading={funding} disabled={!amount || Number(amount) <= 0} onClick={() => handleFund(Number(amount))}>
-            Continue
+          <Button
+            loading={funding}
+            disabled={!Number.isSafeInteger(Number(amount)) || Number(amount) < 100 || Number(amount) > 10_000_000}
+            onClick={() => void handleFund(Number(amount))}
+          >
+            Continue to Paystack
           </Button>
         </div>
       </Dialog>
