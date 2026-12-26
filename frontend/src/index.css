@@ -96,8 +96,43 @@
 @keyframes landing-card-in {
   from {
     opacity: 0;
+    transform: translateX(-38px) rotate(-14deg) scale(0.94);
   }
-  to { opacity: 1; }
+  to {
+    opacity: 1;
+    transform: translateX(0) rotate(-8deg) scale(1);
+  }
+}
+
+@keyframes landing-card-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(38px) rotate(14deg) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) rotate(7deg) scale(1);
+  }
+}
+
+@keyframes landing-badge-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  65% {
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes landing-orbit-spin {
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
 }
 
 @layer components {
@@ -106,17 +141,32 @@
   }
 
   .landing-card-left {
-    animation: landing-card-in 0.65s ease-out 0.12s both;
+    animation: landing-card-in 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
   }
 
   .landing-card-right {
-    animation: landing-card-in 0.65s ease-out 0.22s both;
+    animation: landing-card-in-right 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.22s both;
+  }
+
+  .landing-badge {
+    animation: landing-badge-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.65s both;
+  }
+
+  .landing-badge-delay {
+    animation: landing-badge-in 0.45s cubic-bezier(0.16, 1, 0.3, 1) 0.82s both;
+  }
+
+  .landing-orbit {
+    animation: landing-orbit-spin 24s linear infinite;
   }
 
   @media (prefers-reduced-motion: reduce) {
     .landing-page-enter,
     .landing-card-left,
-    .landing-card-right {
+    .landing-card-right,
+    .landing-badge,
+    .landing-badge-delay,
+    .landing-orbit {
       animation: none;
     }
   }
