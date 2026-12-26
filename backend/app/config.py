@@ -43,6 +43,7 @@ class Settings(BaseSettings):
     demo_profiles_enabled: bool = False
     max_request_bytes: int = Field(default=1_048_576, ge=1)
     google_client_id: str | None = None
+    mapbox_geocoding_token: SecretStr | None = None
     opencage_api_key: SecretStr | None = None
     nominatim_user_agent: str | None = None
     dojah_environment: Literal["sandbox", "production"] = "sandbox"

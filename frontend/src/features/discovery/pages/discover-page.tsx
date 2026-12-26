@@ -1000,15 +1000,31 @@ export function DiscoverPage() {
             </ul>
             {searchMode === 'location' && search.results.length > 0 && (
               <p className="px-3 pb-2 text-xs text-ink-500">
-                Place data ©{' '}
-                <a
-                  href="https://www.openstreetmap.org/copyright"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline"
-                >
-                  OpenStreetMap contributors
-                </a>
+                {search.results[0].source === 'mapbox' ? (
+                  <>
+                    Location data © Mapbox and its suppliers.{' '}
+                    <a
+                      href="https://www.mapbox.com/about/maps/"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      Mapbox terms
+                    </a>
+                  </>
+                ) : (
+                  <>
+                    Place data ©{' '}
+                    <a
+                      href="https://www.openstreetmap.org/copyright"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="underline"
+                    >
+                      OpenStreetMap contributors
+                    </a>
+                  </>
+                )}
               </p>
             )}
           </div>

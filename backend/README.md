@@ -170,20 +170,23 @@ Optional settings include:
 - `FLINGRA_GOOGLE_CLIENT_ID` — Google OAuth Web client ID used to verify
   Google Identity Services ID tokens. Add the frontend origin to this OAuth
   client's Authorized JavaScript origins in Google Cloud Console.
-- `FLINGRA_OPENCAGE_API_KEY` — optional server-side OpenCage key for reverse
-  geocoding. Location search uses OpenStreetMap Nominatim with Photon fallback;
-  reverse geocoding falls back to Nominatim when OpenCage is unavailable. If a
-  detailed reverse lookup has no named locality, Nominatim retries at broader
-  zoom levels to return a nearby town, city, or state where available.
+- `FLINGRA_MAPBOX_GEOCODING_TOKEN` — optional server-only Mapbox access token
+  with geocoding access. When configured, Mapbox is the primary forward and
+  reverse geocoder; results fall back to Nominatim/Photon and OpenCage as
+  applicable. Requests use permanent geocoding because chosen areas may be
+  saved to profiles. Permanent geocoding is billed separately; keep this token
+  out of frontend variables and source control.
+- `FLINGRA_OPENCAGE_API_KEY` — optional server-side OpenCage fallback for
+  reverse geocoding. If a detailed reverse lookup has no named locality,
+  Nominatim retries at broader zoom levels to return a nearby town, city, or
+  state where available.
 - `FLINGRA_NOMINATIM_USER_AGENT` — optional identifying User-Agent for requests
   to the public Nominatim service. Set a real app name and contact URL or email
-  for production. Location lookup is explicitly user-triggered (not
-  autocomplete); the public service permits at most one request per second per
-  application. The in-process limiter and caches do not coordinate workers or
-  replicas; keep one API process total while using this public endpoint. A
-  shared distributed limiter or another geocoder is a prerequisite to
-  horizontal scaling. The frontend displays OpenStreetMap attribution for
-  location data.
+  for production. Nominatim is a fallback provider and permits at most one
+  request per second per application. Its in-process limiter does not coordinate
+  workers or replicas; use a shared limiter or disable this fallback before
+  scaling requests across multiple API processes. The frontend displays
+  OpenStreetMap attribution when fallback results are used.
 - `FLINGRA_DOJAH_ENVIRONMENT` — `sandbox` (default) or `production`.
 - `FLINGRA_DOJAH_APP_ID`, `FLINGRA_DOJAH_SECRET_KEY`, and
   `FLINGRA_DOJAH_WEBHOOK_SECRET` — server-only Dojah EasyOnboard credentials.

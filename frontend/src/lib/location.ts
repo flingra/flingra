@@ -84,6 +84,7 @@ export interface LocationSearchResult {
   area: string
   latitude: number
   longitude: number
+  source: 'mapbox' | 'openstreetmap'
 }
 
 export async function searchLocations(query: string): Promise<LocationSearchResult[]> {

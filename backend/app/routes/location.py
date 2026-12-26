@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import Enum
-from typing import Annotated, Any, Generic, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request
@@ -27,6 +27,8 @@ router = APIRouter(prefix="/location", tags=["location"])
 NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
 PHOTON_SEARCH_URL = "https://photon.komoot.io/api"
+MAPBOX_FORWARD_URL = "https://api.mapbox.com/search/geocode/v6/forward"
+MAPBOX_REVERSE_URL = "https://api.mapbox.com/search/geocode/v6/reverse"
 OPENCAGE_REVERSE_URL = "https://api.opencagedata.com/geocode/v1/json"
 
 # Override via Settings.nominatim_user_agent (include a real contact email in production).
@@ -158,6 +160,7 @@ class LocationResult(BaseModel):
     area: str
     latitude: float
     longitude: float
+    source: Literal["mapbox", "openstreetmap"]
 
 
 class LocationSearchResponse(BaseModel):
@@ -609,6 +612,7 @@ def _parse_nominatim_results(payload: list[Any]) -> list[LocationResult]:
                 area=area,
                 latitude=coordinates[0],
                 longitude=coordinates[1],
+                source="openstreetmap",
             )
         )
         if len(results) >= SEARCH_RESULT_LIMIT:
@@ -692,9 +696,85 @@ def _parse_photon_results(features: list[Any]) -> list[LocationResult]:
                 area=area,
                 latitude=position[0],
                 longitude=position[1],
+                source="openstreetmap",
             )
         )
         if len(results) >= SEARCH_RESULT_LIMIT:
+            break
+    return results
+
+
+def _mapbox_context_components(context: object) -> dict[str, Any]:
+    if not isinstance(context, dict):
+        return {}
+    components: dict[str, Any] = {}
+    country = context.get("country")
+    if isinstance(country, dict):
+        components["country"] = country.get("name")
+        components["country_code"] = country.get("country_code")
+    for source, targets in (
+        ("neighborhood", ("neighbourhood", "neighborhood", "suburb")),
+        ("locality", ("city_district",)),
+        ("place", ("city", "town")),
+        ("district", ("county",)),
+        ("region", ("state", "state_district")),
+    ):
+        entry = context.get(source)
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name.strip():
+            for target in targets:
+                components[target] = name
+    return components
+
+
+def _parse_mapbox_results(features: list[Any]) -> list[LocationResult]:
+    results: list[LocationResult] = []
+    seen: set[tuple[str, float, float]] = set()
+    for feature in features:
+        if not isinstance(feature, dict):
+            continue
+        properties = feature.get("properties")
+        geometry = feature.get("geometry")
+        if not isinstance(properties, dict) or not isinstance(geometry, dict):
+            continue
+        if geometry.get("type") != "Point":
+            continue
+        coordinates = geometry.get("coordinates")
+        if not isinstance(coordinates, list) or len(coordinates) < 2:
+            continue
+        position = _coordinates(coordinates[1], coordinates[0])
+        if position is None:
+            continue
+
+        components = _mapbox_context_components(properties.get("context"))
+        if _is_nigeria(components) is not True:
+            continue
+        preferred_name = _first_string(properties, "name_preferred", "name")
+        place_formatted = _first_string(properties, "place_formatted")
+        name = _first_string(properties, "full_address") or _dedupe_join(
+            [part for part in (preferred_name, place_formatted) if part]
+        )
+        if not name:
+            continue
+        status, area = _place_area(components, fallback_text=name)
+        if status is _PlaceStatus.OUTSIDE_COUNTRY:
+            continue
+        area = area or _fallback_area_from_text(name) or name
+
+        dedupe_key = (name.casefold(), round(position[0], 4), round(position[1], 4))
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        results.append(
+            LocationResult(
+                name=name,
+                area=area,
+                latitude=position[0],
+                longitude=position[1],
+                source="mapbox",
+            )
+        )
+        if len(results) >= 10:
             break
     return results
 
@@ -711,7 +791,7 @@ async def search_locations(
     client: Annotated[httpx.AsyncClient, Depends(get_http_client)],
     q: str = Query(min_length=2, max_length=120),
 ) -> LocationSearchResponse:
-    """Search Nigerian places using Nominatim, falling back to Photon."""
+    """Search Nigerian places using Mapbox, with OpenStreetMap fallbacks."""
     text = " ".join(q.split())
     if len(text.strip(" ,")) < 2:
         return LocationSearchResponse(results=[])
@@ -727,6 +807,44 @@ async def search_locations(
             return hit
 
         headers = {"User-Agent": _nominatim_user_agent(settings)}
+        mapbox_token = (
+            settings.mapbox_geocoding_token.get_secret_value().strip()
+            if settings.mapbox_geocoding_token is not None
+            else ""
+        )
+        mapbox_ok = False
+        if mapbox_token:
+            mapbox_res = await _provider_json(
+                client,
+                MAPBOX_FORWARD_URL,
+                provider="mapbox",
+                service="Mapbox forward geocoding",
+                timeout=SEARCH_TIMEOUT,
+                params={
+                    "q": search_query,
+                    "access_token": mapbox_token,
+                    "country": "NG",
+                    "language": "en",
+                    "limit": 10,
+                    "autocomplete": "false",
+                    "permanent": "true",
+                    "types": "country,region,postcode,district,place,locality,neighborhood,street,address",
+                },
+            )
+            mapbox_ok = (
+                mapbox_res.ok
+                and isinstance(mapbox_res.payload, dict)
+                and isinstance(mapbox_res.payload.get("features"), list)
+            )
+            if mapbox_res.ok and not mapbox_ok:
+                logger.warning("Mapbox forward geocoding returned unexpected payload type.")
+            if mapbox_ok:
+                parsed = _parse_mapbox_results(mapbox_res.payload["features"])
+                if parsed:
+                    frozen = tuple(parsed)
+                    _search_cache.set(cache_key, frozen, ttl_seconds=SEARCH_CACHE_TTL_S)
+                    return frozen
+
         nom_res = await _provider_json(
             client,
             NOMINATIM_SEARCH_URL,
@@ -786,6 +904,9 @@ async def search_locations(
         if nominatim_ok:
             # Don't cache [] while Photon is down so fuzzy hits recover immediately.
             return ()
+        if mapbox_ok:
+            _search_cache.set(cache_key, (), ttl_seconds=EMPTY_SEARCH_CACHE_TTL_S)
+            return ()
 
         raise ServiceUnavailable("Location search is temporarily unavailable.")
 
@@ -820,6 +941,64 @@ async def reverse_geocode(
         hit = _reverse_cache.get(cache_key)
         if hit is not _MISS:
             return hit
+
+        mapbox_token = (
+            settings.mapbox_geocoding_token.get_secret_value().strip()
+            if settings.mapbox_geocoding_token is not None
+            else ""
+        )
+        mapbox_ok = False
+        if mapbox_token:
+            mapbox_res = await _provider_json(
+                client,
+                MAPBOX_REVERSE_URL,
+                provider="mapbox",
+                service="Mapbox reverse geocoding",
+                timeout=REVERSE_TIMEOUT,
+                params={
+                    "latitude": lat_str,
+                    "longitude": lon_str,
+                    "access_token": mapbox_token,
+                    "language": "en",
+                    "permanent": "true",
+                    "types": "neighborhood,locality,place,region,district",
+                },
+            )
+            mapbox_ok = (
+                mapbox_res.ok
+                and isinstance(mapbox_res.payload, dict)
+                and isinstance(mapbox_res.payload.get("features"), list)
+            )
+            if mapbox_res.ok and not mapbox_ok:
+                logger.warning("Mapbox reverse geocoding returned unexpected payload type.")
+            if mapbox_ok:
+                for feature in mapbox_res.payload["features"]:
+                    if not isinstance(feature, dict):
+                        continue
+                    properties = feature.get("properties")
+                    if not isinstance(properties, dict):
+                        continue
+                    components = _mapbox_context_components(properties.get("context"))
+                    status, area = _place_area(
+                        components,
+                        fallback_text=_first_string(
+                            properties,
+                            "full_address",
+                            "place_formatted",
+                            "name_preferred",
+                            "name",
+                        ),
+                    )
+                    if status is _PlaceStatus.RESOLVED and area is not None:
+                        _reverse_cache.set(cache_key, area, ttl_seconds=REVERSE_CACHE_TTL_S)
+                        return area
+                    if status is _PlaceStatus.OUTSIDE_COUNTRY:
+                        _reverse_cache.set(
+                            cache_key,
+                            None,
+                            ttl_seconds=EMPTY_REVERSE_CACHE_TTL_S,
+                        )
+                        return None
 
         opencage_key = (
             settings.opencage_api_key.get_secret_value().strip()
@@ -896,10 +1075,10 @@ async def reverse_geocode(
             elif nom_res.ok:
                 logger.warning("Nominatim reverse geocoding returned unexpected payload type.")
 
-        if not opencage_ok and not nominatim_ok:
+        if not mapbox_ok and not opencage_ok and not nominatim_ok:
             raise ServiceUnavailable("Location lookup is temporarily unavailable.")
 
-        if (not opencage_key or opencage_ok) and nominatim_ok:
+        if mapbox_ok or ((not opencage_key or opencage_ok) and nominatim_ok):
             _reverse_cache.set(cache_key, None, ttl_seconds=EMPTY_REVERSE_CACHE_TTL_S)
         return None
 

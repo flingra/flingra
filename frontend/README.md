@@ -46,9 +46,12 @@ base URL (no endpoint path, query, or fragment); it defaults to
 `https://flingra-r9e3.onrender.com`. Local development defaults to
 `http://localhost:8000` and can override it with `VITE_API_URL`.
 
-Location search uses OpenStreetMap Nominatim with Photon as a fallback and does
-not require a Mapbox geocoding key. Approximate reverse geocoding optionally
-uses the backend's `FLINGRA_OPENCAGE_API_KEY` and falls back to Nominatim.
+Location search and reverse geocoding use Mapbox when the backend has
+`FLINGRA_MAPBOX_GEOCODING_TOKEN` configured, with Nominatim/Photon and OpenCage
+fallbacks. The backend token is separate from the public map-display token.
+Because selected locations can be saved to profiles, the backend requests
+permanent Mapbox geocoding, which is billed separately. Keep that token on the
+backend only.
 Restart `npm run dev` after changing local environment settings.
 On mobile, Discover uses cooperative map gestures: one finger scrolls the page,
 and two fingers pan or zoom the map.

@@ -91,6 +91,7 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
                 "area": "Lekki Conservation Center, Lagos",
                 "latitude": 6.436208,
                 "longitude": 3.535577,
+                "source": "openstreetmap",
             }
         ]
     }
@@ -105,6 +106,91 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
     assert cached_result.status_code == 200
     assert cached_result.json() == result.json()
     assert len(requests) == 1
+
+
+def test_location_search_uses_mapbox_when_configured(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    response = httpx.Response(
+        200,
+        json={
+            "features": [
+                {
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [3.535577, 6.436208],
+                    },
+                    "properties": {
+                        "name": "Lekki Phase 1",
+                        "full_address": "Lekki Phase 1, Lagos, Nigeria",
+                        "context": {
+                            "neighborhood": {"name": "Lekki Phase 1"},
+                            "place": {"name": "Lagos"},
+                            "region": {"name": "Lagos"},
+                            "country": {
+                                "name": "Nigeria",
+                                "country_code": "NG",
+                            },
+                        },
+                    },
+                }
+            ]
+        },
+        request=httpx.Request("GET", location.MAPBOX_FORWARD_URL),
+    )
+    requests = mock_provider_responses(client, monkeypatch, [response])
+
+    result = client.get("/location/search", params={"q": "Lekki Phase 1"})
+
+    assert result.status_code == 200
+    assert result.json()["results"] == [
+        {
+            "name": "Lekki Phase 1, Lagos, Nigeria",
+            "area": "Lekki Phase 1, Lagos",
+            "latitude": 6.436208,
+            "longitude": 3.535577,
+            "source": "mapbox",
+        }
+    ]
+    assert requests[0].url.host == "api.mapbox.com"
+    assert requests[0].url.params["country"] == "NG"
+    assert requests[0].url.params["permanent"] == "true"
+    assert requests[0].url.params["autocomplete"] == "false"
+    assert requests[0].url.params["access_token"] == "test-mapbox-token"
+
+
+def test_location_search_falls_back_when_mapbox_is_unavailable(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    responses = [
+        httpx.Response(503, request=httpx.Request("GET", location.MAPBOX_FORWARD_URL)),
+        httpx.Response(
+            200,
+            json=[
+                {
+                    "display_name": "Lekki, Lagos, Nigeria",
+                    "lat": "6.436208",
+                    "lon": "3.535577",
+                    "address": {
+                        "suburb": "Lekki",
+                        "city": "Lagos",
+                        "country_code": "ng",
+                    },
+                }
+            ],
+            request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL),
+        ),
+    ]
+    requests = mock_provider_responses(client, monkeypatch, responses)
+
+    result = client.get("/location/search", params={"q": "Lekki Mapbox fallback"})
+
+    assert result.status_code == 200
+    assert result.json()["results"][0]["area"] == "Lekki, Lagos"
+    assert [request.url.host for request in requests] == [
+        "api.mapbox.com",
+        "nominatim.openstreetmap.org",
+    ]
 
 
 def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
@@ -146,6 +232,7 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
             "area": "Lekki, Lagos",
             "latitude": 6.436,
             "longitude": 3.535,
+            "source": "openstreetmap",
         }
     ]
     assert [request.url.host for request in requests] == [
@@ -198,6 +285,44 @@ def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -
     assert result.json() == {"area": "Lekki, Lagos"}
     assert requests[0].url.host == "api.opencagedata.com"
     assert requests[0].url.params["key"] == "test-key"
+
+
+def test_reverse_geocode_uses_mapbox_when_configured(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    response = httpx.Response(
+        200,
+        json={
+            "features": [
+                {
+                    "properties": {
+                        "full_address": "Lekki, Lagos, Nigeria",
+                        "context": {
+                            "neighborhood": {"name": "Lekki"},
+                            "place": {"name": "Lagos"},
+                            "region": {"name": "Lagos"},
+                            "country": {
+                                "name": "Nigeria",
+                                "country_code": "NG",
+                            },
+                        },
+                    }
+                }
+            ]
+        },
+        request=httpx.Request("GET", location.MAPBOX_REVERSE_URL),
+    )
+    requests = mock_provider_responses(client, monkeypatch, [response])
+
+    result = client.get("/location/reverse", params={"latitude": 6.453, "longitude": 3.473})
+
+    assert result.status_code == 200
+    assert result.json() == {"area": "Lekki, Lagos"}
+    assert requests[0].url.host == "api.mapbox.com"
+    assert requests[0].url.params["latitude"] == "6.453"
+    assert requests[0].url.params["longitude"] == "3.473"
+    assert requests[0].url.params["permanent"] == "true"
+    assert requests[0].url.params["access_token"] == "test-mapbox-token"
 
 
 def test_reverse_geocode_falls_back_to_nominatim(api_client, monkeypatch) -> None:
