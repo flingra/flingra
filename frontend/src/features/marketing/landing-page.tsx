@@ -99,9 +99,7 @@ export function LandingPage() {
             <span className="flex-1">Get started</span>
                 <ChevronRight className="mr-1 size-5 transition-transform group-hover:translate-x-1" />
           </Link>
-              <Link to="/login" className="mt-3 inline-block text-sm font-semibold text-ink-600 hover:text-primary-600 hover:underline">
-                Sign in
-              </Link>
+            
             </div>
           </div>
         </div>
