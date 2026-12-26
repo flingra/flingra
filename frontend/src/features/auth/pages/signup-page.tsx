@@ -19,7 +19,8 @@ import { ApiError, type AccountStage } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const TOTAL_STEPS = 3
+const TOTAL_STEPS = 4
+const STEP_LABELS = ['About you', 'Account', 'Security', 'Finish']
 
 const STAGE_ROUTE: Record<AccountStage, string> = {
   'needs-verification': '/verify-contact',
@@ -58,8 +59,9 @@ type FormValues = z.infer<typeof schema>
 
 const STEP_FIELDS: Record<number, (keyof FormValues)[]> = {
   1: ['sex'],
-  2: ['username', 'identifier', 'password', 'confirmPassword'],
-  3: ['dateOfBirth', 'acceptedTerms'],
+  2: ['username', 'identifier'],
+  3: ['password', 'confirmPassword'],
+  4: ['dateOfBirth', 'acceptedTerms'],
 }
 
 export function SignUpPage() {
@@ -114,7 +116,7 @@ export function SignUpPage() {
         setStep(2)
       } else if (error instanceof ApiError && (error.code === 'INELIGIBLE_AGE' || error.code === 'EMAIL_REQUIRED')) {
         setError(error.code === 'EMAIL_REQUIRED' ? 'identifier' : 'dateOfBirth', { message: error.message })
-        setStep(error.code === 'EMAIL_REQUIRED' ? 2 : 3)
+        setStep(error.code === 'EMAIL_REQUIRED' ? 2 : 4)
       } else if (error instanceof ApiError) {
         setFormError(error.message)
       } else {
@@ -191,7 +193,12 @@ export function SignUpPage() {
           </div>
         )}
 
-        <ProgressSteps current={step} total={googlePending ? 2 : TOTAL_STEPS} label="Sign-up progress" />
+        <ProgressSteps
+          current={step}
+          total={googlePending ? 2 : TOTAL_STEPS}
+          label="Sign-up progress"
+          stepLabel={googlePending ? (step === 1 ? 'About you' : 'Finish') : STEP_LABELS[step - 1]}
+        />
 
         <form
           key={step}
@@ -264,6 +271,11 @@ export function SignUpPage() {
                 />
               </Field>
 
+            </>
+          )}
+
+          {step === 3 && !googlePending && (
+            <>
               <Field id="password" label="Password" error={errors.password?.message}>
                 <PasswordInput id="password" autoComplete="new-password" aria-invalid={!!errors.password} {...register('password')} />
               </Field>
@@ -330,7 +342,7 @@ export function SignUpPage() {
             </>
           )}
 
-          {step === 3 && (
+          {step === 4 && (
             <>
               <Field
                 id="dateOfBirth"
@@ -373,7 +385,7 @@ export function SignUpPage() {
             </>
           )}
 
-          {((step === 3 && !googlePending) || (step === 2 && googlePending)) && (
+          {((step === 4 && !googlePending) || (step === 2 && googlePending)) && (
             <LocationWarmupButton />
           )}
 

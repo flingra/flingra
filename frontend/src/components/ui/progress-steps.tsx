@@ -4,14 +4,16 @@ interface ProgressStepsProps {
   current: number
   total: number
   label: string
+  stepLabel?: string
 }
 
-export function ProgressSteps({ current, total, label }: ProgressStepsProps) {
+export function ProgressSteps({ current, total, label, stepLabel }: ProgressStepsProps) {
   return (
     <div>
-      <p className="text-sm font-bold text-primary-600">
-        {current}/{total}
-      </p>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-bold text-primary-600">Step {current} of {total}</p>
+        {stepLabel && <p className="text-sm font-medium text-ink-500">{stepLabel}</p>}
+      </div>
       <div
         role="progressbar"
         aria-valuenow={current}
