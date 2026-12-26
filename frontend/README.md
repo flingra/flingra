@@ -2,25 +2,22 @@
 
 This folder contains the frontend application code.
 
-## Google Maps
+## Mapbox
 
-The Discover page requires a Google Maps key. Configure it in the frontend
-environment (for local development, create `frontend/.env`):
+Discover and onboarding maps use Mapbox. Configure a public Mapbox access token
+in the frontend environment (for local development, create `frontend/.env`):
 
 ```
 VITE_API_URL=http://localhost:8000
 VITE_SITE_URL=https://flingra.com
-VITE_GOOGLE_MAPS_API_KEY=your-key-here
-VITE_GOOGLE_MAPS_MAP_ID=your-map-id-here
+VITE_MAPBOX_ACCESS_TOKEN=pk.your-public-token
 ```
 
 - `VITE_API_URL`: local FastAPI backend URL. Authentication uses this backend;
   other unfinished platform features still use the mock API layer.
-- `VITE_GOOGLE_MAPS_API_KEY`: Google Cloud Console → APIs & Services → Credentials.
-  Requires a billing account and the Maps JavaScript API enabled on the project.
-  Restrict this browser key to the frontend website origins and Maps JavaScript API.
-- `VITE_GOOGLE_MAPS_MAP_ID` (optional): Google Cloud Console → Maps → Map
-  Management → create a map ID if you want to apply a cloud-based map style.
+- `VITE_MAPBOX_ACCESS_TOKEN`: create a public token in your Mapbox account and
+  restrict it to the frontend website origins. The map uses Mapbox Streets.
+  Set this build-time variable in the frontend deployment environment as well.
 
 ## Vercel API routing
 
@@ -49,12 +46,10 @@ base URL (no endpoint path, query, or fragment); it defaults to
 `https://flingra-r9e3.onrender.com`. Local development defaults to
 `http://localhost:8000` and can override it with `VITE_API_URL`.
 
-Onboarding maps use Google Maps. Location search uses OpenStreetMap Nominatim
-with Photon as a fallback and does not require a Google server key. Approximate
-reverse geocoding optionally uses the backend's `FLINGRA_OPENCAGE_API_KEY` and
-falls back to Nominatim. The browser Maps JavaScript key above is still required
-to display interactive maps. Restart `npm run dev` after changing local
-environment settings.
+Location search uses OpenStreetMap Nominatim with Photon as a fallback and does
+not require a Mapbox geocoding key. Approximate reverse geocoding optionally
+uses the backend's `FLINGRA_OPENCAGE_API_KEY` and falls back to Nominatim.
+Restart `npm run dev` after changing local environment settings.
 On mobile, Discover uses cooperative map gestures: one finger scrolls the page,
 and two fingers pan or zoom the map.
 Discover requests a fresh browser location when opened and uses it to center

@@ -35,9 +35,9 @@ import {
   type LocationSearchResult,
 } from '@/lib/location'
 import {
-  GoogleMapView,
-  isGoogleMapsConfigured,
-} from '@/features/discovery/components/google-map-view'
+  MapboxMapView,
+  isMapboxConfigured,
+} from '@/features/discovery/components/mapbox-map-view'
 import { LocationAccessDialog } from '@/features/discovery/components/location-access-dialog'
 
 interface Draft {
@@ -238,10 +238,10 @@ export function OnboardingPage() {
       try {
         area = await getApproximateArea(location)
         if (!area) {
-          setLocationError('Google Maps could not identify a nearby area. Enter one manually.')
+          setLocationError('We could not identify a nearby area. Enter one manually.')
         }
       } catch {
-        setLocationError('We found your location, but Google Maps could not identify the area. Enter one manually.')
+        setLocationError('We found your location, but could not identify the area. Enter one manually.')
       }
       setDraft((current) => ({
         ...current,
@@ -597,8 +597,8 @@ export function OnboardingPage() {
           <div>
             <p className="mb-2 text-xs font-medium text-ink-500">Map preview</p>
             <div className="h-52 overflow-hidden rounded-2xl border border-ink-100">
-              {isGoogleMapsConfigured() ? (
-                <GoogleMapView
+              {isMapboxConfigured() ? (
+                <MapboxMapView
                   profiles={[]}
                   center={
                     draft.latitude !== null && draft.longitude !== null
@@ -615,7 +615,7 @@ export function OnboardingPage() {
                 />
               ) : (
                 <div className="flex size-full items-center justify-center bg-ink-50 px-4 text-center text-sm text-ink-500" role="status">
-                  Google Maps is not configured in this environment.
+                  Mapbox is not configured in this environment.
                 </div>
               )}
             </div>

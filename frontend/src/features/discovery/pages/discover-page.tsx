@@ -55,7 +55,7 @@ import {
 } from '@/lib/location'
 import { CircleCard } from '../components/circle-card'
 import { FiltersDrawer } from '../components/filters-drawer'
-import { GoogleMapView, isGoogleMapsConfigured } from '../components/google-map-view'
+import { MapboxMapView, isMapboxConfigured } from '../components/mapbox-map-view'
 import { LocationAccessDialog } from '../components/location-access-dialog'
 
 const CATEGORY_CHIPS: { interest: string; label: string; icon: LucideIcon }[] = [
@@ -741,7 +741,7 @@ export function DiscoverPage() {
   /* ---- render ---- */
 
   const activeSearch = searchMode === 'location' ? search : peopleSearch
-  const googleMapsReady = isGoogleMapsConfigured()
+  const mapboxReady = isMapboxConfigured()
   const showEmpty = !isLoading && !isError && items.length === 0
   const heading = userLocation ? 'Near you' : hasChosenArea ? `In ${activeMapLocationLabel}` : 'People to meet'
   const statusNotes = [share.message, currentLocationMessage].filter((note): note is string => Boolean(note))
@@ -1017,8 +1017,8 @@ export function DiscoverPage() {
 
       {/* Map */}
       <div className="relative isolate mt-3 h-[54dvh] max-h-[480px] min-h-[360px] w-full overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-sm sm:mt-4 sm:h-[70vh] sm:max-h-none sm:min-h-[520px]">
-        {googleMapsReady && hasOrigin ? (
-          <GoogleMapView
+        {mapboxReady && hasOrigin ? (
+          <MapboxMapView
             profiles={items}
             highlightedId={items[0]?.id}
             center={mapCenterProp}
@@ -1029,9 +1029,9 @@ export function DiscoverPage() {
         ) : (
           <div className="flex size-full items-center justify-center bg-ink-100 p-6 text-center">
             <p className="max-w-sm text-sm font-medium text-ink-600" role="status">
-              {googleMapsReady
+              {mapboxReady
                 ? 'Choose or confirm your main area to place nearby profiles on the map.'
-                : 'Google Maps is not configured for this environment.'}
+                : 'Mapbox is not configured for this environment.'}
             </p>
           </div>
         )}
