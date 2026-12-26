@@ -175,7 +175,7 @@ export function SignUpPage() {
         </>
       }
     >
-      <Card className="transition-shadow duration-300 hover:shadow-float">
+      <Card className="rounded-[1.75rem] border-white/80 p-5 shadow-[0_20px_60px_-28px_rgba(58,53,48,0.28)] sm:p-7">
         <div className="mb-5">
           <GoogleButton label="Sign up with Google" loading={googleLoading} onClick={handleGoogle} className="w-full" />
           <div className="mt-5 flex items-center gap-3 text-xs font-medium text-ink-400">
@@ -208,11 +208,21 @@ export function SignUpPage() {
           {step === 1 && (
             <div>
               <p className="text-sm font-medium text-ink-800">I am signing up as</p>
-              <div className="mt-2 flex gap-2">
-                <Chip type="button" selected={sex === 'woman'} onClick={() => setValue('sex', 'woman', { shouldValidate: true })}>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <Chip
+                  type="button"
+                  selected={sex === 'woman'}
+                  className="h-12 justify-center rounded-2xl"
+                  onClick={() => setValue('sex', 'woman', { shouldValidate: true })}
+                >
                   Woman
                 </Chip>
-                <Chip type="button" selected={sex === 'man'} onClick={() => setValue('sex', 'man', { shouldValidate: true })}>
+                <Chip
+                  type="button"
+                  selected={sex === 'man'}
+                  className="h-12 justify-center rounded-2xl"
+                  onClick={() => setValue('sex', 'man', { shouldValidate: true })}
+                >
                   Man
                 </Chip>
               </div>
