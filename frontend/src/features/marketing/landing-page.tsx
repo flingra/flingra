@@ -46,14 +46,14 @@ function AvatarCluster() {
 function MobileAvatarCluster() {
   return (
     <div className="mx-auto h-48 w-full max-w-[330px] sm:h-56 sm:max-w-[380px]" aria-hidden="true">
-      <div className="grid h-full grid-cols-2 gap-3 px-1">
-        <div className="relative mt-1 overflow-hidden rounded-[1.4rem] border-4 border-white shadow-[0_14px_36px_rgba(91,50,36,0.16)] sm:rounded-[1.75rem]">
+      <div className="grid h-full grid-cols-2 gap-[3px] overflow-hidden rounded-[1.6rem] border-4 border-white bg-white shadow-[0_16px_40px_rgba(91,50,36,0.16)] sm:rounded-[1.9rem] sm:border-[5px]">
+        <div className="relative min-w-0 overflow-hidden">
           <img src="/images/nigerian-man.jpg" alt="" className="size-full object-cover object-[center_27%]" />
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-900/75 to-transparent px-2 pb-2.5 pt-8 text-left text-[10px] font-bold text-white sm:px-3 sm:pb-3 sm:text-xs">
             Meet someone new
           </div>
         </div>
-        <div className="relative mb-1 overflow-hidden rounded-[1.4rem] border-4 border-white shadow-[0_14px_36px_rgba(91,50,36,0.16)] sm:rounded-[1.75rem]">
+        <div className="relative min-w-0 overflow-hidden">
           <img src="/images/nigerian-woman.jpg" alt="" className="size-full object-cover object-[center_25%]" />
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-900/75 to-transparent px-2 pb-2.5 pt-8 text-left text-[10px] font-bold text-white sm:px-3 sm:pb-3 sm:text-xs">
             Connect nearby
@@ -95,7 +95,7 @@ export function LandingPage() {
             <div className="lg:hidden">
               <MobileAvatarCluster />
             </div>
-            <h1 className="landing-page-enter max-w-md text-[1.75rem] font-extrabold leading-[1.08] tracking-[-0.035em] text-ink-900 sm:text-4xl lg:max-w-xl lg:text-6xl xl:text-[4.25rem]">
+            <h1 className="landing-page-enter mt-4 max-w-md text-[1.75rem] font-extrabold leading-[1.08] tracking-[-0.035em] text-ink-900 sm:mt-5 sm:text-4xl lg:mt-0 lg:max-w-xl lg:text-6xl xl:text-[4.25rem]">
               Create, find and join your circle now!
             </h1>
             <p className="landing-page-enter mx-auto mt-3 max-w-sm text-xs leading-relaxed text-ink-600 sm:mt-4 sm:max-w-md sm:text-sm lg:mx-0 lg:mt-5 lg:max-w-lg lg:text-base">
