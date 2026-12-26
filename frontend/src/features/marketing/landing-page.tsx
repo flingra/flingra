@@ -45,20 +45,19 @@ function AvatarCluster() {
 
 function MobileAvatarCluster() {
   return (
-    <div className="relative mx-auto h-52 w-full max-w-[310px] sm:h-64 sm:max-w-[370px]" aria-hidden="true">
-      <span className="absolute inset-x-[12%] bottom-3 top-7 rounded-[2rem] bg-gradient-to-br from-primary-100 via-[#fff1e9] to-[#ffe0d2] sm:inset-x-[10%] sm:bottom-1 sm:top-8" />
-      <div className="absolute left-[5%] top-3 w-[46%] overflow-hidden rounded-[1.25rem] border-[5px] border-white bg-white shadow-[0_18px_45px_rgba(91,50,36,0.18)] sm:left-[6%] sm:top-5 sm:rounded-[1.6rem] sm:border-[6px]">
-        <img src="/images/nigerian-man.jpg" alt="" className="h-36 w-full object-cover object-[center_28%] sm:h-44" />
-        <div className="flex h-8 items-center gap-1.5 px-2 text-[10px] font-bold text-ink-700 sm:h-9 sm:px-3 sm:text-xs">
-          <span className="size-1.5 rounded-full bg-success" />
-          Meet someone new
+    <div className="mx-auto h-48 w-full max-w-[330px] sm:h-56 sm:max-w-[380px]" aria-hidden="true">
+      <div className="grid h-full grid-cols-2 gap-3 px-1">
+        <div className="relative mt-1 overflow-hidden rounded-[1.4rem] border-4 border-white shadow-[0_14px_36px_rgba(91,50,36,0.16)] sm:rounded-[1.75rem]">
+          <img src="/images/nigerian-man.jpg" alt="" className="size-full object-cover object-[center_27%]" />
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-900/75 to-transparent px-2 pb-2.5 pt-8 text-left text-[10px] font-bold text-white sm:px-3 sm:pb-3 sm:text-xs">
+            Meet someone new
+          </div>
         </div>
-      </div>
-      <div className="absolute right-[5%] top-9 z-10 w-[46%] overflow-hidden rounded-[1.25rem] border-[5px] border-white bg-white shadow-[0_18px_45px_rgba(91,50,36,0.2)] sm:right-[6%] sm:top-11 sm:rounded-[1.6rem] sm:border-[6px]">
-        <img src="/images/nigerian-woman.jpg" alt="" className="h-40 w-full object-cover object-[center_25%] sm:h-48" />
-        <div className="flex h-8 items-center gap-1.5 px-2 text-[10px] font-bold text-ink-700 sm:h-9 sm:px-3 sm:text-xs">
-          <span className="size-1.5 rounded-full bg-primary-500" />
-          Connect nearby
+        <div className="relative mb-1 overflow-hidden rounded-[1.4rem] border-4 border-white shadow-[0_14px_36px_rgba(91,50,36,0.16)] sm:rounded-[1.75rem]">
+          <img src="/images/nigerian-woman.jpg" alt="" className="size-full object-cover object-[center_25%]" />
+          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink-900/75 to-transparent px-2 pb-2.5 pt-8 text-left text-[10px] font-bold text-white sm:px-3 sm:pb-3 sm:text-xs">
+            Connect nearby
+          </div>
         </div>
       </div>
     </div>
