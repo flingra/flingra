@@ -11,8 +11,7 @@ export function ProgressSteps({ current, total, label, stepLabel }: ProgressStep
   return (
     <div>
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-bold text-primary-600">Step {current} of {total}</p>
-        {stepLabel && <p className="text-sm font-medium text-ink-500">{stepLabel}</p>}
+        <p className="text-sm font-bold text-primary-600">{stepLabel ?? `Step ${current} of ${total}`}</p>
       </div>
       <div
         role="progressbar"

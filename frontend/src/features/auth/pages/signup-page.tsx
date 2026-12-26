@@ -42,7 +42,6 @@ const schema = z
     confirmPassword: z.string(),
     dateOfBirth: z.string().min(1, 'Enter your date of birth.'),
     acceptedTerms: z.boolean().refine((value) => value === true, { message: 'Accept the terms to continue.' }),
-    marketingOptIn: z.boolean().optional(),
     referralCode: z.string().optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
@@ -166,11 +165,10 @@ export function SignUpPage() {
 
   return (
     <AuthPageShell
-      title="Create your account"
-      subtitle="Flingra is for consenting adults."
+      title="Create account"
       footer={
         <>
-          Already have an account?{' '}
+          Have an account?{' '}
           <Link to="/login" className="font-semibold text-primary-600 hover:underline">
             Sign in
           </Link>
@@ -178,18 +176,18 @@ export function SignUpPage() {
       }
     >
       <Card className="rounded-[1.75rem] border-white/80 p-5 shadow-[0_20px_60px_-28px_rgba(58,53,48,0.28)] sm:p-7">
-        <div className="mb-5">
+        <div className="mb-4">
           <GoogleButton label="Sign up with Google" loading={googleLoading} onClick={handleGoogle} className="w-full" />
-          <div className="mt-5 flex items-center gap-3 text-xs font-medium text-ink-400">
+          <div className="mt-4 flex items-center gap-3 text-xs font-medium text-ink-400">
             <span className="h-px flex-1 bg-ink-100" />
-            or create an account
+            or
             <span className="h-px flex-1 bg-ink-100" />
           </div>
         </div>
 
         {googlePending && (
-          <div className="mb-5 rounded-xl bg-primary-50 px-4 py-3 text-sm text-primary-700">
-            Google provides your verified email, so you do not need to enter an email or password here.
+          <div className="mb-4 rounded-xl bg-primary-50 px-4 py-3 text-sm text-primary-700">
+            Google verified your email.
           </div>
         )}
 
@@ -202,7 +200,7 @@ export function SignUpPage() {
 
         <form
           key={step}
-          className="mt-6 flex animate-page-enter flex-col gap-5"
+          className="mt-5 flex animate-page-enter flex-col gap-4"
           onSubmit={step === TOTAL_STEPS ? handleSubmit(onSubmit) : (event) => event.preventDefault()}
           noValidate
         >
@@ -214,7 +212,7 @@ export function SignUpPage() {
 
           {step === 1 && (
             <div>
-              <p className="text-sm font-medium text-ink-800">I am signing up as</p>
+              <p className="text-sm font-medium text-ink-800">I am a</p>
               <div className="mt-3 grid grid-cols-2 gap-3">
                 <Chip
                   type="button"
@@ -246,7 +244,7 @@ export function SignUpPage() {
               <Field
                 id="username"
                 label="Username"
-                hint="3–30 letters, numbers or underscores. You can change it once every 60 days."
+                hint="3–30 characters: letters, numbers or underscores."
                 error={errors.username?.message}
               >
                 <Input
@@ -296,7 +294,7 @@ export function SignUpPage() {
               <Field
                 id="username"
                 label="Username"
-                hint="3–30 letters, numbers or underscores. You can change it once every 60 days."
+                hint="3–30 characters: letters, numbers or underscores."
                 error={errors.username?.message}
               >
                 <Input
@@ -310,7 +308,7 @@ export function SignUpPage() {
               <Field
                 id="dateOfBirth"
                 label="Date of birth"
-                hint="You must be 21 or older to use Flingra."
+                hint="You must be 21+."
                 error={errors.dateOfBirth?.message}
               >
                 <Input id="dateOfBirth" type="date" aria-invalid={!!errors.dateOfBirth} {...register('dateOfBirth')} />
@@ -336,7 +334,7 @@ export function SignUpPage() {
                 </p>
               )}
 
-              <Field id="referralCode" label="Referral code" optional hint="Have a friend's code? Enter it to claim a signup bonus.">
+              <Field id="referralCode" label="Referral code" optional>
                 <Input id="referralCode" autoComplete="off" placeholder="FLINGRA-XXXX" {...register('referralCode')} />
               </Field>
             </>
@@ -347,7 +345,7 @@ export function SignUpPage() {
               <Field
                 id="dateOfBirth"
                 label="Date of birth"
-                hint="You must be 21 or older to use Flingra."
+                hint="You must be 21+."
                 error={errors.dateOfBirth?.message}
               >
                 <Input id="dateOfBirth" type="date" aria-invalid={!!errors.dateOfBirth} {...register('dateOfBirth')} />
@@ -373,13 +371,9 @@ export function SignUpPage() {
                     {errors.acceptedTerms.message}
                   </p>
                 )}
-                <label className="flex items-start gap-3 text-sm text-ink-700">
-                  <Checkbox {...register('marketingOptIn')} />
-                  <span>Send me product updates (optional)</span>
-                </label>
               </div>
 
-              <Field id="referralCode" label="Referral code" optional hint="Have a friend's code? Enter it to claim a signup bonus.">
+              <Field id="referralCode" label="Referral code" optional>
                 <Input id="referralCode" autoComplete="off" placeholder="FLINGRA-XXXX" {...register('referralCode')} />
               </Field>
             </>
