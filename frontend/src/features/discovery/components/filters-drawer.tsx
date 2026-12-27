@@ -122,8 +122,11 @@ export function FiltersDrawer({ open, onClose, filters, onApply, distanceEnabled
         </Field>
 
         <label className="flex items-center gap-3 text-sm text-ink-500">
-          <Checkbox checked={false} disabled />
-          Live right now only (coming soon)
+          <Checkbox
+            checked={draft.liveOnly}
+            onChange={(event) => setDraft((current) => ({ ...current, liveOnly: event.target.checked }))}
+          />
+          Live right now only
         </label>
 
         <Field id="interests" label="Interests" optional>

@@ -97,6 +97,8 @@ def test_signup_verify_login_and_profile_round_trip(api_client, monkeypatch) -> 
             "bio": "Hello",
             "photos": [photo_url],
             "area": "Yaba, Lagos",
+            "latitude": 6.5157,
+            "longitude": 3.3645,
             "interests": ["Music"],
             "identity": "woman",
             "distanceKm": 0,
@@ -105,7 +107,13 @@ def test_signup_verify_login_and_profile_round_trip(api_client, monkeypatch) -> 
     assert updated.status_code == 200
     assert updated.json()["displayName"] == "Tola"
     assert updated.json()["photos"] == [photo_url]
-    assert client.get("/profiles/me").json()["area"] == "Yaba, Lagos"
+    assert updated.json()["area"] == "Yaba, Lagos"
+    assert updated.json()["latitude"] == 6.5157
+    assert updated.json()["longitude"] == 3.3645
+    saved_profile = client.get("/profiles/me").json()
+    assert saved_profile["area"] == "Yaba, Lagos"
+    assert saved_profile["latitude"] == 6.5157
+    assert saved_profile["longitude"] == 3.3645
 
 
 def test_email_two_factor_setup_sends_and_verifies_code(api_client, monkeypatch) -> None:

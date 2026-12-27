@@ -225,7 +225,11 @@ Optional settings include:
   reverse geocoder; results fall back to Nominatim/Photon and OpenCage as
   applicable. Requests use permanent geocoding because chosen areas may be
   saved to profiles. Permanent geocoding is billed separately; keep this token
-  out of frontend variables and source control.
+  out of frontend variables and source control. Provider HTTP failures,
+  timeouts, rate limits, invalid JSON, and unexpected payloads are logged
+  without logging query credentials. If every forward-geocoding provider is
+  unavailable, the API returns a temporary-unavailability error rather than
+  inventing coordinates for a guessed place.
 - `FLINGRA_OPENCAGE_API_KEY` — optional server-side OpenCage fallback for
   reverse geocoding. If a detailed reverse lookup has no named locality,
   Nominatim retries at broader zoom levels to return a nearby town, city, or

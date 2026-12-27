@@ -64,7 +64,12 @@ import {
 } from '@/lib/location'
 import { CircleCard } from '../components/circle-card'
 import { FiltersDrawer } from '../components/filters-drawer'
-import { MapboxMapView, isMapboxConfigured } from '../components/mapbox-map-view'
+import {
+  getMapboxConfigurationIssue,
+  isMapboxConfigured,
+  MapboxMapView,
+  type MapboxMapStatus,
+} from '../components/mapbox-map-view'
 import { LocationAccessDialog } from '../components/location-access-dialog'
 
 const CATEGORY_CHIPS: { interest: string; label: string; icon: LucideIcon }[] = [
@@ -431,6 +436,7 @@ export function DiscoverPage() {
   const [mapVisibilityMessage, setMapVisibilityMessage] = useState<string | null>(null)
   const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
   const [mapLocationLabel, setMapLocationLabel] = useState('')
+  const [mapRenderStatus, setMapRenderStatus] = useState<MapboxMapStatus>('loading')
 
   const manualMapLocationSelected = useRef(false)
   const savedAreaLookup = useRef<string | null>(null)
@@ -502,12 +508,14 @@ export function DiscoverPage() {
             setMapLocationLabel(approximateArea)
             setCurrentLocationMessage(null)
           } else {
-            setCurrentLocationMessage('We could not name your saved area. Search for a nearby place instead.')
+            setMapLocationLabel('Saved area')
+            setCurrentLocationMessage(null)
           }
         })
         .catch(() => {
           if (active && !manualMapLocationSelected.current) {
-            setCurrentLocationMessage('We could not name your saved area. Search for a nearby place instead.')
+            setMapLocationLabel('Saved area')
+            setCurrentLocationMessage(null)
           }
         })
 
@@ -603,6 +611,10 @@ export function DiscoverPage() {
       active = false
     }
   }, [ownProfile?.area, ownProfile?.latitude, ownProfile?.longitude, savedMapCenter])
+
+  useEffect(() => {
+    setMapRenderStatus('loading')
+  }, [mapCenterProp.lat, mapCenterProp.lng])
 
   /* ---- feed ---- */
 
@@ -817,6 +829,7 @@ export function DiscoverPage() {
   /* ---- render ---- */
 
   const activeSearch = searchMode === 'location' ? search : peopleSearch
+  const mapboxConfigurationIssue = getMapboxConfigurationIssue()
   const mapboxReady = isMapboxConfigured()
   const showEmpty = !isLoading && !isError && items.length === 0
   const heading = userLocation ? 'Near you' : hasChosenArea ? `In ${activeMapLocationLabel}` : 'People to meet'
@@ -1183,13 +1196,38 @@ export function DiscoverPage() {
             profiles={nearbyMapProfiles}
             center={mapCenterProp}
             userLocation={userLocation}
+            onStatusChange={setMapRenderStatus}
           />
         ) : (
           <div className="flex size-full items-center justify-center bg-ink-100 p-6 text-center">
             <p className="max-w-sm text-sm font-medium text-ink-600" role="status">
-              {mapboxReady
-                ? 'Choose or confirm your main area to place nearby profiles on the map.'
-                : 'Mapbox is not configured for this environment.'}
+              {mapboxConfigurationIssue === 'missing-token'
+                ? 'The map is unavailable because the Mapbox access token is not configured.'
+                : mapboxConfigurationIssue === 'invalid-token'
+                  ? 'The map is unavailable because the configured Mapbox access token is malformed.'
+                  : 'Choose or confirm a location to place nearby profiles on the map.'}
+            </p>
+          </div>
+        )}
+
+        {mapboxReady && hasOrigin && mapRenderStatus === 'loading' && (
+          <div className="absolute inset-0 z-[1050] flex items-center justify-center bg-white/70 p-6">
+            <p className="text-sm font-medium text-ink-600" role="status">Loading the map…</p>
+          </div>
+        )}
+
+        {mapRenderStatus === 'token-error' && (
+          <div className="absolute inset-0 z-[1200] flex items-center justify-center bg-white/90 p-6">
+            <p className="max-w-sm text-center text-sm font-medium text-ink-700" role="alert">
+              Mapbox rejected the access token. Check that it is enabled and its URL restriction allows this site.
+            </p>
+          </div>
+        )}
+
+        {mapRenderStatus === 'style-error' && (
+          <div className="absolute inset-0 z-[1200] flex items-center justify-center bg-white/90 p-6">
+            <p className="max-w-sm text-center text-sm font-medium text-ink-700" role="alert">
+              Mapbox could not load the map style. Check network access and the Streets style permissions.
             </p>
           </div>
         )}
@@ -1213,7 +1251,7 @@ export function DiscoverPage() {
           </div>
         )}
 
-        {!isMapLoading && !isMapError && hasOrigin && nearbyMapProfiles.length === 0 && (
+        {!isMapLoading && !isMapError && mapRenderStatus === 'ready' && hasOrigin && nearbyMapProfiles.length === 0 && (
           <div className="absolute inset-0 z-[1100] flex items-center justify-center bg-white/80 p-6">
             <EmptyState
               title="No one nearby yet"

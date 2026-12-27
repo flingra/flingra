@@ -18,6 +18,8 @@ VITE_MAPBOX_ACCESS_TOKEN=pk.your-public-token
 - `VITE_MAPBOX_ACCESS_TOKEN`: create a public token in your Mapbox account and
   restrict it to the frontend website origins. The map uses Mapbox Streets.
   Set this build-time variable in the frontend deployment environment as well.
+  Discover distinguishes a missing or malformed token from Mapbox rejecting
+  the token or failing to load the style.
 
 The frontend never replaces Mapbox. Discover uses it for circular user
 markers, while the backend remains the authority for eligibility and

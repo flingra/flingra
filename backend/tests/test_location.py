@@ -46,7 +46,7 @@ def authenticated_location_client(api_client):
 def mock_provider_responses(
     client,
     monkeypatch,
-    responses: list[httpx.Response],
+    responses: list[httpx.Response | Exception],
 ) -> list[httpx.Request]:
     requests: list[httpx.Request] = []
 
@@ -54,7 +54,10 @@ def mock_provider_responses(
         requests.append(httpx.Request("GET", url, params=params, headers=headers))
         if not responses:
             raise AssertionError("Unexpected location provider request.")
-        return responses.pop(0)
+        response = responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
 
     monkeypatch.setattr(client.app.state.location_http_client, "get", mock_get)
     return requests
@@ -159,6 +162,38 @@ def test_location_search_uses_mapbox_when_configured(api_client, monkeypatch) ->
     assert requests[0].url.params["access_token"] == "test-mapbox-token"
 
 
+def test_location_search_falls_back_when_mapbox_rejects_token(api_client, monkeypatch, caplog) -> None:
+    client = authenticated_location_client(api_client)
+    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    responses = [
+        httpx.Response(401, request=httpx.Request("GET", location.MAPBOX_FORWARD_URL)),
+        httpx.Response(
+            200,
+            json=[
+                {
+                    "display_name": "Lekki, Lagos, Nigeria",
+                    "lat": "6.436208",
+                    "lon": "3.535577",
+                    "address": {
+                        "suburb": "Lekki",
+                        "city": "Lagos",
+                        "country_code": "ng",
+                    },
+                }
+            ],
+            request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL),
+        ),
+    ]
+    mock_provider_responses(client, monkeypatch, responses)
+
+    result = client.get("/location/search", params={"q": "Lekki invalid Mapbox token"})
+
+    assert result.status_code == 200
+    assert result.json()["results"][0]["area"] == "Lekki, Lagos"
+    assert "Mapbox forward geocoding returned HTTP 401" in caplog.text
+    assert "test-mapbox-token" not in caplog.text
+
+
 def test_location_search_falls_back_when_mapbox_is_unavailable(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
     client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
@@ -241,7 +276,11 @@ def test_location_search_falls_back_to_photon(api_client, monkeypatch) -> None:
     ]
 
 
-def test_location_search_reports_error_when_both_providers_fail(api_client, monkeypatch) -> None:
+def test_location_search_reports_provider_statuses_when_all_providers_fail(
+    api_client,
+    monkeypatch,
+    caplog,
+) -> None:
     client = authenticated_location_client(api_client)
     mock_provider_responses(
         client,
@@ -256,6 +295,110 @@ def test_location_search_reports_error_when_both_providers_fail(api_client, monk
 
     assert result.status_code == 503
     assert result.json()["error"]["message"] == "Location search is temporarily unavailable."
+    assert "Nominatim search returned HTTP 429" in caplog.text
+    assert "Photon search returned HTTP 503" in caplog.text
+    assert "Mapbox attempted=False" in caplog.text
+
+
+def test_location_search_does_not_return_unverified_static_coordinates(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    mock_provider_responses(
+        client,
+        monkeypatch,
+        [
+            httpx.Response(429, request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL)),
+            httpx.Response(503, request=httpx.Request("GET", location.PHOTON_SEARCH_URL)),
+        ],
+    )
+
+    result = client.get("/location/search", params={"q": "Lekki"})
+
+    assert result.status_code == 503
+    assert result.json()["error"]["message"] == "Location search is temporarily unavailable."
+
+
+def test_location_search_falls_back_to_photon_after_provider_timeout(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    timeout = httpx.ConnectTimeout(
+        "Nominatim connection timed out",
+        request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL),
+    )
+    photon_response = httpx.Response(
+        200,
+        json={
+            "features": [
+                {
+                    "properties": {
+                        "name": "Lekki",
+                        "city": "Lagos",
+                        "country": "Nigeria",
+                    },
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [3.535, 6.436],
+                    },
+                }
+            ]
+        },
+        request=httpx.Request("GET", location.PHOTON_SEARCH_URL),
+    )
+    requests = mock_provider_responses(client, monkeypatch, [timeout, photon_response])
+
+    result = client.get("/location/search", params={"q": "Lekki timeout fallback"})
+
+    assert result.status_code == 200
+    assert result.json()["results"][0]["area"] == "Lekki, Lagos"
+    assert [request.url.host for request in requests] == [
+        "nominatim.openstreetmap.org",
+        "photon.komoot.io",
+    ]
+
+
+def test_location_search_falls_back_after_invalid_provider_payload(api_client, monkeypatch) -> None:
+    client = authenticated_location_client(api_client)
+    responses = [
+        httpx.Response(
+            200,
+            json={"features": "invalid"},
+            request=httpx.Request("GET", location.MAPBOX_FORWARD_URL),
+        ),
+        httpx.Response(
+            200,
+            json={"unexpected": "shape"},
+            request=httpx.Request("GET", location.NOMINATIM_SEARCH_URL),
+        ),
+        httpx.Response(
+            200,
+            json={
+                "features": [
+                    {
+                        "properties": {
+                            "name": "Lekki",
+                            "city": "Lagos",
+                            "country": "Nigeria",
+                        },
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [3.535, 6.436],
+                        },
+                    }
+                ]
+            },
+            request=httpx.Request("GET", location.PHOTON_SEARCH_URL),
+        ),
+    ]
+    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    requests = mock_provider_responses(client, monkeypatch, responses)
+
+    result = client.get("/location/search", params={"q": "Lekki invalid payload fallback"})
+
+    assert result.status_code == 200
+    assert result.json()["results"][0]["area"] == "Lekki, Lagos"
+    assert [request.url.host for request in requests] == [
+        "api.mapbox.com",
+        "nominatim.openstreetmap.org",
+        "photon.komoot.io",
+    ]
 
 
 def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -> None:

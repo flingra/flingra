@@ -813,6 +813,7 @@ async def search_locations(
             else ""
         )
         mapbox_ok = False
+        mapbox_attempted = bool(mapbox_token)
         if mapbox_token:
             mapbox_res = await _provider_json(
                 client,
@@ -896,10 +897,13 @@ async def search_locations(
             logger.warning("Photon search returned unexpected payload type.")
 
         if photon_ok:
-            frozen = tuple(_parse_photon_results(photon_res.payload["features"]))
-            ttl = SEARCH_CACHE_TTL_S if frozen else EMPTY_SEARCH_CACHE_TTL_S
-            _search_cache.set(cache_key, frozen, ttl_seconds=ttl)
-            return frozen
+            parsed_photon = tuple(_parse_photon_results(photon_res.payload["features"]))
+            if parsed_photon:
+                frozen = parsed_photon
+                _search_cache.set(cache_key, frozen, ttl_seconds=SEARCH_CACHE_TTL_S)
+                return frozen
+            _search_cache.set(cache_key, (), ttl_seconds=EMPTY_SEARCH_CACHE_TTL_S)
+            return ()
 
         if nominatim_ok:
             # Don't cache [] while Photon is down so fuzzy hits recover immediately.
@@ -908,6 +912,14 @@ async def search_locations(
             _search_cache.set(cache_key, (), ttl_seconds=EMPTY_SEARCH_CACHE_TTL_S)
             return ()
 
+        logger.error(
+            "Location search unavailable: Mapbox attempted=%s valid_payload=%s, "
+            "Nominatim valid_payload=%s, Photon valid_payload=%s.",
+            mapbox_attempted,
+            mapbox_ok,
+            nominatim_ok,
+            photon_ok,
+        )
         raise ServiceUnavailable("Location search is temporarily unavailable.")
 
     results = await _search_flight.run(cache_key, _load)

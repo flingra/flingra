@@ -3,14 +3,31 @@ import { Link } from 'react-router-dom'
 import { Map as MapboxMap, Marker, NavigationControl, useMap } from 'react-map-gl/mapbox'
 import { Avatar } from '@/components/ui/avatar'
 import type { NearbyMapProfile } from '@/lib/api/types'
-import type { MapEvent } from 'mapbox-gl'
+import type { ErrorEvent, MapEvent } from 'mapbox-gl'
 import { DISCOVERY_MAP_ZOOM, geoPosition, LAGOS_CENTER } from './map-utils'
 import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
 
 const MAPBOX_ACCESS_TOKEN = (import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined)?.trim()
 
+export type MapboxMapStatus = 'loading' | 'ready' | 'token-error' | 'style-error'
+
+export function getMapboxConfigurationIssue(): 'missing-token' | 'invalid-token' | null {
+  if (!MAPBOX_ACCESS_TOKEN) return 'missing-token'
+  if (!MAPBOX_ACCESS_TOKEN.startsWith('pk.') || MAPBOX_ACCESS_TOKEN.length <= 20) {
+    return 'invalid-token'
+  }
+  return null
+}
+
 export function isMapboxConfigured() {
-  return MAPBOX_ACCESS_TOKEN?.startsWith('pk.') === true && MAPBOX_ACCESS_TOKEN.length > 20
+  return getMapboxConfigurationIssue() === null
+}
+
+function getMapboxErrorStatus(event: ErrorEvent): Extract<MapboxMapStatus, 'token-error' | 'style-error'> {
+  const message = event.error.message.toLowerCase()
+  return /\b(?:401|403)\b|unauthori[sz]ed|access token|invalid token|not authorized|forbidden/.test(message)
+    ? 'token-error'
+    : 'style-error'
 }
 
 function MapboxProfileMarker({
@@ -206,11 +223,13 @@ export function MapboxMapView({
   center,
   zoom = DISCOVERY_MAP_ZOOM,
   userLocation,
+  onStatusChange,
 }: {
   profiles: NearbyMapProfile[]
   center?: { lat: number; lng: number }
   zoom?: number
   userLocation?: { latitude: number; longitude: number } | null
+  onStatusChange?: (status: MapboxMapStatus) => void
 }) {
   if (!MAPBOX_ACCESS_TOKEN || !isMapboxConfigured()) return null
 
@@ -249,6 +268,8 @@ export function MapboxMapView({
         key={`${mapCenter.lat}:${mapCenter.lng}:${mapZoom}`}
         mapboxAccessToken={MAPBOX_ACCESS_TOKEN}
         mapStyle="mapbox://styles/mapbox/streets-v12"
+        onLoad={() => onStatusChange?.('ready')}
+        onError={(event) => onStatusChange?.(getMapboxErrorStatus(event))}
         initialViewState={bounds
           ? {
               bounds,
