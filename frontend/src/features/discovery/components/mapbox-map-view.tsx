@@ -8,7 +8,10 @@ import type { ErrorEvent, MapEvent } from 'mapbox-gl'
 import { DISCOVERY_MAP_ZOOM, geoPosition, LAGOS_CENTER } from './map-utils'
 import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
 
-mapboxgl.config.EVENTS_URL = null
+Object.defineProperty(mapboxgl.config, 'EVENTS_URL', {
+  configurable: true,
+  value: null,
+})
 
 const MAPBOX_ACCESS_TOKEN = (import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined)?.trim()
 
