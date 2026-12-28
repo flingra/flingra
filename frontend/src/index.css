@@ -2,6 +2,17 @@
 @import 'mapbox-gl/dist/mapbox-gl.css';
 @import "tailwindcss";
 
+.flingra-map-profile-popup .mapboxgl-popup-content {
+  padding: 0;
+  border-radius: 1.25rem;
+  overflow: hidden;
+  box-shadow: 0 20px 40px -16px rgba(21, 18, 15, 0.25);
+}
+
+.flingra-map-profile-popup .mapboxgl-popup-tip {
+  display: none;
+}
+
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
 

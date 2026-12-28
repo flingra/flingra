@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import mapboxgl from 'mapbox-gl'
-import { Map as MapboxMap, Marker, NavigationControl, useMap } from 'react-map-gl/mapbox'
+import { Map as MapboxMap, Marker, NavigationControl, Popup, useMap } from 'react-map-gl/mapbox'
 import { Avatar } from '@/components/ui/avatar'
 import type { NearbyMapProfile } from '@/lib/api/types'
 import type { ErrorEvent, MapEvent } from 'mapbox-gl'
@@ -52,9 +52,14 @@ function MapboxProfileMarker({
         {...prefetchProfile}
         aria-label={`View ${profile.displayName}'s profile`}
         title={`View ${profile.displayName}'s profile`}
-        className="flex size-11 cursor-pointer items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
+        className="flex size-11 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2"
       >
-        <Avatar name={profile.displayName} src={profile.photo ?? undefined} size="md" className="border-2 border-white shadow-float" />
+        <Avatar
+          name={profile.displayName}
+          src={profile.photo ?? undefined}
+          size="md"
+          className="border-2 border-white ring-2 ring-primary-500/80 ring-offset-1 ring-offset-white shadow-float"
+        />
       </Link>
     </Marker>
   )
@@ -84,40 +89,53 @@ function MapboxProfileGroupMarker({ profiles }: { profiles: NearbyMapProfile[] }
   if (!position) return null
 
   return (
-    <Marker longitude={position.lng} latitude={position.lat} anchor="center">
-      <div ref={containerRef} className="relative">
-        <button
-          type="button"
-          aria-label={`${profiles.length} people in this area`}
-          aria-expanded={open}
-          onClick={(event) => {
-            event.stopPropagation()
-            setOpen((current) => !current)
-          }}
-          className="flex cursor-pointer flex-col items-center rounded-2xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+    <>
+      <Marker longitude={position.lng} latitude={position.lat} anchor="center">
+        <div ref={containerRef} className="relative">
+          <button
+            type="button"
+            aria-label={`${profiles.length} people in this area`}
+            aria-expanded={open}
+            onClick={(event) => {
+              event.stopPropagation()
+              setOpen((current) => !current)
+            }}
+            className="flex cursor-pointer flex-col items-center rounded-2xl p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+          >
+            <span className="flex -space-x-3">
+              {profiles.slice(0, 3).map((profile) => (
+                <Avatar
+                  key={profile.id}
+                  name={profile.displayName}
+                  src={profile.photo ?? undefined}
+                  size="md"
+                  className="border-2 border-white ring-1 ring-primary-500/70 shadow-float"
+                />
+              ))}
+              {profiles.length > 3 && (
+                <span className="flex size-11 items-center justify-center rounded-full border-2 border-white bg-primary-600 text-xs font-bold text-white shadow-float">
+                  {profiles.length}
+                </span>
+              )}
+            </span>
+          </button>
+        </div>
+      </Marker>
+      {open && (
+        <Popup
+          longitude={position.lng}
+          latitude={position.lat}
+          anchor="left"
+          offset={18}
+          closeButton={false}
+          closeOnClick={false}
+          maxWidth="none"
+          className="flingra-map-profile-popup"
         >
-          <span className="flex -space-x-3">
-            {profiles.slice(0, 3).map((profile) => (
-              <Avatar
-                key={profile.id}
-                name={profile.displayName}
-                src={profile.photo ?? undefined}
-                size="md"
-                className="border-2 border-white shadow-float"
-              />
-            ))}
-            {profiles.length > 3 && (
-              <span className="flex size-11 items-center justify-center rounded-full border-2 border-white bg-primary-600 text-xs font-bold text-white shadow-float">
-                {profiles.length}
-              </span>
-            )}
-          </span>
-        </button>
-        {open && (
           <div
             role="region"
             aria-label="People in this area"
-            className="absolute bottom-full left-1/2 z-10 mb-2 w-64 -translate-x-1/2 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-float"
+            className="w-64 overflow-hidden rounded-2xl border border-ink-100 bg-white"
           >
             <p className="border-b border-ink-100 px-3 py-2 text-xs font-bold text-ink-900">
               People in this area
@@ -143,9 +161,9 @@ function MapboxProfileGroupMarker({ profiles }: { profiles: NearbyMapProfile[] }
               ))}
             </div>
           </div>
-        )}
-      </div>
-    </Marker>
+        </Popup>
+      )}
+    </>
   )
 }
 
