@@ -1,8 +1,36 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronRight, Heart, MapPin, MessageCircle, ShieldCheck } from 'lucide-react'
+import {
+  ChevronRight,
+  Gift,
+  Heart,
+  MapPin,
+  MessageCircle,
+  PartyPopper,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
 import { buttonVariants } from '@/components/ui/button'
 import { Logo } from '@/components/logo'
 import { cn } from '@/lib/utils'
+
+const HOLIDAY_POPUP_SESSION_KEY = 'flingra-holiday-wishes-seen'
+
+function shouldShowHolidayPopup() {
+  const now = new Date()
+  const isHolidayPeriod =
+    (now.getMonth() === 11 && now.getDate() >= 20) ||
+    (now.getMonth() === 0 && now.getDate() <= 7)
+  if (!isHolidayPeriod) return false
+
+  try {
+    return sessionStorage.getItem(HOLIDAY_POPUP_SESSION_KEY) !== 'true'
+  } catch {
+    return true
+  }
+}
 
 function AvatarCluster() {
   return (
@@ -65,8 +93,56 @@ function MobileAvatarCluster() {
 }
 
 export function LandingPage() {
+  const [holidayPopupOpen, setHolidayPopupOpen] = useState(shouldShowHolidayPopup)
+  const now = new Date()
+  const holidayYear = now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear()
+
+  function closeHolidayPopup() {
+    setHolidayPopupOpen(false)
+    try {
+      sessionStorage.setItem(HOLIDAY_POPUP_SESSION_KEY, 'true')
+    } catch {
+      // The popup still closes when browser storage is unavailable.
+    }
+  }
+
   return (
-    <section className="relative flex h-full items-center justify-center overflow-hidden bg-[#fffaf7] px-5 text-ink-900 sm:px-8 lg:px-12">
+    <>
+      <Dialog
+        open={holidayPopupOpen}
+        onClose={closeHolidayPopup}
+        title="Season's greetings!"
+        description="Merry Christmas and Happy New Year from Flingra."
+        className="max-w-lg"
+      >
+        <div className="relative overflow-hidden rounded-3xl border border-primary-100 bg-gradient-to-br from-primary-50 via-white to-amber-50 p-6 text-center">
+          <span className="absolute -left-8 -top-8 size-24 rounded-full bg-primary-200/35 blur-2xl" aria-hidden="true" />
+          <span className="absolute -bottom-10 -right-8 size-28 rounded-full bg-amber-200/45 blur-2xl" aria-hidden="true" />
+          <div className="relative">
+            <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-white text-primary-500 shadow-soft">
+              <Gift className="size-8" aria-hidden="true" />
+            </div>
+            <div className="mt-4 flex items-center justify-center gap-2 text-primary-500" aria-hidden="true">
+              <Sparkles className="size-5" />
+              <PartyPopper className="size-6" />
+              <Sparkles className="size-5" />
+            </div>
+            <h3 className="mt-4 text-2xl font-extrabold tracking-tight text-ink-900">
+              Merry Christmas & Happy New Year {holidayYear}!
+            </h3>
+            <p className="mx-auto mt-3 max-w-sm text-sm leading-relaxed text-ink-600">
+              May this season bring you joy, meaningful connections, and a bright new year filled with
+              beautiful moments.
+            </p>
+            <p className="mt-4 text-xs font-semibold text-primary-700">With love, the Flingra team</p>
+          </div>
+        </div>
+        <Button type="button" className="mt-5 w-full" onClick={closeHolidayPopup}>
+          Continue to Flingra
+        </Button>
+      </Dialog>
+
+      <section className="relative flex h-full items-center justify-center overflow-hidden bg-[#fffaf7] px-5 text-ink-900 sm:px-8 lg:px-12">
       <span
         className="pointer-events-none absolute -left-32 top-[-18%] size-96 rounded-full bg-primary-200/45 blur-3xl"
         aria-hidden="true"
@@ -125,6 +201,7 @@ export function LandingPage() {
           <AvatarCluster />
         </div>
       </div>
-    </section>
+      </section>
+    </>
   )
 }
