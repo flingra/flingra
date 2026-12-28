@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import re
 import uuid
 from dataclasses import dataclass
@@ -84,6 +85,10 @@ LOCATIONS = (
     ("FCT", "Wuse, Abuja", 9.076, 7.493, ("Garki, Abuja", 9.039, 7.496)),
 )
 
+ABUJA_CENTER_LATITUDE = 9.0765
+ABUJA_CENTER_LONGITUDE = 7.3986
+ABUJA_MIN_RADIUS_KM = 2.0
+
 
 @dataclass(frozen=True)
 class DemoProfile:
@@ -148,8 +153,72 @@ def build_demo_profiles(cohort_id: str, today: date | None = None) -> list[DemoP
     return profiles
 
 
-def seed_demo_profiles(db: Session, settings: Settings, cohort_id: str) -> int:
-    profiles = build_demo_profiles(cohort_id)
+def build_abuja_demo_profiles(
+    cohort_id: str,
+    count: int = 50,
+    today: date | None = None,
+) -> list[DemoProfile]:
+    if not COHORT_PATTERN.fullmatch(cohort_id):
+        raise ValueError("Cohort IDs must use lowercase letters, digits, or hyphens.")
+    if not 1 <= count <= 500:
+        raise ValueError("Abuja demo profile count must be between 1 and 500.")
+
+    reference_date = today or date.today()
+    profiles = []
+    for sequence in range(1, count + 1):
+        age = 22 + (sequence * 7 % 29)
+        lower_age = (age // 5) * 5
+        interests = tuple(INTERESTS[(sequence + offset * 3) % len(INTERESTS)] for offset in range(3))
+        angle = math.radians(sequence * 137.508)
+        radius_km = ABUJA_MIN_RADIUS_KM + ((sequence * 7) % 14)
+        latitude = ABUJA_CENTER_LATITUDE + (
+            radius_km * math.cos(angle) / 111.32
+        )
+        longitude = ABUJA_CENTER_LONGITUDE + (
+            radius_km * math.sin(angle)
+            / (111.32 * math.cos(math.radians(ABUJA_CENTER_LATITUDE)))
+        )
+        profiles.append(
+            DemoProfile(
+                sequence=sequence,
+                account_id=uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"flingra-demo:{cohort_id}:{sequence}",
+                ).hex,
+                email=f"discover-{cohort_id}-{sequence:02d}@example.test",
+                display_name=f"Demo Member {sequence:02d}",
+                birth_date=_birth_date(age, reference_date),
+                identity="woman" if sequence % 2 else "man",
+                state="FCT",
+                area="Abuja, FCT",
+                latitude=round(latitude, 6),
+                longitude=round(longitude, 6),
+                age_range=f"{lower_age}–{lower_age + 5}",
+                interests=interests,
+            )
+        )
+    return profiles
+
+
+def _build_profiles(location: str, cohort_id: str, count: int, today: date | None = None) -> list[DemoProfile]:
+    if location == "abuja":
+        return build_abuja_demo_profiles(cohort_id, count=count, today=today)
+    if location == "nigeria":
+        if count != 50:
+            raise ValueError("The Nigeria demo cohort always contains 50 profiles.")
+        return build_demo_profiles(cohort_id, today=today)
+    raise ValueError("Location must be either 'nigeria' or 'abuja'.")
+
+
+def seed_demo_profiles(
+    db: Session,
+    settings: Settings,
+    cohort_id: str,
+    *,
+    location: str = "nigeria",
+    count: int = 50,
+) -> int:
+    profiles = _build_profiles(location, cohort_id, count)
     existing_count = db.execute(
         text("SELECT COUNT(*) FROM profiles WHERE demo_cohort_id = :cohort_id"),
         {"cohort_id": cohort_id},
@@ -229,8 +298,14 @@ def seed_demo_profiles(db: Session, settings: Settings, cohort_id: str) -> int:
     return len(profiles)
 
 
-def refresh_demo_profile_interests(db: Session, cohort_id: str) -> int:
-    profiles = build_demo_profiles(cohort_id)
+def refresh_demo_profile_interests(
+    db: Session,
+    cohort_id: str,
+    *,
+    location: str = "nigeria",
+    count: int = 50,
+) -> int:
+    profiles = _build_profiles(location, cohort_id, count)
     expected_account_ids = {profile.account_id for profile in profiles}
     existing_account_ids = set(
         db.execute(
@@ -267,6 +342,18 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--cohort", default="discover-nigeria-50")
     parser.add_argument(
+        "--location",
+        choices=("nigeria", "abuja"),
+        default="nigeria",
+        help="Build the national cohort or a cohort scattered around Abuja.",
+    )
+    parser.add_argument(
+        "--count",
+        type=int,
+        default=50,
+        help="Number of Abuja profiles; the Nigeria cohort is fixed at 50.",
+    )
+    parser.add_argument(
         "--apply",
         action="store_true",
         help="Write the cohort to the configured MySQL database; preview is the default.",
@@ -282,13 +369,16 @@ def main(argv: list[str] | None = None) -> None:
         help="Update interests on an existing complete demo cohort.",
     )
     arguments = parser.parse_args(argv)
-    profiles = build_demo_profiles(arguments.cohort)
+    try:
+        profiles = _build_profiles(arguments.location, arguments.cohort, arguments.count)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if not arguments.apply:
         if arguments.refresh_interests:
             raise SystemExit("--refresh-interests requires --apply.")
         print(
-            f"Dry run: {len(profiles)} synthetic profiles across "
-            f"{len({profile.state for profile in profiles})} Nigerian states/FCT. "
+            f"Dry run: {len(profiles)} synthetic profiles "
+            f"{'around Abuja, FCT' if arguments.location == 'abuja' else 'across all Nigerian states/FCT'}. "
             "No database connection was opened."
         )
         return
@@ -304,7 +394,12 @@ def main(argv: list[str] | None = None) -> None:
 
     if arguments.refresh_interests:
         with Session(engine) as db, db.begin():
-            refreshed_count = refresh_demo_profile_interests(db, arguments.cohort)
+            refreshed_count = refresh_demo_profile_interests(
+                db,
+                arguments.cohort,
+                location=arguments.location,
+                count=arguments.count,
+            )
         print(
             f"Refreshed interests for {refreshed_count} demo profiles "
             f"in cohort {arguments.cohort!r}."
@@ -312,7 +407,13 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     with Session(engine) as db, db.begin():
-        created_count = seed_demo_profiles(db, settings, arguments.cohort)
+        created_count = seed_demo_profiles(
+            db,
+            settings,
+            arguments.cohort,
+            location=arguments.location,
+            count=arguments.count,
+        )
     if created_count:
         print(f"Seeded {created_count} demo profiles in cohort {arguments.cohort!r}.")
     else:

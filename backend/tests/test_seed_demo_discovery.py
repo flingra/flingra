@@ -9,6 +9,7 @@ from app.dependencies import db_session
 from app import seed_demo_discovery
 from app.seed_demo_discovery import (
     INTERESTS,
+    build_abuja_demo_profiles,
     build_demo_profiles,
     refresh_demo_profile_interests,
     seed_demo_profiles,
@@ -43,6 +44,33 @@ def test_demo_cohort_ids_are_validated_and_profiles_are_deterministic() -> None:
         assert "Cohort IDs" in str(exc)
     else:
         raise AssertionError("Invalid cohort ID should fail.")
+
+
+def test_abuja_cohort_is_deterministic_and_scattered() -> None:
+    first = build_abuja_demo_profiles(
+        "discover-abuja-50",
+        count=50,
+        today=date(2026, 11, 24),
+    )
+    second = build_abuja_demo_profiles(
+        "discover-abuja-50",
+        count=50,
+        today=date(2026, 11, 24),
+    )
+
+    assert len(first) == 50
+    assert [profile.account_id for profile in first] == [
+        profile.account_id for profile in second
+    ]
+    assert all(profile.state == "FCT" for profile in first)
+    assert all(profile.area == "Abuja, FCT" for profile in first)
+    assert len({(profile.latitude, profile.longitude) for profile in first}) == 50
+    assert max(profile.latitude for profile in first) - min(
+        profile.latitude for profile in first
+    ) > 0.1
+    assert max(profile.longitude for profile in first) - min(
+        profile.longitude for profile in first
+    ) > 0.1
 
 
 def test_seed_demo_profiles_creates_test_records_and_is_idempotent(api_client, monkeypatch) -> None:
@@ -121,3 +149,9 @@ def test_seed_command_defaults_to_dry_run_without_database_access(monkeypatch, c
     output = capsys.readouterr().out
     assert "Dry run: 50 synthetic profiles" in output
     assert "No database connection was opened." in output
+
+    seed_demo_discovery.main(
+        ["--location", "abuja", "--count", "5", "--cohort", "discover-abuja-5"]
+    )
+    output = capsys.readouterr().out
+    assert "Dry run: 5 synthetic profiles around Abuja, FCT" in output

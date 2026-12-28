@@ -618,6 +618,14 @@ FLINGRA_DEMO_PROFILES_ENABLED=true python -m app.seed_demo_discovery \
   --apply --confirm-private-database
 ```
 
+To add a separate 50-profile cohort scattered around Abuja:
+
+```sh
+FLINGRA_DEMO_PROFILES_ENABLED=true python -m app.seed_demo_discovery \
+  --location abuja --count 50 --cohort discover-abuja-50 \
+  --apply --confirm-private-database
+```
+
 Apply migrations before seeding. To display the cohort, set
 `FLINGRA_DEMO_PROFILES_ENABLED=true` on the private API environment as well.
 The default is off, so demo profiles are hidden from Discover and profile
@@ -625,6 +633,15 @@ details when the flag is disabled. Demo profiles have no photos or videos yet
 and use the app's initials fallback; add only media with appropriate usage
 rights and model releases. Do not enable this flag on an environment serving
 real users.
+
+For map testing, enable the Abuja cohort's map visibility in the private
+database:
+
+```sql
+UPDATE profiles
+SET show_on_map = TRUE
+WHERE demo_cohort_id = 'discover-abuja-50';
+```
 
 The demo cohort covers every interest offered by Discover. To update interests
 on a cohort that was seeded by an earlier version, run this guarded command in
