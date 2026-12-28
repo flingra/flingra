@@ -57,7 +57,6 @@ import type {
 import {
   getApproximateArea,
   getCurrentLocation,
-  getPrefetchedCurrentLocation,
   searchLocations,
   type CurrentLocation,
   type LocationSearchResult,
@@ -578,19 +577,9 @@ export function DiscoverPage() {
         share.sharing),
   )
 
-  /* ---- saved or explicitly prepared location, with GPS as a last resort ---- */
+  /* ---- always start Discovery with a fresh current-location request ---- */
 
   useEffect(() => {
-    const preparedLocation = getPrefetchedCurrentLocation()
-    if (preparedLocation) {
-      setUserLocation(preparedLocation)
-      resetPaging()
-      return
-    }
-
-    const savedArea = ownProfile?.area.trim()
-    if (!ownProfile || savedMapCenter || (savedArea && savedArea.toLowerCase() !== 'nearby')) return
-
     let active = true
     setCurrentLocationMessage('Requesting your current location…')
     initialLocationRequest.current ??= getCurrentLocation()
@@ -610,7 +599,7 @@ export function DiscoverPage() {
     return () => {
       active = false
     }
-  }, [ownProfile?.area, ownProfile?.latitude, ownProfile?.longitude, savedMapCenter])
+  }, [])
 
   useEffect(() => {
     setMapRenderStatus('loading')
