@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import mapboxgl from 'mapbox-gl'
 import { Map as MapboxMap, Marker, NavigationControl, useMap } from 'react-map-gl/mapbox'
 import { Avatar } from '@/components/ui/avatar'
 import type { NearbyMapProfile } from '@/lib/api/types'
 import type { ErrorEvent, MapEvent } from 'mapbox-gl'
 import { DISCOVERY_MAP_ZOOM, geoPosition, LAGOS_CENTER } from './map-utils'
 import { usePrefetchProfile } from '../hooks/use-prefetch-profile'
+
+mapboxgl.config.EVENTS_URL = null
 
 const MAPBOX_ACCESS_TOKEN = (import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined)?.trim()
 
