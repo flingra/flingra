@@ -4,6 +4,7 @@ import { BrowserRouter, useLocation } from 'react-router-dom'
 import { ToastProvider } from '@/components/ui/toast'
 import { AppErrorBoundary } from './error-boundary'
 import { SessionRevocationListener } from '@/components/session-revocation-listener'
+import { NetworkStatusMonitor } from '@/components/layout/network-status-monitor'
 
 function RouteErrorBoundary({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -27,6 +28,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
         <ToastProvider>
           <BrowserRouter>
             <SessionRevocationListener />
+            <NetworkStatusMonitor />
             <RouteErrorBoundary>{children}</RouteErrorBoundary>
           </BrowserRouter>
         </ToastProvider>

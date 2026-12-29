@@ -530,6 +530,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
 
     delivered_codes: list[str] = []
     settings = Settings(
+        _env_file=None,
         database_url="sqlite://",
         session_cookie_secure=False,
         rate_limiting_enabled=False,

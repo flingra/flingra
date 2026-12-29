@@ -65,7 +65,10 @@ def mock_provider_responses(
 
 def test_location_search_returns_nominatim_results_without_maps_key(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(nominatim_user_agent="Flingra geocoder (geo@example.test)")
+    client.app.state.settings = Settings(
+        _env_file=None,
+        nominatim_user_agent="Flingra geocoder (geo@example.test)",
+    )
     response = httpx.Response(
         200,
         json=[
@@ -113,7 +116,7 @@ def test_location_search_returns_nominatim_results_without_maps_key(api_client, 
 
 def test_location_search_uses_mapbox_when_configured(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    client.app.state.settings = Settings(_env_file=None, mapbox_geocoding_token="test-mapbox-token")
     response = httpx.Response(
         200,
         json={
@@ -164,7 +167,7 @@ def test_location_search_uses_mapbox_when_configured(api_client, monkeypatch) ->
 
 def test_location_search_falls_back_when_mapbox_rejects_token(api_client, monkeypatch, caplog) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    client.app.state.settings = Settings(_env_file=None, mapbox_geocoding_token="test-mapbox-token")
     responses = [
         httpx.Response(401, request=httpx.Request("GET", location.MAPBOX_FORWARD_URL)),
         httpx.Response(
@@ -196,7 +199,7 @@ def test_location_search_falls_back_when_mapbox_rejects_token(api_client, monkey
 
 def test_location_search_falls_back_when_mapbox_is_unavailable(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    client.app.state.settings = Settings(_env_file=None, mapbox_geocoding_token="test-mapbox-token")
     responses = [
         httpx.Response(503, request=httpx.Request("GET", location.MAPBOX_FORWARD_URL)),
         httpx.Response(
@@ -387,7 +390,7 @@ def test_location_search_falls_back_after_invalid_provider_payload(api_client, m
             request=httpx.Request("GET", location.PHOTON_SEARCH_URL),
         ),
     ]
-    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    client.app.state.settings = Settings(_env_file=None, mapbox_geocoding_token="test-mapbox-token")
     requests = mock_provider_responses(client, monkeypatch, responses)
 
     result = client.get("/location/search", params={"q": "Lekki invalid payload fallback"})
@@ -403,7 +406,7 @@ def test_location_search_falls_back_after_invalid_provider_payload(api_client, m
 
 def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(opencage_api_key="test-key")
+    client.app.state.settings = Settings(_env_file=None, opencage_api_key="test-key")
     response = httpx.Response(
         200,
         json={
@@ -432,7 +435,7 @@ def test_reverse_geocode_uses_configured_opencage_key(api_client, monkeypatch) -
 
 def test_reverse_geocode_uses_mapbox_when_configured(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(mapbox_geocoding_token="test-mapbox-token")
+    client.app.state.settings = Settings(_env_file=None, mapbox_geocoding_token="test-mapbox-token")
     response = httpx.Response(
         200,
         json={
@@ -470,7 +473,7 @@ def test_reverse_geocode_uses_mapbox_when_configured(api_client, monkeypatch) ->
 
 def test_reverse_geocode_falls_back_to_nominatim(api_client, monkeypatch) -> None:
     client = authenticated_location_client(api_client)
-    client.app.state.settings = Settings(opencage_api_key="test-key")
+    client.app.state.settings = Settings(_env_file=None, opencage_api_key="test-key")
     responses = [
         httpx.Response(503, request=httpx.Request("GET", location.OPENCAGE_REVERSE_URL)),
         httpx.Response(
