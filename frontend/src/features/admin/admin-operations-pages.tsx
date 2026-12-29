@@ -3,14 +3,14 @@ import type { FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { IAgoraRTCClient, IRemoteAudioTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng'
 import {
-  ClipboardCheck, Gift, HeartHandshake, KeyRound, LockKeyhole, Newspaper, Phone, Radio, ScrollText,
+  ClipboardCheck, CreditCard, Gift, HeartHandshake, KeyRound, LockKeyhole, Newspaper, Phone, Radio, ScrollText,
   Search, ShieldAlert, UserRound, Users, Wallet, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminPayout, type AdminPrivacyRequest, type AdminSafetyReport, type AdminUser, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet } from '@/lib/api/admin'
+import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminPayout, type AdminPrivacyRequest, type AdminSafetyReport, type AdminUser, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletTopUpIssue } from '@/lib/api/admin'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import {
   Async, Badge, CopyButton, EmptyState, Field, PageHeader, Panel, Segmented, Select, StatusBadge, Table, Td,
@@ -701,6 +701,116 @@ export function AdminSecurityPage() {
 
 /* -------------------------------------------------------- Wallet adjustments */
 
+export function AdminWalletTopUpIssuesPage() {
+  const [items, setItems] = useState<AdminWalletTopUpIssue[]>([])
+  const [reasons, setReasons] = useState<Record<string, string>>({})
+  const [busyReference, setBusyReference] = useState<string | null>(null)
+  const reconciliationInProgress = useRef(false)
+  const { clear, notify, fail, banner } = useFeedback()
+  const { confirm, dialog } = useConfirm()
+
+  async function load() {
+    try {
+      clear()
+      setItems((await adminApi.walletTopUpIssues()).items)
+    } catch (e) {
+      fail(e, 'Unable to load wallet top-up issues.')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function reconcile(issue: AdminWalletTopUpIssue) {
+    if (reconciliationInProgress.current) return
+    const reason = reasons[issue.reference]?.trim()
+    if (!reason || reason.length < 10) {
+      fail(null, 'Enter a resolution reason of at least 10 characters.')
+      return
+    }
+    reconciliationInProgress.current = true
+    try {
+      const approved = await confirm({
+        title: `Credit ${formatNaira(issue.amountKobo / 100)}?`,
+        description: (
+          <>
+            This credits the member with the wallet top-up’s requested amount, not the differing amount Paystack reported.
+            First confirm the successful charge and its reference directly in Paystack. Reference: <span className="font-mono">{issue.reference}</span>
+          </>
+        ),
+        confirmLabel: 'Credit requested amount',
+        tone: 'default',
+      })
+      if (!approved) return
+      setBusyReference(issue.reference)
+      const result = await adminApi.reconcileWalletTopUp(issue.reference, reason)
+      notify(`Top-up reconciled. New wallet balance: ${formatNaira(result.balanceKobo / 100)}.`)
+      setReasons((current) => ({ ...current, [issue.reference]: '' }))
+      await load()
+    } catch (e) {
+      fail(e, 'Unable to reconcile this wallet top-up.')
+    } finally {
+      setBusyReference(null)
+      reconciliationInProgress.current = false
+    }
+  }
+
+  return (
+    <section className="space-y-6">
+      <PageHeader
+        title="Wallet top-up issues"
+        description="Successful Paystack charges whose details did not match the requested wallet top-up. Verify the charge in Paystack before reconciling."
+      />
+      {banner}
+      <div className="space-y-3">
+        {items.length ? items.map((issue) => (
+          <Panel key={issue.reference}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-semibold text-ink-900">{issue.displayName || issue.email || issue.accountId}</h2>
+                <p className="mt-1 text-sm text-ink-500">
+                  Requested {formatNaira(issue.amountKobo / 100)} {issue.currency} · {formatDate(issue.createdAt)}
+                </p>
+                <p className="mt-1 text-sm text-ink-600">
+                  Paystack reported {issue.providerAmountKobo == null ? 'an unknown amount' : formatNaira(Number(issue.providerAmountKobo) / 100)}
+                  {issue.providerCurrency ? ` ${issue.providerCurrency}` : ''}.
+                  {` Mismatch: ${issue.mismatches.map(humanize).join(', ') || 'verification details'}.`}
+                </p>
+                <p className="mt-1 break-all font-mono text-xs text-ink-500">
+                  Payment reference: {issue.reference}
+                  {issue.providerReference && issue.providerReference !== issue.reference
+                    ? ` · Paystack reference: ${issue.providerReference}`
+                    : ''}
+                </p>
+                <p className="mt-1 break-all text-xs text-ink-400">Member account: {issue.accountId}</p>
+              </div>
+              <Badge tone="warning">Needs review</Badge>
+            </div>
+            <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+              <Field label="Resolution reason" hint="Saved with the admin audit event; explain the Paystack verification.">
+                <Input
+                  value={reasons[issue.reference] ?? ''}
+                  onChange={(event) => setReasons((current) => ({ ...current, [issue.reference]: event.target.value }))}
+                  maxLength={500}
+                  required
+                />
+              </Field>
+              <Button
+                variant="accent"
+                loading={busyReference === issue.reference}
+                disabled={busyReference !== null || (reasons[issue.reference]?.trim().length ?? 0) < 10}
+                onClick={() => void reconcile(issue)}
+              >
+                Credit requested amount
+              </Button>
+            </div>
+          </Panel>
+        )) : <Panel>No unresolved Paystack top-up issues.</Panel>}
+      </div>
+      {dialog}
+    </section>
+  )
+}
+
 export function AdminWalletAdjustmentsPage() {
   const [accountId, setAccountId] = useState('')
   const [amount, setAmount] = useState('')
@@ -789,6 +899,7 @@ const ATTENTION: Stat[] = [
   { key: 'openSafetyReports', label: 'Open safety reports', icon: ShieldAlert, to: '/admin/safety-reports', roles: SAFETY },
   { key: 'openSafetyReviews', label: 'Open safety reviews', icon: ClipboardCheck, to: '/admin/safety-reviews', roles: SAFETY },
   { key: 'disputedMeetupPayments', label: 'Disputed meetup payments', icon: HeartHandshake, to: '/admin/meetup-disputes', roles: SUPER },
+  { key: 'walletTopUpIssues', label: 'Wallet top-up issues', icon: CreditCard, to: '/admin/wallet-top-up-issues', roles: SUPER },
   { key: 'pendingPayouts', label: 'Pending payouts', icon: Wallet, to: '/admin/payouts', roles: SUPER },
   { key: 'failedPrivacyRequests', label: 'Failed privacy requests', icon: LockKeyhole, to: '/admin/privacy-requests', roles: SUPER },
   { key: 'lockedAdminAccounts', label: 'Locked admin accounts', icon: KeyRound, to: '/admin/admins', roles: SUPER },

@@ -154,6 +154,21 @@ export interface AdminPayout {
   updatedAt: string
 }
 
+export interface AdminWalletTopUpIssue {
+  reference: string
+  accountId: string
+  email: string | null
+  displayName: string | null
+  amountKobo: number
+  currency: string
+  status: string
+  mismatches: string[]
+  providerAmountKobo: number | string | null
+  providerCurrency: string | null
+  providerReference: string | null
+  createdAt: string
+}
+
 export interface AdminAuditEvent {
   id: string
   eventType: string
@@ -289,6 +304,13 @@ export const adminApi = {
     adminRequest(`/admin/privacy/requests/${requestId}/retry`, { method: 'POST' }),
   payouts: (status = '') =>
     adminRequest<{ items: AdminPayout[]; nextOffset: number | null }>(`/admin/payouts${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  walletTopUpIssues: () =>
+    adminRequest<{ items: AdminWalletTopUpIssue[]; nextOffset: number | null }>('/admin/wallet-top-up-issues'),
+  reconcileWalletTopUp: (reference: string, reason: string) =>
+    adminRequest<{ accountId: string; balanceKobo: number; status: string }>(
+      `/admin/wallet-top-up-issues/${encodeURIComponent(reference)}/reconcile`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    ),
   giftCatalog: () =>
     adminRequest<{ items: Array<{ id: string; name: string; emoji: string; priceKobo: number; active: boolean }> }>('/admin/gift-catalog'),
   createGift: (body: { id: string; name: string; emoji: string; priceKobo: number }) =>

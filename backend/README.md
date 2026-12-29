@@ -773,9 +773,11 @@ The payout admin surface is read-only to avoid duplicate provider transfers.
 The admin frontend exposes member account and wallet history, safety reports,
 privacy request retries, payout inspection, content and stream moderation,
 subscription and gift catalog controls, wallet adjustments, and platform audit
-search. Super admins can inspect and remove private member media; media access
-and removal are audit logged. Safety admins can monitor live media and send
-warnings or end streams.
+search. Super admins can review successful Paystack charges that did not match
+their wallet top-up and, after checking the provider transaction, credit the
+requested amount through an audited, one-time reconciliation. Super admins can
+also inspect and remove private member media; media access and removal are audit
+logged. Safety admins can monitor live media and send warnings or end streams.
 User-facing product flows are wired to the backend; external provider settings
 and deployment configuration remain environment-specific.
 

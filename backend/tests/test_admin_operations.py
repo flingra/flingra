@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -138,6 +139,112 @@ def test_admin_revoke_sessions_invalidates_active_member_session(api_client) -> 
     assert client.get("/auth/session").json() is None
 
 
+def test_super_admin_can_review_and_reconcile_mismatched_wallet_top_up_once(api_client) -> None:
+    client, _ = api_client
+    seed_admin(client)
+    account_id = seed_user(client)
+    reference = "flingra_mismatched_payment"
+    intent_id = uuid.uuid4().hex
+    details = {
+        "reference": reference,
+        "mismatches": ["amount"],
+        "expectedAmountKobo": 75000,
+        "providerAmountKobo": 74900,
+        "expectedCurrency": "NGN",
+        "providerCurrency": "NGN",
+        "providerReference": reference,
+    }
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO wallet_payment_intents (
+                    id, account_id, reference, amount_kobo, currency, status,
+                    verification_details
+                )
+                VALUES (:id, :account_id, :reference, 75000, 'NGN', 'pending', NULL)
+                """
+            ),
+            {
+                "id": intent_id,
+                "account_id": account_id,
+                "reference": reference,
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO platform_audit_events (
+                    id, event_type, actor_type, actor_id, subject_account_id, outcome,
+                    request_id, metadata
+                )
+                VALUES (
+                    :id, 'wallet.top_up_verification_mismatch', 'system', NULL,
+                    :account_id, 'failure', :request_id, :metadata
+                )
+                """
+            ),
+            {
+                "id": uuid.uuid4().hex,
+                "account_id": account_id,
+                "request_id": uuid.uuid4().hex,
+                "metadata": json.dumps(details),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    queue = client.get("/admin/wallet-top-up-issues")
+    assert queue.status_code == 200
+    assert queue.json()["items"][0]["reference"] == reference
+    assert queue.json()["items"][0]["amountKobo"] == 75000
+    assert queue.json()["items"][0]["providerAmountKobo"] == 74900
+
+    headers = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    resolved = client.post(
+        f"/admin/wallet-top-up-issues/{reference}/reconcile",
+        headers=headers,
+        json={"reason": "Verified successful charge in Paystack dashboard"},
+    )
+    assert resolved.status_code == 200, resolved.json()
+    assert resolved.json()["balanceKobo"] == 75000
+    assert client.get("/admin/wallet-top-up-issues").json()["items"] == []
+
+    repeated = client.post(
+        f"/admin/wallet-top-up-issues/{reference}/reconcile",
+        headers=headers,
+        json={"reason": "Verified successful charge in Paystack dashboard"},
+    )
+    assert repeated.status_code == 409
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": account_id},
+        ).scalar_one() == 75000
+        assert db.execute(
+            text("SELECT COUNT(*) FROM wallet_transactions WHERE account_id = :id"),
+            {"id": account_id},
+        ).scalar_one() == 1
+        assert client.get("/admin/dashboard").json()["walletTopUpIssues"] == 0
+        assert db.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM platform_audit_events
+                WHERE event_type = 'admin.wallet.top_up_reconciled'
+                  AND subject_account_id = :id
+                """
+            ),
+            {"id": account_id},
+        ).scalar_one() == 1
+    finally:
+        generator.close()
+
+
 def test_reviewer_cannot_suspend_member(api_client) -> None:
     client, _ = api_client
     seed_admin(client, "reviewer")
@@ -148,6 +255,16 @@ def test_reviewer_cannot_suspend_member(api_client) -> None:
         headers={"X-CSRF-Token": client.cookies["flingra_admin_csrf"]},
         json={"status": "banned", "reason": "Policy violation"},
     )
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ADMIN_FORBIDDEN"
+
+
+def test_non_super_admin_cannot_view_wallet_top_up_issues(api_client) -> None:
+    client, _ = api_client
+    seed_admin(client, "admin")
+
+    response = client.get("/admin/wallet-top-up-issues")
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "ADMIN_FORBIDDEN"
@@ -296,6 +413,7 @@ def test_call_credit_adjustments_and_dashboard_summary(api_client) -> None:
     assert len(dashboard.json()["memberSignupsByDay"]) == 30
     assert sum(day["count"] for day in dashboard.json()["memberSignupsByDay"]) == 1
     assert dashboard.json()["walletFundingLast30DaysKobo"] == 0
+    assert dashboard.json()["walletTopUpIssues"] == 0
 
 
 def test_member_details_and_wallet_history_are_readable_and_audited(api_client) -> None:

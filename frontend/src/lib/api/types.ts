@@ -239,7 +239,7 @@ export interface WalletTransaction {
   type: WalletTransactionType
   amountNaira: number
   description: string
-  status: 'completed' | 'pending'
+  status: 'completed' | 'pending' | 'needs_review'
   createdAt: string
 }
 

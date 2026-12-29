@@ -47,6 +47,7 @@ const NAV: NavGroup[] = [
     label: 'Finance',
     items: [
       { to: '/admin/payouts', label: 'Payouts', icon: Wallet, roles: SUPER },
+      { to: '/admin/wallet-top-up-issues', label: 'Top-up issues', icon: CreditCard, roles: SUPER },
       { to: '/admin/wallet-adjustments', label: 'Wallet adjustments', icon: ArrowLeftRight, roles: SUPER },
       { to: '/admin/coin-pricing', label: 'Coin pricing', icon: Coins, roles: SUPER },
       { to: '/admin/subscriptions', label: 'Subscriptions', icon: CreditCard, roles: SUPER },

@@ -260,7 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await redis_client.ping()
             except RedisError as exc:
                 raise ServiceUnavailable("Rate-limit storage is unavailable.") from exc
-        return {"status": "ready"}
+        return {"status": "ready and running"}
 
     return application
 

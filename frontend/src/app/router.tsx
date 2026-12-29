@@ -66,6 +66,7 @@ const AdminSecurityPage = lazyPage(() => import('@/features/admin/admin-operatio
 const AdminSubscriptionsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminSubscriptionsPage')
 const AdminUsersPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminUsersPage')
 const AdminWalletAdjustmentsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletAdjustmentsPage')
+const AdminWalletTopUpIssuesPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletTopUpIssuesPage')
 
 export function AppRouter() {
   return (
@@ -309,6 +310,7 @@ export function AppRouter() {
           <Route path="admin/privacy-requests" element={<AdminPrivacyRequestsPage />} />
           <Route path="admin/payouts" element={<AdminPayoutsPage />} />
           <Route path="admin/wallet-adjustments" element={<AdminWalletAdjustmentsPage />} />
+          <Route path="admin/wallet-top-up-issues" element={<AdminWalletTopUpIssuesPage />} />
           <Route path="admin/gifts" element={<AdminGiftCatalogPage />} />
           <Route path="admin/subscriptions" element={<AdminSubscriptionsPage />} />
           <Route path="admin/live-streams" element={<AdminLiveStreamsPage />} />
