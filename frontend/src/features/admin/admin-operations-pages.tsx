@@ -3,14 +3,14 @@ import type { FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import type { IAgoraRTCClient, IRemoteAudioTrack, IRemoteVideoTrack } from 'agora-rtc-sdk-ng'
 import {
-  ClipboardCheck, CreditCard, Gift, HeartHandshake, KeyRound, LockKeyhole, Newspaper, Phone, Radio, ScrollText,
+  ClipboardCheck, CreditCard, Eye, Gift, HeartHandshake, KeyRound, LockKeyhole, Newspaper, Phone, Radio, ScrollText,
   Search, ShieldAlert, UserRound, Users, Wallet, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminPayout, type AdminPrivacyRequest, type AdminSafetyReport, type AdminUser, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletTopUpIssue } from '@/lib/api/admin'
+import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminPayout, type AdminPrivacyRequest, type AdminSafetyReport, type AdminUser, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpIssue } from '@/lib/api/admin'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import {
   Async, Badge, CopyButton, EmptyState, Field, PageHeader, Panel, Segmented, Select, StatusBadge, Table, Td,
@@ -27,6 +27,7 @@ const USER_STATUS_REASONS = {
 
 export function AdminUsersPage() {
   const role = useAdminStore((state) => state.session?.role)
+  const permissions = useAdminStore((state) => state.session?.permissions ?? [])
   const [users, setUsers] = useState<AdminUser[]>([])
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
@@ -40,6 +41,11 @@ export function AdminUsersPage() {
   const [mediaErrors, setMediaErrors] = useState<Record<string, string>>({})
   const [mediaReasons, setMediaReasons] = useState<Record<string, string>>({})
   const [pendingMediaRemoval, setPendingMediaRemoval] = useState<string | null>(null)
+  const [supportWorkspaceOpen, setSupportWorkspaceOpen] = useState(false)
+  const [supportAmount, setSupportAmount] = useState('')
+  const [supportReason, setSupportReason] = useState('')
+  const [supportBusy, setSupportBusy] = useState(false)
+  const supportActionInProgress = useRef(false)
   const detailsRequest = useRef(0)
   const { error, clear, notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
@@ -67,6 +73,9 @@ export function AdminUsersPage() {
     setMediaErrors({})
     setMediaReasons({})
     setPendingMediaRemoval(null)
+    setSupportWorkspaceOpen(false)
+    setSupportAmount('')
+    setSupportReason('')
     setDetailsLoading(true)
     try {
       const [details, walletResult, mediaResult] = await Promise.all([
@@ -91,6 +100,55 @@ export function AdminUsersPage() {
     detailsRequest.current += 1
     setSelectedUser(null)
     setDetailsLoading(false)
+    setSupportWorkspaceOpen(false)
+  }
+
+  async function submitSupportCredit(event: FormEvent) {
+    event.preventDefault()
+    if (!memberDetails || supportActionInProgress.current) return
+    const amountKobo = Math.round(Number(supportAmount) * 100)
+    const reason = supportReason.trim()
+    if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0 || reason.length < 10) {
+      setDetailsError('Enter a positive amount and a support reason of at least 10 characters.')
+      return
+    }
+    supportActionInProgress.current = true
+    setSupportBusy(true)
+    try {
+      const result = await adminApi.adjustWallet(memberDetails.accountId, amountKobo, reason)
+      setWallet((current) => current ? { ...current, walletBalanceKobo: result.balanceKobo } : current)
+      setSupportAmount('')
+      setSupportReason('')
+      setDetailsError(null)
+      notify(`Wallet credited. New balance: ${formatNaira(result.balanceKobo / 100)}.`)
+    } catch (e) {
+      setDetailsError(e instanceof Error ? e.message : 'Unable to credit this member wallet.')
+    } finally {
+      setSupportBusy(false)
+      supportActionInProgress.current = false
+    }
+  }
+
+  async function revokeMemberSessions() {
+    if (!memberDetails || supportActionInProgress.current) return
+    const approved = await confirm({
+      title: 'Revoke all member sessions?',
+      description: 'The member will be signed out on every device. This action is recorded under your admin identity.',
+      confirmLabel: 'Revoke sessions',
+      tone: 'danger',
+    })
+    if (!approved) return
+    supportActionInProgress.current = true
+    setSupportBusy(true)
+    try {
+      const result = await adminApi.revokeUserSessions(memberDetails.accountId)
+      notify(`Revoked ${result.revokedCount} member session${result.revokedCount === 1 ? '' : 's'}.`)
+    } catch (e) {
+      setDetailsError(e instanceof Error ? e.message : 'Unable to revoke member sessions.')
+    } finally {
+      setSupportBusy(false)
+      supportActionInProgress.current = false
+    }
   }
 
   async function removeUpload(item: AdminUserMedia) {
@@ -146,6 +204,31 @@ export function AdminUsersPage() {
     } catch (e) {
       fail(e, 'Unable to revoke member sessions.')
     }
+
+  }
+
+  async function toggleMonitoring(user: AdminUser) {
+    const enabled = !user.monitoringEnabled
+    const approved = await confirm({
+      title: `${enabled ? 'Monitor' : 'Stop monitoring'} ${user.displayName || user.email || user.accountId}?`,
+      description: enabled
+        ? 'The system will record API action metadata (method, route, result, and time) for review. Request bodies, messages, and uploaded content are not recorded.'
+        : 'New action metadata will no longer be recorded for this account.',
+      confirmLabel: enabled ? 'Start monitoring' : 'Stop monitoring',
+      tone: enabled ? 'danger' : 'default',
+    })
+    if (!approved) return
+    try {
+      await adminApi.setAccountMonitoring(
+        user.accountId,
+        enabled,
+        enabled ? 'Administrator started monitored account review' : 'Administrator ended monitored account review',
+      )
+      notify(enabled ? 'Account monitoring started.' : 'Account monitoring stopped.')
+      await load()
+    } catch (e) {
+      fail(e, 'Unable to update account monitoring.')
+    }
   }
 
   function submit(event: FormEvent) {
@@ -188,6 +271,9 @@ export function AdminUsersPage() {
                       {manageable && (active
                         ? <Button size="sm" variant="outline" onClick={() => void changeStatus(user, 'suspended')}>Suspend</Button>
                         : <Button size="sm" variant="accent" onClick={() => void changeStatus(user, 'active')}>Reactivate</Button>)}
+                      <Button size="sm" variant={user.monitoringEnabled ? 'destructive' : 'outline'} onClick={() => void toggleMonitoring(user)}>
+                        {user.monitoringEnabled ? 'Stop monitoring' : 'Monitor'}
+                      </Button>
                       {active && <Button size="sm" variant="destructive" onClick={() => void changeStatus(user, 'banned')}>Ban</Button>}
                     </div>
                   </Td>
@@ -200,14 +286,46 @@ export function AdminUsersPage() {
       <Dialog
         open={selectedUser !== null}
         onClose={closeDetails}
-        title={memberDetails?.displayName || selectedUser?.displayName || 'Member details'}
-        description="Account, profile, wallet history, and moderation context."
+        title={supportWorkspaceOpen ? 'Member support workspace' : memberDetails?.displayName || selectedUser?.displayName || 'Member details'}
+        description={supportWorkspaceOpen
+          ? 'Use audited admin actions to assist this member. This does not sign in as the member or expose their private messages.'
+          : 'Account, profile, wallet history, and moderation context.'}
         className="max-w-6xl"
       >
+        {supportWorkspaceOpen && memberDetails && (
+          <div className="space-y-5">
+            <div className="rounded-lg bg-ink-50 p-3 text-sm">
+              <p className="font-medium text-ink-900">{memberDetails.displayName || memberDetails.email || memberDetails.accountId}</p>
+              <p className="mt-1 break-all font-mono text-xs text-ink-500">{memberDetails.accountId}</p>
+            </div>
+            {permissions.includes('finance_manage') && (
+              <form className="space-y-3 rounded-xl border border-ink-100 p-4" onSubmit={(event) => void submitSupportCredit(event)}>
+                <h3 className="font-semibold text-ink-900">Wallet credit</h3>
+                <Field label="Amount (₦)"><Input type="number" min="0.01" step="0.01" value={supportAmount} onChange={(event) => setSupportAmount(event.target.value)} required /></Field>
+                <Field label="Support reason" hint="Saved with the wallet ledger and admin audit event."><Input value={supportReason} onChange={(event) => setSupportReason(event.target.value)} minLength={10} maxLength={500} required /></Field>
+                <Button type="submit" loading={supportBusy} disabled={supportBusy}>Credit wallet</Button>
+              </form>
+            )}
+            {permissions.includes('members') && (
+              <div className="rounded-xl border border-ink-100 p-4">
+                <h3 className="font-semibold text-ink-900">Account sessions</h3>
+                <p className="mt-1 text-sm text-ink-500">Sign the member out of every device if you need them to re-authenticate.</p>
+                <Button className="mt-3" variant="outline" loading={supportBusy} disabled={supportBusy} onClick={() => void revokeMemberSessions()}>Revoke all sessions</Button>
+              </div>
+            )}
+            {!permissions.includes('finance_manage') && !permissions.includes('members') && (
+              <p className="text-sm text-ink-500">Your permissions do not include support actions for this member.</p>
+            )}
+            <Button variant="outline" onClick={() => { setSupportWorkspaceOpen(false); setDetailsError(null) }}>Back to member details</Button>
+          </div>
+        )}
         {detailsLoading && <p className="text-sm text-ink-500">Loading member details…</p>}
         {detailsError && <p role="alert" className="text-sm text-danger">{detailsError}</p>}
-        {memberDetails && (
+        {!supportWorkspaceOpen && memberDetails && (
           <div className="space-y-6">
+            <div className="flex justify-end">
+              <Button variant="accent" onClick={() => setSupportWorkspaceOpen(true)}>Open support workspace</Button>
+            </div>
             <section>
               <h3 className="mb-3 text-sm font-semibold text-ink-900">Account and profile</h3>
               <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
@@ -344,6 +462,105 @@ export function AdminUsersPage() {
   )
 }
 
+/* --------------------------------------------------------- Monitored accounts */
+
+export function AdminMonitoredAccountsPage() {
+  const [items, setItems] = useState<AdminMonitoredAccount[]>([])
+  const [busyAccount, setBusyAccount] = useState<string | null>(null)
+  const inProgress = useRef(false)
+  const { clear, notify, fail, banner } = useFeedback()
+  const { confirm, dialog } = useConfirm()
+
+  async function load() {
+    try {
+      clear()
+      setItems((await adminApi.monitoredAccounts()).items)
+    } catch (e) {
+      fail(e, 'Unable to load monitored accounts.')
+    }
+  }
+
+  useEffect(() => { void load() }, [])
+
+  async function decide(item: AdminMonitoredAccount, status: 'suspended' | 'banned') {
+    if (inProgress.current) return
+    const approved = await confirm({
+      title: `${status === 'banned' ? 'Ban' : 'Suspend'} ${item.displayName || item.email || item.accountId}?`,
+      description: 'This account-level moderation action will be recorded under your admin identity.',
+      confirmLabel: status === 'banned' ? 'Ban account' : 'Suspend account',
+      tone: 'danger',
+    })
+    if (!approved) return
+    inProgress.current = true
+    setBusyAccount(item.accountId)
+    try {
+      await adminApi.setUserStatus(item.accountId, status, `${status === 'banned' ? 'Banned' : 'Suspended'} after monitored account review`)
+      notify(`Account ${status}.`)
+      await load()
+    } catch (e) {
+      fail(e, `Unable to ${status} account.`)
+    } finally {
+      setBusyAccount(null)
+      inProgress.current = false
+    }
+  }
+
+  async function stopMonitoring(item: AdminMonitoredAccount) {
+    if (inProgress.current) return
+    const approved = await confirm({
+      title: `Stop monitoring ${item.displayName || item.email || item.accountId}?`,
+      description: 'Future API action metadata will no longer be collected for this account.',
+      confirmLabel: 'Stop monitoring',
+    })
+    if (!approved) return
+    inProgress.current = true
+    setBusyAccount(item.accountId)
+    try {
+      await adminApi.setAccountMonitoring(item.accountId, false, 'Monitoring stopped after administrator review')
+      notify('Account monitoring stopped.')
+      await load()
+    } catch (e) {
+      fail(e, 'Unable to stop account monitoring.')
+    } finally {
+      setBusyAccount(null)
+      inProgress.current = false
+    }
+  }
+
+  return (
+    <section className="space-y-6">
+      <PageHeader title="Monitored accounts" description="Review action metadata, then take an account decision or stop monitoring. Request bodies and private content are never collected by this feature." />
+      {banner}
+      <div className="space-y-3">
+        {items.length ? items.map((item) => (
+          <Panel key={item.accountId}>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h2 className="font-semibold text-ink-900">{item.displayName || item.email || 'Member'}</h2>
+                <p className="mt-1 break-all font-mono text-xs text-ink-500">{item.accountId}</p>
+                {item.email && <p className="mt-1 text-sm text-ink-500">{item.email}</p>}
+                <p className="mt-2 text-sm text-ink-600">Reason: {item.reason}</p>
+                <p className="mt-1 text-xs text-ink-500">Monitoring since {formatDate(item.startedAt)}</p>
+                {item.lastAction ? (
+                  <p className="mt-3 rounded-lg bg-ink-50 p-3 font-mono text-xs text-ink-700">
+                    Last action: {item.lastAction.method || '—'} {item.lastAction.route || '—'} · HTTP {item.lastAction.statusCode ?? '—'} · {formatDate(item.lastActionAt)}
+                  </p>
+                ) : <p className="mt-3 text-xs text-ink-500">No monitored API actions recorded yet.</p>}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" loading={busyAccount === item.accountId} disabled={busyAccount !== null} onClick={() => void decide(item, 'suspended')}>Suspend</Button>
+                <Button variant="destructive" loading={busyAccount === item.accountId} disabled={busyAccount !== null} onClick={() => void decide(item, 'banned')}>Ban</Button>
+                <Button variant="outline" disabled={busyAccount !== null} onClick={() => void stopMonitoring(item)}>Stop monitoring</Button>
+              </div>
+            </div>
+          </Panel>
+        )) : <Panel>No accounts are currently monitored.</Panel>}
+      </div>
+      {dialog}
+    </section>
+  )
+}
+
 /* ------------------------------------------------------------ Safety reports */
 
 export function AdminSafetyReportsPage() {
@@ -466,8 +683,14 @@ export function AdminPrivacyRequestsPage() {
 export function AdminPayoutsPage() {
   const [payouts, setPayouts] = useState<AdminPayout[]>([])
   const [status, setStatus] = useState('')
+  const [accountId, setAccountId] = useState('')
+  const [creditAmount, setCreditAmount] = useState('')
+  const [creditReason, setCreditReason] = useState('')
+  const [creditBusy, setCreditBusy] = useState(false)
+  const creditInProgress = useRef(false)
   const [loading, setLoading] = useState(true)
-  const { error, clear, fail, banner } = useFeedback()
+  const { error, clear, fail, notify, banner } = useFeedback()
+  const { confirm, dialog } = useConfirm()
 
   async function load(filter = status) {
     try {
@@ -481,6 +704,36 @@ export function AdminPayoutsPage() {
   }
 
   useEffect(() => { void load('') }, [])
+
+  async function creditMemberWallet(event: FormEvent) {
+    event.preventDefault()
+    if (creditInProgress.current) return
+    const amountKobo = Math.round(Number(creditAmount) * 100)
+    const reason = creditReason.trim()
+    if (!accountId.trim() || !Number.isSafeInteger(amountKobo) || amountKobo <= 0 || !reason) {
+      fail(null, 'Enter a member account ID, positive amount, and reason.')
+      return
+    }
+    creditInProgress.current = true
+    try {
+      const approved = await confirm({
+        title: `Credit ${formatNaira(amountKobo / 100)} to this member wallet?`,
+        description: <>This credits the wallet balance for <span className="font-mono">{accountId.trim()}</span>. The member can then request a withdrawal to their saved bank account. This does not initiate a bank transfer.</>,
+        confirmLabel: 'Credit member wallet',
+      })
+      if (!approved) return
+      setCreditBusy(true)
+      const result = await adminApi.adjustWallet(accountId.trim(), amountKobo, reason)
+      notify(`Wallet credited. New balance: ${formatNaira(result.balanceKobo / 100)}.`)
+      setCreditAmount('')
+      setCreditReason('')
+    } catch (e) {
+      fail(e, 'Unable to credit member wallet.')
+    } finally {
+      setCreditBusy(false)
+      creditInProgress.current = false
+    }
+  }
 
   return (
     <section className="space-y-6">
@@ -499,6 +752,14 @@ export function AdminPayoutsPage() {
         }
       />
       {banner}
+      <Panel title="Credit member wallet" description="Record an earnings payment in the member’s Flingra wallet. They can withdraw to their saved bank account.">
+        <form className="grid gap-4 md:grid-cols-[1.4fr_1fr_1.5fr_auto] md:items-end" onSubmit={(event) => void creditMemberWallet(event)}>
+          <Field label="Member account ID"><Input className="font-mono" value={accountId} onChange={(event) => setAccountId(event.target.value)} required /></Field>
+          <Field label="Amount (₦)"><Input type="number" min="0.01" step="0.01" value={creditAmount} onChange={(event) => setCreditAmount(event.target.value)} required /></Field>
+          <Field label="Reason"><Input value={creditReason} onChange={(event) => setCreditReason(event.target.value)} maxLength={500} required /></Field>
+          <Button type="submit" loading={creditBusy} disabled={creditBusy}>Credit wallet</Button>
+        </form>
+      </Panel>
       <Async loading={loading} count={payouts.length} failed={!!error} empty={<EmptyState icon={Wallet} title="No payouts match this filter" description="Try a different status." />}>
         <Panel flush title={`${payouts.length} ${payouts.length === 1 ? 'payout' : 'payouts'}`}>
           <Table head={['Amount', 'Status', 'Member', 'Reference', 'Created']}>
@@ -506,7 +767,10 @@ export function AdminPayoutsPage() {
               <tr key={payout.payoutId} className="hover:bg-ink-50">
                 <Td className="font-medium tabular-nums text-ink-900">{formatNaira(payout.amountKobo / 100)}</Td>
                 <Td><StatusBadge status={payout.status} /></Td>
-                <Td className="text-ink-600">{payout.email || payout.accountId}</Td>
+                <Td className="text-ink-600">
+                  <p>{payout.email || 'Member'}</p>
+                  <p className="font-mono text-xs text-ink-400">{payout.accountId}</p>
+                </Td>
                 <Td>
                   <p className="font-mono text-xs text-ink-600">{payout.reference}</p>
                   {payout.transferCode && <p className="font-mono text-xs text-ink-400">Transfer {payout.transferCode}</p>}
@@ -517,6 +781,82 @@ export function AdminPayoutsPage() {
           </Table>
         </Panel>
       </Async>
+      {dialog}
+    </section>
+  )
+}
+
+export function AdminWalletLedgerPage() {
+  const [items, setItems] = useState<AdminWalletLedgerEntry[]>([])
+  const [accountFilter, setAccountFilter] = useState('')
+  const [transactionType, setTransactionType] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
+  const [loading, setLoading] = useState(true)
+  const { error, clear, fail, banner } = useFeedback()
+
+  async function load(next = 0, replace = true) {
+    setLoading(true)
+    try {
+      clear()
+      const response = await adminApi.walletLedger({
+        accountId: accountFilter.trim() || undefined,
+        transactionType: transactionType.trim() || undefined,
+        limit: 50,
+        offset: next,
+      })
+      setItems((current) => replace ? response.items : [...current, ...response.items])
+      setOffset(next)
+      setNextOffset(response.nextOffset)
+    } catch (e) {
+      fail(e, 'Unable to load wallet ledger.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { void load(0) }, [])
+
+  return (
+    <section className="space-y-6">
+      <PageHeader title="Wallet ledger" description="Paginated wallet credits and debits with member IDs, status, and admin reasons." />
+      {banner}
+      <Panel>
+        <form className="grid gap-4 md:grid-cols-[1fr_1fr_auto]" onSubmit={(event) => { event.preventDefault(); void load(0) }}>
+          <Field label="Member account ID"><Input className="font-mono" value={accountFilter} onChange={(event) => setAccountFilter(event.target.value)} /></Field>
+          <Field label="Transaction type"><Input value={transactionType} onChange={(event) => setTransactionType(event.target.value)} placeholder="Optional exact match" /></Field>
+          <Button type="submit" loading={loading}>Filter ledger</Button>
+        </form>
+      </Panel>
+      <Async loading={loading && items.length === 0} count={items.length} failed={!!error} empty={<EmptyState icon={Wallet} title="No wallet transactions" description="No ledger entries match those filters." />}>
+        <Panel flush title={`${items.length} wallet ${items.length === 1 ? 'entry' : 'entries'}`}>
+          <Table head={['Member', 'Type and reason', 'Amount', 'Status', 'Date']}>
+            {items.map((item) => (
+              <tr key={item.id} className="hover:bg-ink-50">
+                <Td>
+                  <p className="font-medium text-ink-900">{item.displayName || item.email || 'Member'}</p>
+                  <p className="font-mono text-xs text-ink-400">{item.accountId}</p>
+                </Td>
+                <Td>
+                  <p className="font-medium text-ink-900">{humanize(item.transactionType)}</p>
+                  <p className="max-w-md break-words text-xs text-ink-500">{item.description}</p>
+                </Td>
+                <Td className={item.amountKobo < 0 ? 'text-ink-700' : 'font-medium text-success'}>
+                  {item.amountKobo < 0 ? '−' : '+'}{formatNaira(Math.abs(item.amountKobo) / 100)}
+                </Td>
+                <Td><StatusBadge status={item.status} /></Td>
+                <Td className="text-ink-600">{formatDate(item.createdAt)}</Td>
+              </tr>
+            ))}
+          </Table>
+        </Panel>
+      </Async>
+      {nextOffset !== null && (
+        <div className="flex items-center justify-between text-sm text-ink-500">
+          <span>Showing {items.length} entries · page offset {offset}</span>
+          <Button variant="outline" loading={loading} onClick={() => void load(nextOffset, false)}>Load more</Button>
+        </div>
+      )}
     </section>
   )
 }
@@ -527,16 +867,31 @@ export function AdminAuditEventsPage() {
   const [events, setEvents] = useState<AdminAuditEvent[]>([])
   const [accountId, setAccountId] = useState('')
   const [eventType, setEventType] = useState('')
+  const [actorType, setActorType] = useState('')
+  const [outcome, setOutcome] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [searched, setSearched] = useState(false)
   const [busy, setBusy] = useState(false)
   const { error, clear, fail, banner } = useFeedback()
 
-  async function load(event: FormEvent) {
-    event.preventDefault()
+  async function load(offset = 0, append = false) {
     setBusy(true)
     try {
       clear()
-      setEvents((await adminApi.auditEvents({ accountId: accountId.trim() || undefined, eventType: eventType.trim() || undefined })).items)
+      const result = await adminApi.auditEvents({
+        accountId: accountId.trim() || undefined,
+        eventType: eventType.trim() || undefined,
+        actorType: actorType || undefined,
+        outcome: outcome || undefined,
+        fromDate: fromDate || undefined,
+        toDate: toDate || undefined,
+        limit: 50,
+        offset,
+      })
+      setEvents((current) => append ? [...current, ...result.items] : result.items)
+      setNextOffset(result.nextOffset)
       setSearched(true)
     } catch (e) {
       fail(e, 'Unable to load audit events.')
@@ -549,10 +904,14 @@ export function AdminAuditEventsPage() {
     <section className="space-y-6">
       <PageHeader title="Platform audit" description="Search recorded platform events by account or exact event type." />
       <Panel>
-        <form className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end" onSubmit={(event) => void load(event)}>
-          <Field label="Account ID"><Input className="font-mono" placeholder="Optional" value={accountId} onChange={(event) => setAccountId(event.target.value)} /></Field>
-          <Field label="Event type"><Input className="font-mono" placeholder="Exact match, optional" value={eventType} onChange={(event) => setEventType(event.target.value)} /></Field>
-          <Button type="submit" disabled={busy}>{busy ? 'Searching…' : 'Search'}</Button>
+        <form className="grid gap-4 md:grid-cols-3 xl:grid-cols-4" onSubmit={(event) => { event.preventDefault(); void load() }}>
+          <Field label="Account ID"><Input className="font-mono" placeholder="Optional exact account ID" value={accountId} onChange={(event) => setAccountId(event.target.value)} /></Field>
+          <Field label="Event type"><Input className="font-mono" placeholder="Optional exact match" value={eventType} onChange={(event) => setEventType(event.target.value)} /></Field>
+          <Field label="Actor type"><Select value={actorType} onChange={(event) => setActorType(event.target.value)}><option value="">All actors</option><option value="user">User</option><option value="admin">Admin</option><option value="system">System</option><option value="anonymous">Anonymous</option></Select></Field>
+          <Field label="Outcome"><Select value={outcome} onChange={(event) => setOutcome(event.target.value)}><option value="">All outcomes</option><option value="success">Success</option><option value="failure">Failure</option><option value="denied">Denied</option></Select></Field>
+          <Field label="From date"><Input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></Field>
+          <Field label="To date"><Input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></Field>
+          <div className="flex items-end"><Button type="submit" disabled={busy}>{busy ? 'Searching…' : 'Search audit'}</Button></div>
         </form>
       </Panel>
       {banner}
@@ -560,7 +919,7 @@ export function AdminAuditEventsPage() {
         !error && <EmptyState icon={ScrollText} title="Search the audit log" description="Enter an account ID, an event type, or both to see matching events." />
       ) : (
         <Async loading={false} count={events.length} failed={!!error} empty={<EmptyState icon={ScrollText} title="No matching events" description="Check the account ID and event type, then search again." />}>
-          <Panel flush title={`${events.length} ${events.length === 1 ? 'event' : 'events'}`}>
+          <Panel flush title={`${events.length} ${events.length === 1 ? 'event' : 'events'} · newest first`}>
             <ul className="divide-y divide-ink-100">
               {events.map((event) => {
                 const metadata = auditMetadataEntries(event.metadata)
@@ -575,7 +934,9 @@ export function AdminAuditEventsPage() {
                     </div>
                     <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
                       <div className="min-w-0"><dt className="text-ink-500">Who</dt><dd className="truncate text-ink-900">{event.actorName || humanize(event.actorType)}</dd></div>
-                      <div className="min-w-0"><dt className="text-ink-500">Member</dt><dd className="truncate text-ink-900">{event.accountName || (event.accountId ? 'Member account' : 'Platform')}</dd></div>
+                      <div className="min-w-0"><dt className="text-ink-500">Member</dt><dd className="break-all text-ink-900">{event.accountName || 'Platform'}{event.accountId && <span className="block font-mono text-xs text-ink-500">{event.accountId}</span>}</dd></div>
+                      <div className="min-w-0"><dt className="text-ink-500">Request ID</dt><dd className="break-all font-mono text-xs text-ink-700">{event.requestId}</dd></div>
+                      <div className="min-w-0"><dt className="text-ink-500">Event type</dt><dd className="break-all font-mono text-xs text-ink-700">{event.eventType}</dd></div>
                     </dl>
                     {metadata.length > 0 && (
                       <dl className="mt-3 grid gap-x-6 gap-y-2 rounded-lg bg-ink-50 p-3 text-sm sm:grid-cols-2">
@@ -594,6 +955,7 @@ export function AdminAuditEventsPage() {
           </Panel>
         </Async>
       )}
+      {nextOffset !== null && <div className="flex justify-center"><Button variant="outline" loading={busy} onClick={() => void load(nextOffset, true)}>Load older events</Button></div>}
     </section>
   )
 }
@@ -900,6 +1262,7 @@ const ATTENTION: Stat[] = [
   { key: 'openSafetyReviews', label: 'Open safety reviews', icon: ClipboardCheck, to: '/admin/safety-reviews', roles: SAFETY },
   { key: 'disputedMeetupPayments', label: 'Disputed meetup payments', icon: HeartHandshake, to: '/admin/meetup-disputes', roles: SUPER },
   { key: 'walletTopUpIssues', label: 'Wallet top-up issues', icon: CreditCard, to: '/admin/wallet-top-up-issues', roles: SUPER },
+  { key: 'monitoredAccounts', label: 'Monitored accounts', icon: Eye, to: '/admin/monitoring', roles: SUPER },
   { key: 'pendingPayouts', label: 'Pending payouts', icon: Wallet, to: '/admin/payouts', roles: SUPER },
   { key: 'failedPrivacyRequests', label: 'Failed privacy requests', icon: LockKeyhole, to: '/admin/privacy-requests', roles: SUPER },
   { key: 'lockedAdminAccounts', label: 'Locked admin accounts', icon: KeyRound, to: '/admin/admins', roles: SUPER },
@@ -1201,6 +1564,8 @@ export function AdminSubscriptionsPage() {
   const [subscriptions, setSubscriptions] = useState<Awaited<ReturnType<typeof adminApi.subscriptions>>['items']>([])
   const [accountId, setAccountId] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
+  const [newPlan, setNewPlan] = useState({ id: '', name: '', durationDays: '', priceNaira: '' })
+  const [editingPlan, setEditingPlan] = useState<{ id: string; name: string; durationDays: string; priceNaira: string } | null>(null)
   const [loading, setLoading] = useState(true)
   const { clear, notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
@@ -1223,6 +1588,69 @@ export function AdminSubscriptionsPage() {
   async function updatePlan(id: string, active: boolean) {
     try { await adminApi.updateSubscriptionPlan(id, { active }); await load() }
     catch (e) { fail(e, 'Unable to update subscription plan.') }
+  }
+
+  async function createPlan(event: FormEvent) {
+    event.preventDefault()
+    const durationDays = Number(newPlan.durationDays)
+    const priceNaira = Number(newPlan.priceNaira)
+    if (!Number.isInteger(durationDays) || durationDays < 1 || !Number.isFinite(priceNaira) || priceNaira < 0) {
+      fail(null, 'Enter a positive whole number of days and a valid non-negative price.')
+      return
+    }
+    try {
+      await adminApi.createSubscriptionPlan({
+        id: newPlan.id.trim().toLowerCase().replace(/\s+/g, '-'),
+        name: newPlan.name.trim(),
+        durationDays,
+        priceKobo: Math.round(priceNaira * 100),
+      })
+      setNewPlan({ id: '', name: '', durationDays: '', priceNaira: '' })
+      await load()
+      notify('Subscription plan created.')
+    } catch (e) {
+      fail(e, 'Unable to create subscription plan.')
+    }
+  }
+
+  async function savePlan(event: FormEvent) {
+    event.preventDefault()
+    if (!editingPlan) return
+    const durationDays = Number(editingPlan.durationDays)
+    const priceNaira = Number(editingPlan.priceNaira)
+    if (!Number.isInteger(durationDays) || durationDays < 1 || !Number.isFinite(priceNaira) || priceNaira < 0) {
+      fail(null, 'Enter a positive whole number of days and a valid non-negative price.')
+      return
+    }
+    try {
+      await adminApi.updateSubscriptionPlan(editingPlan.id, {
+        name: editingPlan.name.trim(),
+        durationDays,
+        priceKobo: Math.round(priceNaira * 100),
+      })
+      setEditingPlan(null)
+      await load()
+      notify('Subscription plan updated.')
+    } catch (e) {
+      fail(e, 'Unable to update subscription plan.')
+    }
+  }
+
+  async function archivePlan(id: string, name: string) {
+    const approved = await confirm({
+      title: `Archive ${name}?`,
+      description: 'The plan will no longer be offered for new purchases. Existing member access and purchase history remain unchanged.',
+      confirmLabel: 'Archive plan',
+      tone: 'danger',
+    })
+    if (!approved) return
+    try {
+      await adminApi.archiveSubscriptionPlan(id)
+      await load()
+      notify('Subscription plan archived.')
+    } catch (e) {
+      fail(e, 'Unable to archive subscription plan.')
+    }
   }
 
   async function grantVip(event: FormEvent) {
@@ -1254,21 +1682,50 @@ export function AdminSubscriptionsPage() {
     <section className="space-y-6">
       <PageHeader title="Subscriptions" description="Manage VIP plans and grant or revoke access for individual members." />
       {banner}
+      <Panel title="Create plan" description="New plans are available for purchase as soon as they are active.">
+        <form className="grid gap-4 md:grid-cols-5 md:items-end" onSubmit={(event) => void createPlan(event)}>
+          <Field label="Plan ID"><Input value={newPlan.id} onChange={(event) => setNewPlan((value) => ({ ...value, id: event.target.value }))} pattern="[a-z0-9-]{1,64}" required /></Field>
+          <Field label="Name"><Input value={newPlan.name} onChange={(event) => setNewPlan((value) => ({ ...value, name: event.target.value }))} maxLength={100} required /></Field>
+          <Field label="Duration (days)"><Input type="number" min="1" max="3650" step="1" value={newPlan.durationDays} onChange={(event) => setNewPlan((value) => ({ ...value, durationDays: event.target.value }))} required /></Field>
+          <Field label="Price (₦)"><Input type="number" min="0" step="0.01" value={newPlan.priceNaira} onChange={(event) => setNewPlan((value) => ({ ...value, priceNaira: event.target.value }))} required /></Field>
+          <Button type="submit">Create plan</Button>
+        </form>
+      </Panel>
       <Panel flush title="Plans">
         {loading ? <p className="px-5 py-6 text-sm text-ink-500">Loading plans…</p> : (
           <Table head={['Plan', 'Duration', 'Price', 'Status', 'Actions']} actions>
             {plans.map((plan) => (
               <tr key={plan.id} className="hover:bg-ink-50">
-                <Td className="font-medium text-ink-900">{plan.name}</Td>
+                <Td><p className="font-medium text-ink-900">{plan.name}</p><p className="font-mono text-xs text-ink-400">{plan.id}</p></Td>
                 <Td className="text-ink-600">{plan.durationDays} days</Td>
                 <Td className="tabular-nums text-ink-600">{formatNaira(plan.priceKobo / 100)}</Td>
                 <Td><Badge tone={plan.active ? 'success' : 'neutral'}>{plan.active ? 'Active' : 'Inactive'}</Badge></Td>
-                <Td right><Button size="sm" variant="outline" onClick={() => void updatePlan(plan.id, !plan.active)}>{plan.active ? 'Deactivate' : 'Activate'}</Button></Td>
+                <Td right><div className="flex justify-end gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setEditingPlan({ id: plan.id, name: plan.name, durationDays: String(plan.durationDays), priceNaira: String(plan.priceKobo / 100) })}>Edit</Button>
+                  <Button size="sm" variant="outline" onClick={() => void updatePlan(plan.id, !plan.active)}>{plan.active ? 'Deactivate' : 'Activate'}</Button>
+                  {plan.active && <Button size="sm" variant="destructive" onClick={() => void archivePlan(plan.id, plan.name)}>Archive</Button>}
+                </div></Td>
               </tr>
             ))}
           </Table>
         )}
       </Panel>
+      <Dialog
+        open={editingPlan !== null}
+        onClose={() => setEditingPlan(null)}
+        title="Edit subscription plan"
+        description="Changes to price and duration affect new purchases; existing member access is not changed."
+      >
+        {editingPlan && (
+          <form className="space-y-4" onSubmit={(event) => void savePlan(event)}>
+            <Field label="Plan ID"><Input value={editingPlan.id} disabled /></Field>
+            <Field label="Name"><Input value={editingPlan.name} onChange={(event) => setEditingPlan((current) => current && ({ ...current, name: event.target.value }))} maxLength={100} required /></Field>
+            <Field label="Duration (days)"><Input type="number" min="1" max="3650" step="1" value={editingPlan.durationDays} onChange={(event) => setEditingPlan((current) => current && ({ ...current, durationDays: event.target.value }))} required /></Field>
+            <Field label="Price (₦)"><Input type="number" min="0" step="0.01" value={editingPlan.priceNaira} onChange={(event) => setEditingPlan((current) => current && ({ ...current, priceNaira: event.target.value }))} required /></Field>
+            <div className="flex justify-end gap-2"><Button type="button" variant="outline" onClick={() => setEditingPlan(null)}>Cancel</Button><Button type="submit">Save changes</Button></div>
+          </form>
+        )}
+      </Dialog>
       <Panel title="Grant VIP" description="Gives a member VIP access until the date you choose.">
         <form className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end" onSubmit={(event) => void grantVip(event)}>
           <Field label="Member account ID"><Input className="font-mono" value={accountId} onChange={(event) => setAccountId(event.target.value)} required /></Field>

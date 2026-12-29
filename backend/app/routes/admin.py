@@ -3,7 +3,7 @@ import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 import pyotp
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
@@ -20,6 +20,7 @@ from app.schemas import (
     AdminAccountUpdateRequest,
     AdminAccountCreateRequest,
     AdminLoginRequest,
+    AdminPermission,
     AdminMfaVerifyRequest,
     AdminPasswordChangeRequest,
     AdminReviewDecisionRequest,
@@ -51,7 +52,7 @@ DUMMY_PASSWORD_HASH = hash_password(generate_token())
 ADMIN_COOKIE_PATH = "/"
 
 
-class AdminAccount(dict[str, str]):
+class AdminAccount(dict[str, Any]):
     @property
     def admin_id(self) -> str:
         return self["id"]
@@ -59,6 +60,106 @@ class AdminAccount(dict[str, str]):
     @property
     def role(self) -> AdminRole:
         return cast(AdminRole, self["role"])
+
+    @property
+    def permissions(self) -> list[str] | None:
+        value = self.get("permissions")
+        if value is None:
+            return None
+        if isinstance(value, str):
+            try:
+                decoded = json.loads(value)
+            except ValueError:
+                return []
+            value = decoded
+        if not isinstance(value, list):
+            return []
+        return [permission for permission in value if isinstance(permission, str)]
+
+
+DEFAULT_ADMIN_PERMISSIONS: dict[str, list[str]] = {
+    "super_admin": ["*"],
+    "admin": [
+        "dashboard", "members", "verification_review", "safety_reports", "safety_reviews",
+        "content_moderation", "live_stream_moderation", "meetup_disputes", "audit_read",
+    ],
+    "reviewer": ["dashboard", "verification_review"],
+    "safety_admin": [
+        "dashboard", "safety_reports", "safety_reviews", "content_moderation",
+        "live_stream_moderation", "audit_read",
+    ],
+    "auditor": ["dashboard", "audit_read", "platform_audit"],
+}
+ALL_ADMIN_PERMISSIONS = [
+    "dashboard",
+    "members",
+    "verification_review",
+    "safety_reports",
+    "safety_reviews",
+    "content_moderation",
+    "live_stream_moderation",
+    "meetup_disputes",
+    "account_monitoring",
+    "audit_read",
+    "platform_audit",
+    "finance_read",
+    "finance_manage",
+    "subscriptions",
+    "gift_catalog",
+    "privacy_requests",
+    "admin_accounts",
+]
+
+
+def _effective_admin_permissions(admin: AdminAccount) -> list[AdminPermission]:
+    permissions = admin.permissions
+    if permissions is None:
+        permissions = DEFAULT_ADMIN_PERMISSIONS.get(admin.role, [])
+    if admin.role == "super_admin":
+        permissions = ALL_ADMIN_PERMISSIONS
+    return cast(list[AdminPermission], [permission for permission in permissions if permission != "*"])
+
+
+def _admin_capability_for_path(path: str) -> str | None:
+    if path.startswith("/admin/auth") or path.startswith("/admin/security"):
+        return "dashboard"
+    if path.startswith("/admin/admins"):
+        return "admin_accounts"
+    if path.startswith("/admin/audit/events"):
+        return "platform_audit"
+    if path.startswith("/admin/audit") or path.endswith("/audit"):
+        return "audit_read"
+    if path.startswith("/admin/safety/reports"):
+        return "safety_reports"
+    if path.startswith("/admin/safety/reviews"):
+        return "safety_reviews"
+    if path.startswith("/admin/content"):
+        return "content_moderation"
+    if path.startswith("/admin/live-streams"):
+        return "live_stream_moderation"
+    if path.startswith("/admin/meetup-payments"):
+        return "meetup_disputes"
+    if path.startswith("/admin/monitoring") or path.endswith("/monitoring"):
+        return "account_monitoring"
+    if path.startswith("/admin/wallet-top-up-issues") or path.endswith("/wallet-adjustments") or path.endswith("/call-credit-adjustments"):
+        return "finance_manage"
+    if path.startswith("/admin/wallet") or path.startswith("/admin/payouts") or path.endswith("/wallet"):
+        return "finance_read"
+    if path.startswith("/admin/call-credits/price"):
+        return "finance_manage"
+    if path.startswith("/admin/subscription") or path.startswith("/admin/subscriptions") or path.endswith("/subscription"):
+        return "subscriptions"
+    if path.startswith("/admin/gift-catalog"):
+        return "gift_catalog"
+    if path.startswith("/admin/privacy"):
+        return "privacy_requests"
+    if path.startswith("/admin/reviews"):
+        return "verification_review"
+    if path.startswith("/admin/dashboard"):
+        return "dashboard"
+    if path.startswith("/admin/users"):
+        return "members"
+    return None
 
 
 def _now() -> datetime:
@@ -158,7 +259,7 @@ def get_admin(request: Request, db: DbSession) -> AdminAccount:
     admin = db.execute(
         text(
             """
-            SELECT a.id, a.email, a.role
+            SELECT a.id, a.email, a.role, a.permissions
             FROM admin_sessions s
             JOIN admin_users a ON a.id = s.admin_id
             WHERE s.session_token_hash = :token_hash
@@ -183,7 +284,18 @@ def require_admin_roles(*roles: AdminRole):
         db: DbSession,
         admin: CurrentAdmin,
     ) -> AdminAccount:
-        if admin.role not in roles:
+        capability = _admin_capability_for_path(request.url.path)
+        if admin.role == "super_admin":
+            authorized = "super_admin" in roles
+        elif admin.permissions is not None:
+            authorized = (
+                not (roles == ("super_admin",) and request.url.path.startswith("/admin/admins"))
+                and capability is not None
+                and capability in admin.permissions
+            )
+        else:
+            authorized = admin.role in roles
+        if not authorized:
             record_audit_event(
                 db,
                 request,
@@ -192,7 +304,11 @@ def require_admin_roles(*roles: AdminRole):
                 actor_id=admin.admin_id,
                 subject_account_id=None,
                 outcome="denied",
-                metadata={"role": admin.role, "requiredRoles": list(roles)},
+                metadata={
+                    "role": admin.role,
+                    "requiredRoles": list(roles),
+                    "requiredCapability": capability,
+                },
             )
             db.commit()
             raise ApiException("ADMIN_FORBIDDEN", "You do not have permission to perform this action.", 403)
@@ -209,7 +325,12 @@ def _review_parts(review_id: str) -> tuple[Literal["account-verification"], str]
 
 
 def _admin_session_response(admin: AdminAccount) -> AdminSessionResponse:
-    return AdminSessionResponse(admin_id=admin.admin_id, email=admin["email"], role=admin.role)
+    return AdminSessionResponse(
+        admin_id=admin.admin_id,
+        email=admin["email"],
+        role=admin.role,
+        permissions=_effective_admin_permissions(admin),
+    )
 
 
 def _record_admin_account_denial(
@@ -263,6 +384,7 @@ def admin_login(
             text(
                 """
                 SELECT id, email, password_hash, failed_login_attempts, locked_until, role,
+                       permissions,
                        totp_secret, totp_enabled, totp_last_used_step
                 FROM admin_users
                 WHERE email = :email AND disabled_at IS NULL
@@ -438,7 +560,12 @@ def admin_login(
         path=ADMIN_COOKIE_PATH,
     )
     return _admin_session_response(
-        AdminAccount({"id": admin["id"], "email": admin["email"], "role": admin["role"]})
+        AdminAccount({
+            "id": admin["id"],
+            "email": admin["email"],
+            "role": admin["role"],
+            "permissions": admin["permissions"],
+        })
     )
 
 
@@ -453,7 +580,7 @@ def admin_session(request: Request, response: Response, db: DbSession) -> AdminS
     admin = db.execute(
         text(
             """
-            SELECT a.id, a.email, a.role
+            SELECT a.id, a.email, a.role, a.permissions
             FROM admin_sessions s
             JOIN admin_users a ON a.id = s.admin_id
             WHERE s.session_token_hash = :token_hash
@@ -855,7 +982,7 @@ def list_admin_accounts(
     rows = db.execute(
         text(
             """
-            SELECT id, email, role, disabled_at, created_at
+            SELECT id, email, role, permissions, disabled_at, created_at
             FROM admin_users
             ORDER BY email, id
             LIMIT :limit OFFSET :offset
@@ -881,6 +1008,7 @@ def list_admin_accounts(
                 "adminId": row["id"],
                 "email": row["email"],
                 "role": row["role"],
+                "permissions": _effective_admin_permissions(AdminAccount(row)),
                 "disabled": row["disabled_at"] is not None,
                 "createdAt": row["created_at"],
             }
@@ -921,11 +1049,17 @@ def create_admin_account(
         db.execute(
             text(
                 """
-                INSERT INTO admin_users (id, email, password_hash, role)
-                VALUES (:id, :email, :password_hash, :role)
+                INSERT INTO admin_users (id, email, password_hash, role, permissions)
+                VALUES (:id, :email, :password_hash, :role, :permissions)
                 """
             ),
-            {"id": admin_id, "email": email, "password_hash": hash_password(body.password), "role": body.role},
+            {
+                "id": admin_id,
+                "email": email,
+                "password_hash": hash_password(body.password),
+                "role": body.role,
+                "permissions": json.dumps(body.permissions) if body.permissions is not None else None,
+            },
         )
     except Exception as exc:
         db.rollback()
@@ -940,10 +1074,19 @@ def create_admin_account(
         actor_id=admin.admin_id,
         subject_account_id=None,
         outcome="success",
-        metadata={"targetAdminId": admin_id, "role": body.role},
+        metadata={"targetAdminId": admin_id, "role": body.role, "permissions": body.permissions},
     )
     db.commit()
-    return {"adminId": admin_id, "email": email, "role": body.role, "disabled": False, "createdAt": _now()}
+    return {
+        "adminId": admin_id,
+        "email": email,
+        "role": body.role,
+        "permissions": _effective_admin_permissions(
+            AdminAccount({"id": admin_id, "email": email, "role": body.role, "permissions": body.permissions})
+        ),
+        "disabled": False,
+        "createdAt": _now(),
+    }
 
 
 @router.patch(
@@ -968,7 +1111,7 @@ def update_admin_account(
         raise ApiException("ADMIN_SELF_UPDATE_DENIED", "Use another super admin to change your own account.", 400)
 
     target_query = """
-        SELECT id, email, role, disabled_at, created_at
+        SELECT id, email, role, permissions, disabled_at, created_at
         FROM admin_users
         WHERE id = :admin_id
     """
@@ -989,6 +1132,13 @@ def update_admin_account(
         else None
         if body.disabled is False
         else target["disabled_at"]
+    )
+    permissions = (
+        json.dumps(body.permissions)
+        if "permissions" in body.model_fields_set and body.permissions is not None
+        else None
+        if "permissions" in body.model_fields_set
+        else target["permissions"]
     )
     becomes_active_super_admin = (
         role == "super_admin"
@@ -1059,11 +1209,16 @@ def update_admin_account(
         text(
             """
             UPDATE admin_users
-            SET role = :role, disabled_at = :disabled_at
+            SET role = :role, permissions = :permissions, disabled_at = :disabled_at
             WHERE id = :admin_id
             """
         ),
-        {"role": role, "disabled_at": disabled_at, "admin_id": target_admin_id},
+        {
+            "role": role,
+            "permissions": permissions,
+            "disabled_at": disabled_at,
+            "admin_id": target_admin_id,
+        },
     )
     if body.disabled is True:
         db.execute(
@@ -1090,6 +1245,7 @@ def update_admin_account(
             "changedFields": sorted(changes),
             "role": role,
             "disabled": disabled_at is not None,
+            "permissions": json.loads(permissions) if isinstance(permissions, str) else permissions,
         },
     )
     db.commit()
@@ -1097,6 +1253,14 @@ def update_admin_account(
         "adminId": target["id"],
         "email": target["email"],
         "role": role,
+        "permissions": _effective_admin_permissions(
+            AdminAccount({
+                "id": target["id"],
+                "email": target["email"],
+                "role": role,
+                "permissions": permissions,
+            })
+        ),
         "disabled": disabled_at is not None,
         "createdAt": target["created_at"],
     }
@@ -1238,7 +1402,7 @@ def get_user_audit_history(
             LEFT JOIN accounts ua ON e.actor_type = 'user' AND ua.id = e.actor_id
             LEFT JOIN admin_users aa ON e.actor_type = 'admin' AND aa.id = e.actor_id
             WHERE {' AND '.join(conditions)}
-            ORDER BY e.created_at ASC, e.id ASC
+            ORDER BY e.created_at DESC, e.id DESC
             LIMIT :limit OFFSET :offset
             """
         ),

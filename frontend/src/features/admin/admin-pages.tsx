@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog } from '@/components/ui/dialog'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminRole, type MeetupDisputeItem, type ReviewItem, type SafetyReviewItem } from '@/lib/api/admin'
+import { adminApi, type AdminPermission, type AdminRole, type MeetupDisputeItem, type ReviewItem, type SafetyReviewItem } from '@/lib/api/admin'
 import { ApiError } from '@/lib/api/types'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import { auditEventLabel, auditMetadataEntries, formatDate, humanize } from './admin-ui'
@@ -229,20 +230,159 @@ export function AdminMeetupDisputesPage() {
 }
 
 export function AdminAccountsPage() {
-  const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof adminApi.accounts>>['items']>([]); const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [role, setRole] = useState<AdminRole>('reviewer'); const [error, setError] = useState<string | null>(null)
-  const load = () => adminApi.accounts().then((result) => setAccounts(result.items)).catch((e) => setError(e instanceof ApiError ? e.message : 'Unable to load admins.'))
+  const permissions: Array<{ value: AdminPermission; label: string }> = [
+    { value: 'dashboard', label: 'Dashboard' },
+    { value: 'members', label: 'Member support and access management' },
+    { value: 'verification_review', label: 'Verification reviews' },
+    { value: 'safety_reports', label: 'Safety reports' },
+    { value: 'safety_reviews', label: 'Safety reviews' },
+    { value: 'content_moderation', label: 'Content moderation' },
+    { value: 'live_stream_moderation', label: 'Live stream moderation' },
+    { value: 'meetup_disputes', label: 'Meetup disputes' },
+    { value: 'account_monitoring', label: 'Monitored accounts' },
+    { value: 'audit_read', label: 'Member audit' },
+    { value: 'platform_audit', label: 'Platform audit' },
+    { value: 'finance_read', label: 'Finance and payouts (read)' },
+    { value: 'finance_manage', label: 'Wallet and financial operations' },
+    { value: 'subscriptions', label: 'Subscription plans and access' },
+    { value: 'gift_catalog', label: 'Gift catalog' },
+    { value: 'privacy_requests', label: 'Privacy requests' },
+  ]
+  const roleDefaults: Record<AdminRole, AdminPermission[]> = {
+    super_admin: permissions.map((permission) => permission.value),
+    admin: ['dashboard', 'members', 'verification_review', 'safety_reports', 'safety_reviews', 'content_moderation', 'live_stream_moderation', 'meetup_disputes', 'audit_read'],
+    reviewer: ['dashboard', 'verification_review'],
+    safety_admin: ['dashboard', 'safety_reports', 'safety_reviews', 'content_moderation', 'live_stream_moderation', 'audit_read'],
+    auditor: ['dashboard', 'audit_read', 'platform_audit'],
+  }
+  const [accounts, setAccounts] = useState<Awaited<ReturnType<typeof adminApi.accounts>>['items']>([])
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [role, setRole] = useState<AdminRole>('reviewer')
+  const [createPermissions, setCreatePermissions] = useState<AdminPermission[]>(roleDefaults.reviewer)
+  const [permissionDrafts, setPermissionDrafts] = useState<Record<string, AdminPermission[]>>({})
+  const [error, setError] = useState<string | null>(null)
+  const load = () => adminApi.accounts().then((result) => {
+    setAccounts(result.items)
+    setPermissionDrafts(Object.fromEntries(result.items.map((account) => [account.adminId, account.permissions])))
+  }).catch((e) => setError(e instanceof ApiError ? e.message : 'Unable to load admins.'))
   useEffect(() => { void load() }, [])
-  async function updateAccount(id: string, body: { role?: AdminRole; disabled?: boolean }) {
+
+  async function updateAccount(id: string, body: { role?: AdminRole; disabled?: boolean; permissions?: AdminPermission[] }) {
     try { await adminApi.updateAccount(id, body); await load() }
     catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to update admin account.') }
   }
-  return <section><h1 className="mb-6 text-3xl font-bold">Admin accounts</h1><Card className="mb-6"><form className="grid gap-3 md:grid-cols-4" onSubmit={async (e) => { e.preventDefault(); try { await adminApi.createAccount({ email, password, role }); setEmail(''); setPassword(''); await load() } catch (e) { setError(e instanceof ApiError ? e.message : 'Unable to create admin.') } }}><Input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required /><Input type="password" minLength={14} placeholder="Password (14+ characters)" value={password} onChange={(e) => setPassword(e.target.value)} required /><select className="rounded-xl border border-ink-200 px-3" value={role} onChange={(e) => setRole(e.target.value as AdminRole)}><option value="admin">Admin</option><option value="reviewer">Reviewer</option><option value="safety_admin">Safety admin</option><option value="auditor">Auditor</option><option value="super_admin">Super admin</option></select><Button type="submit">Add admin</Button></form>{error && <p className="mt-3 text-sm text-danger">{error}</p>}</Card><div className="space-y-3">{accounts.map((account) => <Card key={account.adminId} className="flex flex-wrap items-center justify-between gap-3"><span>{account.email}</span><div className="flex items-center gap-3"><select aria-label={`Role for ${account.email}`} className="rounded-xl border border-ink-200 px-3 py-2 text-sm" value={account.role} onChange={(e) => void updateAccount(account.adminId, { role: e.target.value as AdminRole })}><option value="admin">Admin</option><option value="reviewer">Reviewer</option><option value="safety_admin">Safety admin</option><option value="auditor">Auditor</option><option value="super_admin">Super admin</option></select><span className="text-sm text-ink-500">{account.disabled ? 'disabled' : 'active'}</span><Button size="sm" variant="outline" onClick={() => void updateAccount(account.adminId, { disabled: !account.disabled })}>{account.disabled ? 'Enable' : 'Disable'}</Button></div></Card>)}</div></section>
+
+  async function createAccount(event: FormEvent) {
+    event.preventDefault()
+    try {
+      await adminApi.createAccount({ email, password, role, permissions: createPermissions })
+      setEmail('')
+      setPassword('')
+      await load()
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to create admin.')
+    }
+  }
+
+  function togglePermission(current: AdminPermission[], permission: AdminPermission): AdminPermission[] {
+    return current.includes(permission) ? current.filter((value) => value !== permission) : [...current, permission]
+  }
+
+  return (
+    <section className="space-y-6">
+      <h1 className="text-3xl font-bold">Admin accounts and permissions</h1>
+      <p className="text-sm text-ink-500">The role is a baseline label. Explicit permissions replace its defaults, so two safety admins can have different access. Permission changes are audit logged and take effect on their next request.</p>
+      <Card>
+        <form className="space-y-4" onSubmit={(event) => void createAccount(event)}>
+          <div className="grid gap-3 md:grid-cols-3">
+            <Input type="email" placeholder="Email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+            <Input type="password" minLength={14} placeholder="Password (14+ characters)" value={password} onChange={(event) => setPassword(event.target.value)} required />
+            <select className="rounded-xl border border-ink-200 px-3" value={role} onChange={(event) => {
+              const nextRole = event.target.value as AdminRole
+              setRole(nextRole)
+              setCreatePermissions(roleDefaults[nextRole])
+            }}>
+              <option value="admin">Admin</option><option value="reviewer">Reviewer</option><option value="safety_admin">Safety admin</option><option value="auditor">Auditor</option><option value="super_admin">Super admin</option>
+            </select>
+          </div>
+          {role !== 'super_admin' && (
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium">Allowed tasks</legend>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {permissions.map((permission) => (
+                  <label key={permission.value} className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={createPermissions.includes(permission.value)} onChange={() => setCreatePermissions((current) => togglePermission(current, permission.value))} />
+                    {permission.label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
+          <Button type="submit">Add admin</Button>
+        </form>
+      </Card>
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      <div className="space-y-3">
+        {accounts.map((account) => (
+          <Card key={account.adminId}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><p className="font-medium">{account.email}</p><p className="font-mono text-xs text-ink-400">{account.adminId}</p></div>
+              <div className="flex items-center gap-3">
+                <select aria-label={`Role for ${account.email}`} className="rounded-xl border border-ink-200 px-3 py-2 text-sm" value={account.role} onChange={(event) => {
+                  const nextRole = event.target.value as AdminRole
+                  setPermissionDrafts((current) => ({ ...current, [account.adminId]: roleDefaults[nextRole] }))
+                  void updateAccount(account.adminId, { role: nextRole, permissions: roleDefaults[nextRole] })
+                }}>
+                  <option value="admin">Admin</option><option value="reviewer">Reviewer</option><option value="safety_admin">Safety admin</option><option value="auditor">Auditor</option><option value="super_admin">Super admin</option>
+                </select>
+                <span className="text-sm text-ink-500">{account.disabled ? 'disabled' : 'active'}</span>
+                <Button size="sm" variant="outline" onClick={() => void updateAccount(account.adminId, { disabled: !account.disabled })}>{account.disabled ? 'Enable' : 'Disable'}</Button>
+              </div>
+            </div>
+            {account.role !== 'super_admin' && (
+              <>
+                <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {permissions.map((permission) => {
+                    const selected = permissionDrafts[account.adminId] ?? account.permissions
+                    return (
+                      <label key={permission.value} className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={selected.includes(permission.value)} onChange={() => setPermissionDrafts((current) => ({
+                          ...current,
+                          [account.adminId]: togglePermission(current[account.adminId] ?? account.permissions, permission.value),
+                        }))} />
+                        {permission.label}
+                      </label>
+                    )
+                  })}
+                </div>
+                <div className="mt-3 flex justify-end">
+                  <Button size="sm" onClick={() => void updateAccount(account.adminId, { permissions: permissionDrafts[account.adminId] ?? account.permissions })}>Save permissions</Button>
+                </div>
+              </>
+            )}
+          </Card>
+        ))}
+      </div>
+    </section>
+  )
 }
 
 export function AdminAuditPage() {
   const [accountId, setAccountId] = useState('')
-  const [events, setEvents] = useState<Array<{ eventType: string; outcome: string; createdAt: string; metadata: unknown }>>([])
+  const [events, setEvents] = useState<Awaited<ReturnType<typeof adminApi.audit>>['items']>([])
+  const [nextOffset, setNextOffset] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  async function load(offset = 0, append = false) {
+    try {
+      setError(null)
+      const result = await adminApi.audit(accountId.trim(), offset)
+      setEvents((current) => append ? [...current, ...result.items] : result.items)
+      setNextOffset(result.nextOffset)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to load member activity.')
+    }
+  }
   return (
     <section>
       <h1 className="mb-2 text-3xl font-bold">Member activity</h1>
@@ -250,13 +390,7 @@ export function AdminAuditPage() {
       <Card>
         <form className="flex gap-3" onSubmit={async (event) => {
           event.preventDefault()
-          try {
-            setError(null)
-            const result = await adminApi.audit(accountId)
-            setEvents(result.items)
-          } catch (e) {
-            setError(e instanceof ApiError ? e.message : 'Unable to load member activity.')
-          }
+          await load()
         }}>
           <Input aria-label="Member account ID" placeholder="Member account ID" value={accountId} onChange={(event) => setAccountId(event.target.value)} required />
           <Button type="submit">View activity</Button>
@@ -264,15 +398,19 @@ export function AdminAuditPage() {
       </Card>
       {error && <p className="mt-4 text-danger">{error}</p>}
       <div className="mt-6 space-y-3">
-        {events.map((event, index) => {
+        {events.map((event) => {
           const metadata = auditMetadataEntries(event.metadata)
           return (
-            <Card key={`${event.eventType}-${index}`}>
-              <div className="flex flex-wrap justify-between gap-2">
-                <strong>{auditEventLabel(event.eventType)}</strong>
-                <span className="text-sm text-ink-500">{humanize(event.outcome)}</span>
+            <Card key={event.id}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2"><strong>{auditEventLabel(event.eventType)}</strong><span className="text-xs text-ink-500">{humanize(event.actorType)}</span></div>
+                <span className="text-sm text-ink-500">{formatDate(event.createdAt)}</span>
               </div>
-              <p className="mt-1 text-sm text-ink-500">{formatDate(event.createdAt)}</p>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-500">
+                <span>Outcome: {humanize(event.outcome)}</span>
+                {event.actorLabel && <span>Actor: {event.actorLabel}</span>}
+                <span>Request: <code>{event.requestId}</code></span>
+              </div>
               {metadata.length > 0 && (
                 <dl className="mt-3 grid gap-x-6 gap-y-2 rounded-lg bg-ink-50 p-3 text-sm sm:grid-cols-2">
                   {metadata.map((entry) => (
@@ -284,6 +422,7 @@ export function AdminAuditPage() {
           )
         })}
       </div>
+      {nextOffset !== null && <div className="mt-4 flex justify-center"><Button variant="outline" onClick={() => void load(nextOffset, true)}>Load older activity</Button></div>}
     </section>
   )
 }

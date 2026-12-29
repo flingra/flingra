@@ -4,8 +4,13 @@ import { API_BASE_URL, pollingApiUrl } from './client'
 let csrfToken: string | null = null
 
 export type AdminRole = 'super_admin' | 'admin' | 'reviewer' | 'safety_admin' | 'auditor'
-export interface AdminSession { adminId: string; email: string; role: AdminRole }
-export interface AdminAccount { adminId: string; email: string; role: AdminRole; disabled: boolean; createdAt: string }
+export type AdminPermission =
+  | 'dashboard' | 'members' | 'verification_review' | 'safety_reports' | 'safety_reviews'
+  | 'content_moderation' | 'live_stream_moderation' | 'meetup_disputes' | 'account_monitoring'
+  | 'audit_read' | 'platform_audit' | 'finance_read' | 'finance_manage' | 'subscriptions'
+  | 'gift_catalog' | 'privacy_requests' | 'admin_accounts'
+export interface AdminSession { adminId: string; email: string; role: AdminRole; permissions: AdminPermission[] }
+export interface AdminAccount { adminId: string; email: string; role: AdminRole; permissions: AdminPermission[]; disabled: boolean; createdAt: string }
 export interface ReviewItem {
   reviewId: string
   type: 'account-verification'
@@ -69,6 +74,7 @@ export interface AdminUser {
   emailVerified: boolean
   moderationStatus: string | null
   documentVerification: string | null
+  monitoringEnabled: boolean
   createdAt: string
 }
 
@@ -183,6 +189,29 @@ export interface AdminAuditEvent {
   accountName?: string | null
 }
 
+export interface AdminWalletLedgerEntry {
+  id: string
+  accountId: string
+  email: string | null
+  displayName: string | null
+  transactionType: string
+  amountKobo: number
+  description: string
+  status: string
+  createdAt: string
+}
+
+export interface AdminMonitoredAccount {
+  accountId: string
+  email: string | null
+  displayName: string | null
+  reason: string
+  setByAdminId: string
+  startedAt: string
+  lastAction: { method?: string; route?: string; statusCode?: number } | null
+  lastActionAt: string | null
+}
+
 export interface AdminSignupDay {
   date: string
   count: number
@@ -244,15 +273,18 @@ export const adminApi = {
     csrfToken = null
   },
   accounts: () => adminRequest<{ items: AdminAccount[]; nextOffset: number | null }>('/admin/admins'),
-  createAccount: (body: { email: string; password: string; role: AdminRole }) => adminRequest<AdminAccount>('/admin/admins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
-  updateAccount: (id: string, body: { role?: AdminRole; disabled?: boolean }) => adminRequest<AdminAccount>(`/admin/admins/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  createAccount: (body: { email: string; password: string; role: AdminRole; permissions: AdminPermission[] }) => adminRequest<AdminAccount>('/admin/admins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  updateAccount: (id: string, body: { role?: AdminRole; disabled?: boolean; permissions?: AdminPermission[] }) => adminRequest<AdminAccount>(`/admin/admins/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   reviews: () => adminRequest<{ items: ReviewItem[]; nextOffset: number | null }>('/admin/reviews'),
   getReview: (id: string) => adminRequest<ReviewDetails>(`/admin/reviews/${id}`),
   reviewDocumentUrl: (id: string) => adminMediaUrl(`/admin/reviews/${id}/document`),
   reviewProfilePhotoUrl: (reviewId: string, mediaId: string) =>
     adminMediaUrl(`/admin/reviews/${reviewId}/profile-photos/${mediaId}`),
   decide: (id: string, decision: 'approved' | 'rejected', reason: string) => adminRequest(`/admin/reviews/${id}/decision`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision, reason }) }),
-  audit: (accountId: string) => adminRequest<{ items: Array<{ eventType: string; outcome: string; createdAt: string; metadata: unknown }> }>(`/admin/users/${accountId}/audit`),
+  audit: (accountId: string, offset = 0) =>
+    adminRequest<{ items: Array<{ id: string; eventType: string; actorType: string; actorId: string | null; actorLabel: string | null; outcome: string; requestId: string; metadata: unknown; createdAt: string }>; nextOffset: number | null }>(
+      `/admin/users/${encodeURIComponent(accountId)}/audit?limit=50&offset=${offset}`,
+    ),
   safetyReviews: async (status: 'open' | 'reviewed' | 'dismissed' | 'all' = 'open') => {
     const response = await adminRequest<{ items: Array<Record<string, unknown>> }>(`/admin/safety/reviews?status=${status}`)
     return response.items.map((item) => ({
@@ -278,6 +310,13 @@ export const adminApi = {
     adminRequest(`/admin/meetup-payments/${id}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resolution, reason }) }),
   users: (search = '') => adminRequest<{ items: AdminUser[]; nextOffset: number | null }>(`/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   userDetails: (accountId: string) => adminRequest<AdminUserDetails>(`/admin/users/${encodeURIComponent(accountId)}`),
+  monitoredAccounts: () =>
+    adminRequest<{ items: AdminMonitoredAccount[] }>('/admin/monitored-accounts'),
+  setAccountMonitoring: (accountId: string, enabled: boolean, reason: string) =>
+    adminRequest<{ accountId: string; enabled: boolean; reason: string }>(
+      `/admin/users/${encodeURIComponent(accountId)}/monitoring`,
+      { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, reason }) },
+    ),
   userWallet: (accountId: string) => adminRequest<AdminUserWallet>(`/admin/users/${encodeURIComponent(accountId)}/wallet`),
   userMedia: (accountId: string) => adminRequest<{ items: AdminUserMedia[] }>(`/admin/users/${encodeURIComponent(accountId)}/media`),
   userMediaUrl: (accountId: string, mediaId: string) =>
@@ -321,6 +360,10 @@ export const adminApi = {
     adminRequest<{ items: Array<{ id: string; name: string; durationDays: number; priceKobo: number; active: boolean }> }>('/admin/subscription-plans'),
   updateSubscriptionPlan: (id: string, body: { active?: boolean; name?: string; durationDays?: number; priceKobo?: number }) =>
     adminRequest(`/admin/subscription-plans/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, duration_days: body.durationDays, price_kobo: body.priceKobo }) }),
+  createSubscriptionPlan: (body: { id: string; name: string; durationDays: number; priceKobo: number; active?: boolean }) =>
+    adminRequest('/admin/subscription-plans', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, duration_days: body.durationDays, price_kobo: body.priceKobo }) }),
+  archiveSubscriptionPlan: (id: string) =>
+    adminRequest(`/admin/subscription-plans/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   subscriptions: () =>
     adminRequest<{ items: Array<{ accountId: string; email: string | null; displayName: string | null; tier: string; expiresAt: string | null }> }>('/admin/subscriptions'),
   updateUserSubscription: (accountId: string, tier: 'free' | 'vip', expiresAt: string | null, reason: string) =>
@@ -341,8 +384,12 @@ export const adminApi = {
     adminRequest<{ items: Array<{ statusId: string; authorId: string; authorName: string | null; mediaKind: string; createdAt: string; expiresAt: string; mediaUrl?: string }> }>('/admin/content/statuses'),
   removeStatus: (statusId: string) =>
     adminRequest(`/admin/content/statuses/${statusId}`, { method: 'DELETE' }),
-  auditEvents: (params: { eventType?: string; outcome?: string; accountId?: string } = {}) => {
-    const query = new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => Boolean(entry[1])))
+  auditEvents: (params: { eventType?: string; outcome?: string; accountId?: string; actorType?: string; fromDate?: string; toDate?: string; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== ''))
     return adminRequest<{ items: AdminAuditEvent[]; nextOffset: number | null }>(`/admin/audit/events${query.size ? `?${query}` : ''}`)
+  },
+  walletLedger: (params: { accountId?: string; transactionType?: string; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams(Object.entries(params).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[1] !== ''))
+    return adminRequest<{ items: AdminWalletLedgerEntry[]; nextOffset: number | null }>(`/admin/wallet/ledger${query.size ? `?${query}` : ''}`)
   },
 }

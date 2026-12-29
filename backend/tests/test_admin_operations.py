@@ -270,6 +270,85 @@ def test_non_super_admin_cannot_view_wallet_top_up_issues(api_client) -> None:
     assert response.json()["error"]["code"] == "ADMIN_FORBIDDEN"
 
 
+def test_admin_capabilities_can_separate_safety_admin_tasks(api_client) -> None:
+    client, _ = api_client
+    admin_id = seed_admin(client, "safety_admin")
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text("UPDATE admin_users SET permissions = :permissions WHERE id = :id"),
+            {"permissions": json.dumps(["safety_reports"]), "id": admin_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    session = client.get("/admin/auth/session")
+    assert session.status_code == 200
+    assert session.json()["permissions"] == ["safety_reports"]
+    assert client.get("/admin/safety/reports").status_code == 200
+    denied = client.get("/admin/safety/reviews")
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "ADMIN_FORBIDDEN"
+
+
+def test_monitored_account_requests_record_action_metadata_without_bodies(api_client) -> None:
+    client, _ = api_client
+    seed_admin(client)
+    account_id = seed_user(client)
+    headers = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    enabled = client.put(
+        f"/admin/users/{account_id}/monitoring",
+        headers=headers,
+        json={"enabled": True, "reason": "Support review of repeated payment failures"},
+    )
+    assert enabled.status_code == 200
+
+    user_login = client.post(
+        "/auth/login",
+        json={"identifier": f"{account_id}@example.test", "password": "secure-password-123"},
+    )
+    assert user_login.status_code == 200
+    assert client.get("/wallet/balance").status_code == 200
+    assert client.get("/admin/monitored-accounts").json()["items"][0]["accountId"] == account_id
+
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        rows = db.execute(
+            text(
+                """
+                SELECT actor_id, metadata FROM platform_audit_events
+                WHERE event_type = 'user.monitored_action'
+                  AND subject_account_id = :account_id
+                ORDER BY created_at, id
+                """
+            ),
+            {"account_id": account_id},
+        ).all()
+        assert rows
+        assert all(row.actor_id == account_id for row in rows)
+        metadata = [json.loads(row.metadata) for row in rows]
+        assert any(
+            entry["method"] == "GET"
+            and entry["route"] == "/wallet/balance"
+            and entry["statusCode"] == 200
+            for entry in metadata
+        )
+        assert all(set(entry) == {"method", "route", "statusCode"} for entry in metadata)
+    finally:
+        generator.close()
+
+    stopped = client.put(
+        f"/admin/users/{account_id}/monitoring",
+        headers=headers,
+        json={"enabled": False, "reason": "Support review completed and monitoring stopped"},
+    )
+    assert stopped.status_code == 200
+    assert client.get("/admin/monitored-accounts").json()["items"] == []
+
+
 def test_safety_report_queue_decision_and_privacy_retry_are_audited(api_client) -> None:
     client, _ = api_client
     admin_id = seed_admin(client)
@@ -342,6 +421,24 @@ def test_super_admin_wallet_and_gift_catalog_operations_create_audit_events(api_
     assert adjustment.status_code == 200
     assert adjustment.json() == {"accountId": account_id, "balanceKobo": 12_500}
 
+    ledger = client.get("/admin/wallet/ledger", params={"accountId": account_id, "limit": 1})
+    assert ledger.status_code == 200
+    assert ledger.json()["items"][0]["accountId"] == account_id
+    assert ledger.json()["items"][0]["amountKobo"] == 12_500
+
+    today = datetime.now(UTC).date().isoformat()
+    audit = client.get(
+        "/admin/audit/events",
+        params={
+            "accountId": account_id,
+            "eventType": "admin.wallet.adjusted",
+            "fromDate": today,
+            "toDate": today,
+        },
+    )
+    assert audit.status_code == 200
+    assert [event["eventType"] for event in audit.json()["items"]] == ["admin.wallet.adjusted"]
+
     created = client.post(
         "/admin/gift-catalog",
         headers=csrf,
@@ -367,6 +464,32 @@ def test_subscription_controls_are_super_admin_only_and_audited(api_client) -> N
 
     plans = client.get("/admin/subscription-plans")
     assert plans.status_code == 200
+    created_plan = client.post(
+        "/admin/subscription-plans",
+        headers=csrf,
+        json={
+            "id": "vip-support-test",
+            "name": "VIP Support Test",
+            "duration_days": 14,
+            "price_kobo": 125_000,
+        },
+    )
+    assert created_plan.status_code == 201
+    assert created_plan.json()["durationDays"] == 14
+    plan_update = client.patch(
+        "/admin/subscription-plans/vip-support-test",
+        headers=csrf,
+        json={"price_kobo": 150_000},
+    )
+    assert plan_update.status_code == 200
+    assert plan_update.json()["priceKobo"] == 150_000
+    archived_plan = client.delete(
+        "/admin/subscription-plans/vip-support-test",
+        headers=csrf,
+    )
+    assert archived_plan.status_code == 200
+    assert archived_plan.json()["status"] == "archived"
+
     updated_plan = client.patch(
         "/admin/subscription-plans/vip-weekly",
         headers=csrf,

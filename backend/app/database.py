@@ -267,6 +267,8 @@ def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
                 _apply_dojah_identity_verification_migration(connection, path)
             elif path.name == "000037_signed_media_uploads.sql":
                 _apply_signed_media_uploads_migration(connection, path)
+            elif path.name == "000042_monitored_account_actions.sql":
+                _apply_monitored_account_actions_migration(connection, path)
             else:
                 statements = [
                     statement.strip()
@@ -402,6 +404,47 @@ def _apply_signed_media_uploads_migration(
     if account_replacements != 1 or media_replacements != 1:
         raise RuntimeError(
             "Migration 000037 expected one account ID and one media ID collation definition."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_monitored_account_actions_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000042",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    admin_character_set, admin_collation = _get_column_character_set_and_collation(
+        connection,
+        "000042",
+        table_name="admin_users",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, admin_replacements = re.subn(
+        r"CHAR\(32\)\s+NOT\s+NULL",
+        f"CHAR(32) CHARACTER SET {admin_character_set} COLLATE {admin_collation} NOT NULL",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 1 or admin_replacements != 1:
+        raise RuntimeError(
+            "Migration 000042 expected one account ID and one admin ID column definition."
         )
 
     statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]

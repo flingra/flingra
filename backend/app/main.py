@@ -16,6 +16,7 @@ from app.database import check_database, get_engine
 from app.errors import ApiException, ServiceUnavailable
 from app.migrate import run_configured_migrations
 from app.middleware import ApiHardeningMiddleware, RedisRateLimitMiddleware
+from app.monitoring import MonitoredActionAuditMiddleware
 from app.routes.auth import router as auth_router
 from app.routes.admin import router as admin_router
 from app.routes.media import router as media_router, status_router
@@ -152,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_request_bytes=app_settings.max_request_bytes,
         max_upload_bytes=app_settings.media_upload_max_bytes + 65_536,
     )
+    application.add_middleware(MonitoredActionAuditMiddleware, settings=app_settings)
     application.include_router(auth_router)
     application.include_router(admin_router)
     application.include_router(admin_safety_router)
