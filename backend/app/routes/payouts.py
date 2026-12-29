@@ -21,7 +21,7 @@ from app.paystack import (
     resolve_bank_account,
     verify_transfer,
 )
-from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf, verify_step_up_auth
+from app.routes.auth import WomanEarningsAccount, get_app_settings, require_csrf, verify_step_up_auth
 from app.wallet import credit_wallet, debit_wallet, require_wallet_ready
 
 router = APIRouter(tags=["payouts"])
@@ -49,7 +49,7 @@ def _payout_response(row: Any) -> dict[str, str | int]:
 
 @router.get("/payout/banks")
 def get_payout_banks(
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
     settings: SettingsDependency,
 ) -> list[dict[str, str]]:
@@ -64,7 +64,7 @@ def get_payout_banks(
 
 @router.get("/payout/bank-account")
 def get_payout_bank_account(
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
 ) -> dict[str, str] | None:
     require_wallet_ready(account)
@@ -94,7 +94,7 @@ def get_payout_bank_account(
 def save_payout_bank_account(
     body: PayoutBankAccountRequest,
     request: Request,
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
     settings: SettingsDependency,
 ) -> dict[str, str]:
@@ -192,7 +192,7 @@ def save_payout_bank_account(
 def request_payout(
     body: PayoutRequestBody,
     request: Request,
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
     settings: SettingsDependency,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
@@ -345,7 +345,7 @@ def request_payout(
 
 @router.get("/payouts")
 def list_payouts(
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
 ) -> list[dict[str, str | int]]:
     rows = db.execute(
