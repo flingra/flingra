@@ -2,6 +2,7 @@ import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Plus } from 'lucide-react'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
+import { Avatar } from '@/components/ui/avatar'
 import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
@@ -132,10 +133,11 @@ export function StatusPage() {
               className="flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-ink-100 bg-white p-3 text-left shadow-soft transition-shadow hover:shadow-float"
             >
               <span className="relative">
-                <img
-                  src="https://i.pravatar.cc/100?img=12"
-                  alt=""
-                  className="size-14 rounded-full object-cover opacity-70"
+                <Avatar
+                  name={ownProfile?.displayName ?? 'your profile'}
+                  src={ownProfile?.photos[0]}
+                  size="lg"
+                  className="size-14"
                 />
                 {canCreateStatus && (
                   <span className="absolute -bottom-1 -right-1 flex size-6 items-center justify-center rounded-full bg-primary-500 text-white ring-2 ring-white">

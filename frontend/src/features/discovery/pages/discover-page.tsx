@@ -36,7 +36,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/ui/avatar'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
-import { Skeleton } from '@/components/ui/skeleton'
+import { DynamicIllustrationLoader } from '@/components/ui/spinner'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import {
   DEFAULT_FILTERS,
@@ -132,21 +132,6 @@ function FilterChip({
       <Icon className="size-4" aria-hidden="true" />
       {children}
     </button>
-  )
-}
-
-function DiscoveryCardSkeleton() {
-  return (
-    <div
-      className="flex flex-col items-center gap-2 rounded-2xl border border-ink-100 bg-white px-3 py-5 shadow-soft"
-      aria-hidden="true"
-    >
-      <Skeleton className="size-16 rounded-full" />
-      <div className="flex w-full flex-col items-center gap-2">
-        <Skeleton className="h-4 w-24 max-w-full" />
-        <Skeleton className="h-3 w-16" />
-      </div>
-    </div>
   )
 }
 
@@ -1199,12 +1184,6 @@ export function DiscoverPage() {
           </div>
         )}
 
-        {mapboxReady && hasOrigin && mapRenderStatus === 'loading' && (
-          <div className="absolute inset-0 z-[1050] flex items-center justify-center bg-white/70 p-6">
-            <p className="text-sm font-medium text-ink-600" role="status">Loading the map…</p>
-          </div>
-        )}
-
         {mapRenderStatus === 'token-error' && (
           <div className="absolute inset-0 z-[1200] flex items-center justify-center bg-white/90 p-6">
             <p className="max-w-sm text-center text-sm font-medium text-ink-700" role="alert">
@@ -1221,12 +1200,12 @@ export function DiscoverPage() {
           </div>
         )}
 
-        {isMapLoading && (
-          <div className="absolute inset-0 z-[1100] bg-white/70" role="status" aria-label="Loading nearby profiles">
-            <span className="sr-only">Loading nearby profiles</span>
-            <Skeleton className="absolute left-[18%] top-[32%] size-11 rounded-full" />
-            <Skeleton className="absolute left-[62%] top-[44%] size-11 rounded-full" />
-            <Skeleton className="absolute left-[38%] top-[68%] size-11 rounded-full" />
+        {mapboxReady && hasOrigin && (mapRenderStatus === 'loading' || isMapLoading) && (
+          <div className="absolute inset-0 z-[1100] flex items-center justify-center bg-white/75 p-6">
+            <DynamicIllustrationLoader
+              label={isMapLoading ? 'Loading nearby profiles' : 'Loading the map'}
+              compact
+            />
           </div>
         )}
 
@@ -1268,8 +1247,13 @@ export function DiscoverPage() {
             {items.map((profile) => (
               <CircleCard key={profile.id} profile={profile} showDistance={locationEnabled} />
             ))}
-            {isLoading &&
-              Array.from({ length: 6 }, (_, index) => <DiscoveryCardSkeleton key={`loading-${index}`} />)}
+            {isLoading && (
+              <DynamicIllustrationLoader
+                label="Finding people to meet"
+                compact
+                className="col-span-full"
+              />
+            )}
           </div>
           {showEmpty && (
             <div className="mt-4">
