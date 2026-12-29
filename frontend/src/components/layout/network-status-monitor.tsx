@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { LoaderCircle, WifiOff } from 'lucide-react'
+import { CircleAlert, WifiOff } from 'lucide-react'
 import { API_BASE_URL } from '@/lib/api/client'
 
 const HEALTH_CHECK_INTERVAL_MS = 8_000
@@ -143,7 +143,7 @@ export function NetworkStatusMonitor() {
         <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-primary-50 text-primary-600">
           {browserOffline
             ? <WifiOff className="size-8" aria-hidden="true" />
-            : <LoaderCircle className="size-8 animate-spin" aria-hidden="true" />}
+            : <CircleAlert className="size-8" aria-hidden="true" />}
         </div>
         <h1 id="network-status-title" className="mt-6 text-xl font-bold">
           {browserOffline ? "You're offline" : 'Connection interrupted'}
