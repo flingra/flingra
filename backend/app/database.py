@@ -1,22 +1,53 @@
+import re
 from collections.abc import Iterator
 from functools import lru_cache
+from pathlib import Path
 
 from sqlalchemy import Engine, URL, create_engine, make_url, text
+from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings
 from app.errors import ServiceUnavailable
 
+MIGRATION_LOCK_WAIT_SECONDS = 300
+ADMIN_MFA_COLUMNS = {
+    "totp_secret": "VARCHAR(64) NULL",
+    "totp_pending_secret": "VARCHAR(64) NULL",
+    "totp_enabled": "BOOLEAN NOT NULL DEFAULT FALSE",
+}
+
 
 @lru_cache(maxsize=4)
-def _engine_for_url(database_url: str) -> Engine:
-    return create_engine(database_url, pool_pre_ping=True)
+def _engine_for_url(
+    database_url: str,
+    pool_size: int,
+    max_overflow: int,
+    pool_timeout: float,
+) -> Engine:
+    engine_options: dict[str, object] = {"pool_pre_ping": True}
+    url = make_url(database_url)
+    if url.get_backend_name() != "sqlite" or url.database not in (None, "", ":memory:"):
+        engine_options.update(
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=pool_timeout,
+        )
+    return create_engine(database_url, **engine_options)
 
 
 @lru_cache(maxsize=4)
-def _sessionmaker_for_url(database_url: str) -> sessionmaker[Session]:
-    return sessionmaker(bind=_engine_for_url(database_url), expire_on_commit=False)
+def _sessionmaker_for_url(
+    database_url: str,
+    pool_size: int,
+    max_overflow: int,
+    pool_timeout: float,
+) -> sessionmaker[Session]:
+    return sessionmaker(
+        bind=_engine_for_url(database_url, pool_size, max_overflow, pool_timeout),
+        expire_on_commit=False,
+    )
 
 
 def normalize_database_url(database_url: str) -> str:
@@ -98,7 +129,12 @@ def build_database_url(settings: Settings) -> str:
 
 
 def get_engine(settings: Settings) -> Engine:
-    return _engine_for_url(normalize_database_url(build_database_url(settings)))
+    return _engine_for_url(
+        normalize_database_url(build_database_url(settings)),
+        settings.db_pool_size,
+        settings.db_max_overflow,
+        settings.db_pool_timeout,
+    )
 
 
 def check_database(settings: Settings) -> bool:
@@ -114,22 +150,65 @@ def check_database(settings: Settings) -> bool:
 
 def get_db(settings: Settings) -> Iterator[Session]:
     database_url = normalize_database_url(build_database_url(settings))
-    session_factory = _sessionmaker_for_url(database_url)
+    session_factory = _sessionmaker_for_url(
+        database_url,
+        settings.db_pool_size,
+        settings.db_max_overflow,
+        settings.db_pool_timeout,
+    )
     with session_factory() as session:
         yield session
 
 
 def run_migrations(engine: Engine, migrations_dir: str) -> list[str]:
-    from pathlib import Path
-
-    from sqlalchemy import inspect
-
     migration_path = Path(migrations_dir)
     files = sorted(migration_path.glob("[0-9][0-9][0-9][0-9][0-9][0-9]_*.sql"))
     if not files:
         raise RuntimeError(f"No migrations found in {migration_path}")
 
-    with engine.begin() as connection:
+    with engine.connect() as connection:
+        if engine.dialect.name == "mysql":
+            lock_name = "flingra_schema_migrations"
+            acquired = connection.execute(
+                text("SELECT GET_LOCK(:lock_name, :timeout_seconds)"),
+                {
+                    "lock_name": lock_name,
+                    "timeout_seconds": MIGRATION_LOCK_WAIT_SECONDS,
+                },
+            ).scalar_one_or_none()
+            connection.commit()
+            if acquired == 0:
+                raise RuntimeError(
+                    "Timed out waiting for the database migration lock after "
+                    f"{MIGRATION_LOCK_WAIT_SECONDS} seconds. Another migration may be running."
+                )
+            if acquired is None:
+                raise RuntimeError(
+                    "The database did not return a result for the migration lock. "
+                    "Verify that MySQL/MariaDB named locks are available."
+                )
+            if acquired != 1:
+                raise RuntimeError(
+                    f"Unexpected result while acquiring the database migration lock: {acquired!r}."
+                )
+            try:
+                return _apply_migrations(connection, files)
+            finally:
+                released = connection.execute(
+                    text("SELECT RELEASE_LOCK(:lock_name)"),
+                    {"lock_name": lock_name},
+                ).scalar_one_or_none()
+                connection.commit()
+                if released != 1:
+                    raise RuntimeError("Could not release the database migration lock.")
+
+        return _apply_migrations(connection, files)
+
+
+def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
+    from sqlalchemy import inspect
+
+    with connection.begin():
         connection.exec_driver_sql(
             """
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -139,11 +218,12 @@ def run_migrations(engine: Engine, migrations_dir: str) -> list[str]:
             """
         )
 
-    with engine.connect() as connection:
+    with connection.begin():
         applied = set(
             connection.execute(text("SELECT version FROM schema_migrations")).scalars().all()
         )
-    existing_tables = set(inspect(engine).get_table_names())
+    existing_tables = set(inspect(connection).get_table_names())
+    connection.commit()
 
     if not applied and "accounts" in existing_tables:
         legacy_tables = {
@@ -164,7 +244,7 @@ def run_migrations(engine: Engine, migrations_dir: str) -> list[str]:
             for path in files
             if path.name[:6] in {"000001", "000002", "000003", "000004"}
         ]
-        with engine.begin() as connection:
+        with connection.begin():
             for path in baseline:
                 connection.execute(
                     text("INSERT INTO schema_migrations (version) VALUES (:version)"),
@@ -176,17 +256,225 @@ def run_migrations(engine: Engine, migrations_dir: str) -> list[str]:
     for path in files:
         if path.name in applied:
             continue
-        statements = [
-            statement.strip()
-            for statement in path.read_text().split(";")
-            if statement.strip()
-        ]
-        with engine.begin() as connection:
-            for statement in statements:
-                connection.exec_driver_sql(statement)
+        with connection.begin():
+            if path.name == "000028_admin_mfa.sql":
+                _apply_admin_mfa_migration(connection)
+            elif path.name == "000029_chat_interest_approval.sql":
+                _apply_chat_interest_approval_migration(connection, path)
+            elif path.name == "000030_repair_two_factor_challenges.sql":
+                _apply_two_factor_challenge_repair_migration(connection, path)
+            elif path.name == "000035_dojah_identity_verification.sql":
+                _apply_dojah_identity_verification_migration(connection, path)
+            elif path.name == "000037_signed_media_uploads.sql":
+                _apply_signed_media_uploads_migration(connection, path)
+            else:
+                statements = [
+                    statement.strip()
+                    for statement in path.read_text().split(";")
+                    if statement.strip()
+                ]
+                for statement in statements:
+                    connection.exec_driver_sql(statement)
             connection.execute(
                 text("INSERT INTO schema_migrations (version) VALUES (:version)"),
                 {"version": path.name},
             )
         newly_applied.append(path.name)
     return newly_applied
+
+
+def _apply_chat_interest_approval_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    character_set, collation = _get_account_id_character_set_and_collation(connection, "000029")
+
+    migration_sql = migration_path.read_text()
+    migration_sql, replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {character_set} COLLATE {collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if replacements != 2:
+        raise RuntimeError(
+            "Migration 000029 expected exactly two sender/recipient account ID "
+            "column definitions."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_two_factor_challenge_repair_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    character_set, collation = _get_account_id_character_set_and_collation(connection, "000030")
+    migration_sql = migration_path.read_text()
+    migration_sql, replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {character_set} COLLATE {collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if replacements != 1:
+        raise RuntimeError(
+            "Migration 000030 expected exactly one account ID column definition."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_dojah_identity_verification_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000035",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    media_character_set, media_collation = _get_column_character_set_and_collation(
+        connection,
+        "000035",
+        table_name="media_objects",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, media_replacements = re.subn(
+        r"CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"CHAR(32) CHARACTER SET {media_character_set} COLLATE {media_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 1 or media_replacements != 4:
+        raise RuntimeError(
+            "Migration 000035 expected one account ID and four media ID collation definitions."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_signed_media_uploads_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000037",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    media_character_set, media_collation = _get_column_character_set_and_collation(
+        connection,
+        "000037",
+        table_name="media_objects",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, media_replacements = re.subn(
+        r"CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"CHAR(32) CHARACTER SET {media_character_set} COLLATE {media_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 1 or media_replacements != 1:
+        raise RuntimeError(
+            "Migration 000037 expected one account ID and one media ID collation definition."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _get_account_id_character_set_and_collation(
+    connection: Connection, migration_version: str
+) -> tuple[str, str]:
+    return _get_column_character_set_and_collation(
+        connection,
+        migration_version,
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+
+
+def _get_column_character_set_and_collation(
+    connection: Connection,
+    migration_version: str,
+    *,
+    table_name: str,
+    column_name: str,
+    expected_column_type: str,
+) -> tuple[str, str]:
+    column = connection.execute(
+        text(
+            """
+            SELECT
+                COLUMN_TYPE AS column_type,
+                CHARACTER_SET_NAME AS character_set,
+                COLLATION_NAME AS collation
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+                AND TABLE_NAME = :table_name
+                AND COLUMN_NAME = :column_name
+            """
+        ),
+        {"table_name": table_name, "column_name": column_name},
+    ).mappings().one_or_none()
+    if column is None or str(column["column_type"]).lower() != expected_column_type:
+        raise RuntimeError(
+            f"Migration {migration_version} requires {table_name}.{column_name} to be "
+            f"{expected_column_type.upper()} with a character set and collation."
+        )
+
+    character_set = column["character_set"]
+    collation = column["collation"]
+    if not isinstance(character_set, str) or not isinstance(collation, str):
+        raise RuntimeError(
+            f"Migration {migration_version} could not determine the character set and collation "
+            "of accounts.id."
+        )
+    if not re.fullmatch(r"[A-Za-z0-9_]+", character_set) or not re.fullmatch(
+        r"[A-Za-z0-9_]+", collation
+    ):
+        raise RuntimeError(
+            f"Migration {migration_version} found an invalid character set or collation for "
+            "accounts.id."
+        )
+    return character_set, collation
+
+
+def _apply_admin_mfa_migration(connection: Connection) -> None:
+    from sqlalchemy import inspect
+
+    existing_columns = {
+        column["name"] for column in inspect(connection).get_columns("admin_users")
+    }
+    for column_name, definition in ADMIN_MFA_COLUMNS.items():
+        if column_name not in existing_columns:
+            connection.exec_driver_sql(
+                f"ALTER TABLE admin_users ADD COLUMN {column_name} {definition}"
+            )

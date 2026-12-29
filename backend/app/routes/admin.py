@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal, cast
 
+import pyotp
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy import text
@@ -17,12 +18,25 @@ from app.errors import ApiException, ServiceUnavailable
 from app.routes.auth import get_app_settings
 from app.schemas import (
     AdminAccountUpdateRequest,
+    AdminAccountCreateRequest,
     AdminLoginRequest,
+    AdminMfaVerifyRequest,
+    AdminPasswordChangeRequest,
     AdminReviewDecisionRequest,
     AdminRole,
     AdminSessionResponse,
 )
-from app.security import generate_token, hash_password, hash_token, mask_contact, verify_password
+from app.feature_schemas import CallCreditPriceRequest
+from app.security import (
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_token,
+    hash_password,
+    hash_token,
+    mask_contact,
+    verify_password,
+    verify_totp_with_replay_check,
+)
 from app.storage import ObjectStorage, get_object_storage
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -30,10 +44,11 @@ DbSession = Annotated[Session, Depends(db_session)]
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
 StorageDependency = Annotated[ObjectStorage, Depends(get_object_storage)]
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-REVIEW_ID_PATTERN = re.compile(r"^(profile|document)-([0-9a-f]{32})$")
+REVIEW_ID_PATTERN = re.compile(r"^verification-([0-9a-f]{32})$")
 MAX_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION = timedelta(minutes=15)
 DUMMY_PASSWORD_HASH = hash_password(generate_token())
+ADMIN_COOKIE_PATH = "/"
 
 
 class AdminAccount(dict[str, str]):
@@ -55,30 +70,36 @@ def _as_datetime(value: datetime | str) -> datetime:
 
 
 def _clear_admin_cookies(response: Response, settings: Settings) -> None:
+    same_site = "none" if settings.session_cookie_secure else "lax"
     response.delete_cookie(
         "flingra_admin_session",
-        path="/admin",
+        path=ADMIN_COOKIE_PATH,
         secure=settings.session_cookie_secure,
         httponly=True,
-        samesite="strict",
+        samesite=same_site,
     )
     response.delete_cookie(
         "flingra_admin_csrf",
-        path="/admin",
+        path=ADMIN_COOKIE_PATH,
         secure=settings.session_cookie_secure,
-        samesite="strict",
+        samesite=same_site,
     )
 
 
 def _check_admin_origin(request: Request, settings: Settings) -> None:
     origin = request.headers.get("origin")
     allowed_origins = settings.admin_allowed_origins or settings.allowed_origins
+    if settings.require_origin_allowlist and (
+        not allowed_origins or origin is None or origin not in allowed_origins
+    ):
+        raise ApiException("CSRF_FAILED", "Refresh the page and try again.", 403)
     if allowed_origins and (origin is None or origin not in allowed_origins):
         raise ApiException("CSRF_FAILED", "Refresh the page and try again.", 403)
 
 
 def require_admin_csrf(
     request: Request,
+    response: Response,
     db: DbSession,
     csrf_header: Annotated[str | None, Header(alias="X-CSRF-Token")] = None,
 ) -> None:
@@ -87,7 +108,10 @@ def require_admin_csrf(
     allowed_origins = settings.admin_allowed_origins or settings.allowed_origins
     failure_reason = (
         "origin_not_allowed"
-        if allowed_origins and (origin is None or origin not in allowed_origins)
+        if (
+            settings.require_origin_allowlist
+            or allowed_origins
+        ) and (origin is None or origin not in allowed_origins)
         else None
     )
     cookie_token = request.cookies.get("flingra_admin_csrf")
@@ -96,6 +120,8 @@ def require_admin_csrf(
     elif not hmac.compare_digest(cookie_token, csrf_header):
         failure_reason = failure_reason or "token_mismatch"
     if failure_reason is not None:
+        if cookie_token and re.fullmatch(r"[A-Za-z0-9_-]{20,128}", cookie_token):
+            response.headers["X-CSRF-Token"] = cookie_token
         raw_token = request.cookies.get("flingra_admin_session")
         admin_id = (
             db.execute(
@@ -175,12 +201,11 @@ def require_admin_roles(*roles: AdminRole):
     return dependency
 
 
-def _review_parts(review_id: str) -> tuple[Literal["profile", "identity-document"], str]:
+def _review_parts(review_id: str) -> tuple[Literal["account-verification"], str]:
     match = REVIEW_ID_PATTERN.fullmatch(review_id)
     if match is None:
         raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
-    review_type = "profile" if match.group(1) == "profile" else "identity-document"
-    return review_type, match.group(2)
+    return "account-verification", match.group(1)
 
 
 def _admin_session_response(admin: AdminAccount) -> AdminSessionResponse:
@@ -237,7 +262,8 @@ def admin_login(
         db.execute(
             text(
                 """
-                SELECT id, email, password_hash, failed_login_attempts, locked_until, role
+                SELECT id, email, password_hash, failed_login_attempts, locked_until, role,
+                       totp_secret, totp_enabled, totp_last_used_step
                 FROM admin_users
                 WHERE email = :email AND disabled_at IS NULL
                 """
@@ -289,6 +315,71 @@ def admin_login(
         db.commit()
         raise ApiException("INVALID_ADMIN_CREDENTIALS", "Email or password is incorrect.", 401)
 
+    if admin["totp_enabled"]:
+        code = body.mfa_code or ""
+        secret = decrypt_totp_secret(admin["totp_secret"], settings)
+        if not code:
+            record_audit_event(
+                db,
+                request,
+                event_type="admin.login",
+                actor_type="anonymous",
+                actor_id=None,
+                subject_account_id=None,
+                outcome="denied",
+                metadata={"reason": "mfa_required"},
+            )
+            db.commit()
+            raise ApiException("ADMIN_MFA_REQUIRED", "Enter your authenticator code to continue.", 401)
+        matched_step = verify_totp_with_replay_check(
+            secret,
+            code,
+            admin["totp_last_used_step"],
+            valid_window=1,
+        )
+        if matched_step is None:
+            db.execute(
+                text(
+                    """
+                    UPDATE admin_users
+                    SET locked_until = CASE
+                            WHEN failed_login_attempts >= :lock_threshold THEN :locked_until
+                            ELSE NULL
+                        END,
+                        failed_login_attempts = failed_login_attempts + 1
+                    WHERE id = :admin_id
+                    """
+                ),
+                {
+                    "lock_threshold": MAX_LOGIN_ATTEMPTS - 1,
+                    "locked_until": now + LOCKOUT_DURATION,
+                    "admin_id": admin["id"],
+                },
+            )
+            record_audit_event(
+                db,
+                request,
+                event_type="admin.login",
+                actor_type="anonymous",
+                actor_id=None,
+                subject_account_id=None,
+                outcome="failure",
+                metadata={"reason": "invalid_mfa"},
+            )
+            db.commit()
+            raise ApiException("ADMIN_MFA_INVALID", "The authenticator code is invalid.", 401)
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET totp_last_used_step = :step
+                WHERE id = :admin_id
+                  AND (totp_last_used_step IS NULL OR totp_last_used_step < :step)
+                """
+            ),
+            {"step": matched_step, "admin_id": admin["id"]},
+        )
+
     db.execute(
         text(
             """
@@ -326,14 +417,16 @@ def admin_login(
     db.commit()
 
     csrf_token = generate_token()
+    response.headers["X-CSRF-Token"] = csrf_token
+    same_site = "none" if settings.session_cookie_secure else "lax"
     response.set_cookie(
         "flingra_admin_session",
         raw_token,
         max_age=settings.admin_session_ttl_hours * 3600,
         httponly=True,
         secure=settings.session_cookie_secure,
-        samesite="strict",
-        path="/admin",
+        samesite=same_site,
+        path=ADMIN_COOKIE_PATH,
     )
     response.set_cookie(
         "flingra_admin_csrf",
@@ -341,8 +434,8 @@ def admin_login(
         max_age=settings.admin_session_ttl_hours * 3600,
         httponly=False,
         secure=settings.session_cookie_secure,
-        samesite="strict",
-        path="/admin",
+        samesite=same_site,
+        path=ADMIN_COOKIE_PATH,
     )
     return _admin_session_response(
         AdminAccount({"id": admin["id"], "email": admin["email"], "role": admin["role"]})
@@ -350,10 +443,13 @@ def admin_login(
 
 
 @router.get("/auth/session", response_model=AdminSessionResponse | None)
-def admin_session(request: Request, db: DbSession) -> AdminSessionResponse | None:
+def admin_session(request: Request, response: Response, db: DbSession) -> AdminSessionResponse | None:
     raw_token = request.cookies.get("flingra_admin_session")
     if not raw_token:
         return None
+    csrf_token = request.cookies.get("flingra_admin_csrf")
+    if csrf_token:
+        response.headers["X-CSRF-Token"] = csrf_token
     admin = db.execute(
         text(
             """
@@ -413,6 +509,341 @@ def admin_logout(
     return response
 
 
+@router.post(
+    "/auth/mfa/setup",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def setup_admin_mfa(
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+    settings: SettingsDependency,
+) -> dict[str, str]:
+    already_enabled = db.execute(
+        text("SELECT totp_enabled FROM admin_users WHERE id = :id"),
+        {"id": admin.admin_id},
+    ).scalar_one_or_none()
+    if already_enabled:
+        raise ApiException(
+            "ADMIN_MFA_ALREADY_ENABLED",
+            "Disable current authenticator MFA before setting up a new one.",
+            409,
+        )
+    secret = pyotp.random_base32()
+    db.execute(
+        text("UPDATE admin_users SET totp_pending_secret = :secret WHERE id = :id"),
+        {"secret": encrypt_totp_secret(secret, settings), "id": admin.admin_id},
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.mfa.setup_started",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return {
+        "secret": secret,
+        "provisioningUri": pyotp.TOTP(secret).provisioning_uri(
+            name=admin["email"],
+            issuer_name="Flingra Admin",
+        ),
+    }
+
+
+@router.get("/auth/mfa/status")
+def get_admin_mfa_status(
+    db: DbSession,
+    admin: CurrentAdmin,
+) -> dict[str, bool]:
+    enabled = db.execute(
+        text("SELECT totp_enabled FROM admin_users WHERE id = :id"),
+        {"id": admin.admin_id},
+    ).scalar_one()
+    return {"enabled": bool(enabled)}
+
+
+@router.post(
+    "/auth/mfa/enable",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def enable_admin_mfa(
+    body: AdminMfaVerifyRequest,
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+    settings: SettingsDependency,
+) -> dict[str, bool]:
+    now = _now()
+    state = db.execute(
+        text(
+            """
+            SELECT totp_pending_secret, locked_until, totp_last_used_step
+            FROM admin_users WHERE id = :id
+            """
+        ),
+        {"id": admin.admin_id},
+    ).mappings().first()
+    if state is not None and state["locked_until"] is not None and _as_datetime(state["locked_until"]) > now:
+        raise ApiException("ADMIN_LOCKED", "Too many invalid attempts. Try again later.", 423)
+    raw_secret = state["totp_pending_secret"] if state is not None else None
+    secret = decrypt_totp_secret(raw_secret, settings)
+    matched_step = verify_totp_with_replay_check(
+        secret,
+        body.code,
+        state["totp_last_used_step"] if state is not None else None,
+        valid_window=1,
+    )
+    if matched_step is None:
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET locked_until = CASE
+                        WHEN failed_login_attempts >= :lock_threshold THEN :locked_until
+                        ELSE locked_until
+                    END,
+                    failed_login_attempts = failed_login_attempts + 1
+                WHERE id = :id
+                """
+            ),
+            {
+                "lock_threshold": MAX_LOGIN_ATTEMPTS - 1,
+                "locked_until": now + LOCKOUT_DURATION,
+                "id": admin.admin_id,
+            },
+        )
+        db.commit()
+        raise ApiException("ADMIN_MFA_CODE_INVALID", "The authenticator code is invalid.", 400)
+    db.execute(
+        text(
+            """
+            UPDATE admin_users
+            SET totp_secret = :secret, totp_pending_secret = NULL, totp_enabled = TRUE,
+                totp_last_used_step = :step, failed_login_attempts = 0, locked_until = NULL
+            WHERE id = :id
+            """
+        ),
+        {"secret": raw_secret, "step": matched_step, "id": admin.admin_id},
+    )
+    raw_token = request.cookies.get("flingra_admin_session", "")
+    db.execute(
+        text(
+            """
+            UPDATE admin_sessions SET revoked_at = :now
+            WHERE admin_id = :admin_id AND revoked_at IS NULL
+              AND session_token_hash != :token_hash
+            """
+        ),
+        {"now": _now(), "admin_id": admin.admin_id, "token_hash": hash_token(raw_token)},
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.mfa.enabled",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return {"enabled": True}
+
+
+@router.post(
+    "/auth/mfa/disable",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def disable_admin_mfa(
+    body: AdminMfaVerifyRequest,
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+    settings: SettingsDependency,
+) -> dict[str, bool]:
+    now = _now()
+    state = db.execute(
+        text(
+            """
+            SELECT totp_secret, locked_until, totp_last_used_step
+            FROM admin_users WHERE id = :id AND totp_enabled = TRUE
+            """
+        ),
+        {"id": admin.admin_id},
+    ).mappings().first()
+    if state is not None and state["locked_until"] is not None and _as_datetime(state["locked_until"]) > now:
+        raise ApiException("ADMIN_LOCKED", "Too many invalid attempts. Try again later.", 423)
+    secret = decrypt_totp_secret(state["totp_secret"], settings) if state is not None else None
+    matched_step = verify_totp_with_replay_check(
+        secret,
+        body.code,
+        state["totp_last_used_step"] if state is not None else None,
+        valid_window=1,
+    )
+    if matched_step is None:
+        db.execute(
+            text(
+                """
+                UPDATE admin_users
+                SET locked_until = CASE
+                        WHEN failed_login_attempts >= :lock_threshold THEN :locked_until
+                        ELSE locked_until
+                    END,
+                    failed_login_attempts = failed_login_attempts + 1
+                WHERE id = :id
+                """
+            ),
+            {
+                "lock_threshold": MAX_LOGIN_ATTEMPTS - 1,
+                "locked_until": now + LOCKOUT_DURATION,
+                "id": admin.admin_id,
+            },
+        )
+        db.commit()
+        raise ApiException("ADMIN_MFA_CODE_INVALID", "The authenticator code is invalid.", 400)
+    db.execute(
+        text(
+            """
+            UPDATE admin_users
+            SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled = FALSE,
+                failed_login_attempts = 0, locked_until = NULL
+            WHERE id = :id
+            """
+        ),
+        {"id": admin.admin_id},
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.mfa.disabled",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return {"enabled": False}
+
+
+@router.post(
+    "/auth/password",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def change_admin_password(
+    body: AdminPasswordChangeRequest,
+    request: Request,
+    db: DbSession,
+    admin: CurrentAdmin,
+) -> dict[str, str]:
+    password_hash = db.execute(
+        text("SELECT password_hash FROM admin_users WHERE id = :id"),
+        {"id": admin.admin_id},
+    ).scalar_one()
+    if not verify_password(password_hash, body.current_password):
+        record_audit_event(
+            db,
+            request,
+            event_type="admin.password.change_denied",
+            actor_type="admin",
+            actor_id=admin.admin_id,
+            subject_account_id=None,
+            outcome="denied",
+            metadata={"reason": "current_password_invalid"},
+        )
+        db.commit()
+        raise ApiException("ADMIN_PASSWORD_INVALID", "Current password is incorrect.", 400)
+    if body.current_password == body.new_password:
+        raise ApiException("ADMIN_PASSWORD_UNCHANGED", "Choose a new password different from the current one.", 400)
+    db.execute(
+        text("UPDATE admin_users SET password_hash = :password_hash WHERE id = :id"),
+        {"password_hash": hash_password(body.new_password), "id": admin.admin_id},
+    )
+    raw_token = request.cookies.get("flingra_admin_session", "")
+    db.execute(
+        text(
+            """
+            UPDATE admin_sessions SET revoked_at = :now
+            WHERE admin_id = :admin_id AND revoked_at IS NULL
+              AND session_token_hash != :token_hash
+            """
+        ),
+        {"now": _now(), "admin_id": admin.admin_id, "token_hash": hash_token(raw_token)},
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.password.changed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return {"status": "updated"}
+
+
+@router.get("/call-credits/price")
+def get_call_credit_price(
+    request: Request,
+    db: DbSession,
+    admin: Annotated[AdminAccount, Depends(require_admin_roles("super_admin"))],
+) -> dict[str, int]:
+    price = db.execute(
+        text("SELECT price_naira FROM call_credit_pricing WHERE id = 1")
+    ).scalar_one_or_none()
+    if price is None:
+        raise ServiceUnavailable("Call-credit pricing is not configured.")
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.call_credit_price.viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return {"priceNaira": int(price)}
+
+
+@router.put(
+    "/call-credits/price",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def set_call_credit_price(
+    body: CallCreditPriceRequest,
+    request: Request,
+    db: DbSession,
+    admin: Annotated[AdminAccount, Depends(require_admin_roles("super_admin"))],
+) -> dict[str, int]:
+    result = db.execute(
+        text(
+            """
+            UPDATE call_credit_pricing
+            SET price_naira = :price_naira, updated_at = :now
+            WHERE id = 1
+            """
+        ),
+        {"price_naira": body.price_naira, "now": _now()},
+    )
+    if result.rowcount != 1:
+        raise ServiceUnavailable("Call-credit pricing is not configured.")
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.call_credit_price.updated",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"priceNaira": body.price_naira},
+    )
+    db.commit()
+    return {"priceNaira": body.price_naira}
+
+
 @router.get("/admins")
 def list_admin_accounts(
     request: Request,
@@ -459,6 +890,62 @@ def list_admin_accounts(
     }
 
 
+@router.post(
+    "/admins",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def create_admin_account(
+    body: AdminAccountCreateRequest,
+    request: Request,
+    db: DbSession,
+    admin: Annotated[AdminAccount, Depends(require_admin_roles("super_admin"))],
+) -> dict[str, object]:
+    email = body.email.strip().lower()
+    if not EMAIL_PATTERN.fullmatch(email):
+        raise ApiException("INVALID_ADMIN_EMAIL", "Enter a valid admin email address.")
+    if body.role == "super_admin":
+        active_super_admins = db.execute(
+            text(
+                "SELECT COUNT(*) FROM admin_users "
+                "WHERE role = 'super_admin' AND disabled_at IS NULL"
+            )
+        ).scalar_one()
+        if active_super_admins >= 1:
+            raise ApiException(
+                "SUPER_ADMIN_EXISTS",
+                "Only one active super admin account is allowed.",
+                409,
+            )
+    admin_id = uuid.uuid4().hex
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO admin_users (id, email, password_hash, role)
+                VALUES (:id, :email, :password_hash, :role)
+                """
+            ),
+            {"id": admin_id, "email": email, "password_hash": hash_password(body.password), "role": body.role},
+        )
+    except Exception as exc:
+        db.rollback()
+        if "Duplicate" in str(exc):
+            raise ApiException("ADMIN_EXISTS", "An admin account with that email already exists.", 409) from None
+        raise
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.account.created",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"targetAdminId": admin_id, "role": body.role},
+    )
+    db.commit()
+    return {"adminId": admin_id, "email": email, "role": body.role, "disabled": False, "createdAt": _now()}
+
+
 @router.patch(
     "/admins/{target_admin_id}",
     dependencies=[Depends(require_admin_csrf)],
@@ -503,6 +990,31 @@ def update_admin_account(
         if body.disabled is False
         else target["disabled_at"]
     )
+    becomes_active_super_admin = (
+        role == "super_admin"
+        and disabled_at is None
+        and (target["role"] != "super_admin" or target["disabled_at"] is not None)
+    )
+    if becomes_active_super_admin:
+        active_super_admins = db.execute(
+            text(
+                "SELECT COUNT(*) FROM admin_users "
+                "WHERE role = 'super_admin' AND disabled_at IS NULL"
+            )
+        ).scalar_one()
+        if active_super_admins >= 1:
+            _record_admin_account_denial(
+                db,
+                request,
+                admin,
+                target_admin_id=target_admin_id,
+                reason="super_admin_exists",
+            )
+            raise ApiException(
+                "SUPER_ADMIN_EXISTS",
+                "Only one active super admin account is allowed.",
+                409,
+            )
     removes_active_super_admin = (
         target["role"] == "super_admin"
         and target["disabled_at"] is None
@@ -596,57 +1108,37 @@ def list_reviews(
     db: DbSession,
     admin: Annotated[
         AdminAccount,
-        Depends(require_admin_roles("super_admin", "reviewer")),
+        Depends(require_admin_roles("super_admin", "admin", "reviewer")),
     ],
-    review_type: Literal["all", "profile", "identity-document"] = Query(
-        default="all", alias="type"
-    ),
+    review_type: Literal["all", "account-verification"] = Query(default="all", alias="type"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
     rows = db.execute(
         text(
             """
-            SELECT review_type, review_id, account_id, display_name, review_status,
-                   document_type, created_at
-            FROM (
-                SELECT 'profile' AS review_type,
-                       CONCAT('profile-', p.account_id) AS review_id,
-                       p.account_id, p.display_name,
-                       p.moderation_status AS review_status,
-                       NULL AS document_type, p.updated_at AS created_at
-                FROM profiles p
-                WHERE p.onboarding_complete = TRUE
-                  AND p.moderation_status = 'pending'
-                  AND :include_profiles = 1
-                UNION ALL
-                SELECT 'identity-document' AS review_type,
-                       CONCAT('document-', m.id) AS review_id,
-                       p.account_id, p.display_name,
-                       p.document_verification AS review_status,
-                       p.document_type, m.created_at
-                FROM media_objects m
-                JOIN profiles p ON p.account_id = m.account_id
-                WHERE m.purpose = 'identity-document'
-                  AND p.document_verification = 'pending'
-                  AND :include_documents = 1
-                  AND NOT EXISTS (
-                      SELECT 1 FROM media_objects newer
-                      WHERE newer.account_id = m.account_id
-                        AND newer.purpose = 'identity-document'
-                        AND (
-                            newer.created_at > m.created_at
-                            OR (newer.created_at = m.created_at AND newer.id > m.id)
-                        )
-                  )
-            ) pending_reviews
-            ORDER BY created_at DESC, review_id DESC
+            SELECT CONCAT('verification-', p.account_id) AS review_id,
+                   p.account_id, p.display_name, p.moderation_status,
+                   p.document_verification, p.document_type, m.created_at
+            FROM profiles p
+            JOIN media_objects m ON m.account_id = p.account_id
+            WHERE p.onboarding_complete = TRUE
+              AND p.document_verification = 'pending'
+              AND m.purpose = 'identity-document'
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_objects newer
+                  WHERE newer.account_id = m.account_id
+                    AND newer.purpose = 'identity-document'
+                    AND (
+                        newer.created_at > m.created_at
+                        OR (newer.created_at = m.created_at AND newer.id > m.id)
+                    )
+              )
+            ORDER BY m.created_at DESC, review_id DESC
             LIMIT :limit OFFSET :offset
             """
         ),
         {
-            "include_profiles": int(review_type in {"all", "profile"}),
-            "include_documents": int(review_type in {"all", "identity-document"}),
             "limit": limit + 1,
             "offset": offset,
         },
@@ -655,10 +1147,12 @@ def list_reviews(
     items = [
         {
             "reviewId": row["review_id"],
-            "type": row["review_type"],
+            "type": "account-verification",
             "accountId": row["account_id"],
             "displayName": row["display_name"],
-            "status": row["review_status"],
+            "status": "pending",
+            "profileStatus": row["moderation_status"],
+            "documentStatus": row["document_verification"],
             "documentType": row["document_type"],
             "createdAt": row["created_at"],
         }
@@ -673,7 +1167,7 @@ def list_reviews(
             actor_id=admin.admin_id,
             subject_account_id=str(row["account_id"]),
             outcome="success",
-            metadata={"reviewType": row["review_type"], "reviewId": row["review_id"]},
+            metadata={"reviewType": "account-verification", "reviewId": row["review_id"]},
         )
     record_audit_event(
         db,
@@ -696,7 +1190,7 @@ def get_user_audit_history(
     db: DbSession,
     admin: Annotated[
         AdminAccount,
-        Depends(require_admin_roles("super_admin", "safety_admin", "auditor")),
+        Depends(require_admin_roles("super_admin", "admin", "safety_admin", "auditor")),
     ],
     event_type: str | None = Query(default=None, alias="eventType", min_length=1, max_length=80),
     outcome: Literal["success", "failure", "denied"] | None = None,
@@ -789,66 +1283,36 @@ def get_review(
     db: DbSession,
     admin: Annotated[
         AdminAccount,
-        Depends(require_admin_roles("super_admin", "reviewer")),
+        Depends(require_admin_roles("super_admin", "admin", "reviewer")),
     ],
 ) -> dict[str, object]:
-    review_type, target_id = _review_parts(review_id)
-    if review_type == "profile":
-        row = db.execute(
-            text(
-                """
-                SELECT p.account_id, p.display_name, p.bio, p.photos, p.area, p.identity,
-                       p.moderation_status, p.onboarding_complete,
-                       a.identifier, a.identifier_type, a.date_of_birth
-                FROM profiles p
-                JOIN accounts a ON a.id = p.account_id
-                WHERE p.account_id = :account_id AND p.onboarding_complete = TRUE
-                """
-            ),
-            {"account_id": target_id},
-        ).mappings().first()
-        if row is None:
-            raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
-        record_audit_event(
-            db,
-            request,
-            event_type="admin.review.details_viewed",
-            actor_type="admin",
-            actor_id=admin.admin_id,
-            subject_account_id=str(row["account_id"]),
-            outcome="success",
-            metadata={"reviewType": review_type, "reviewId": review_id},
-        )
-        db.commit()
-        photos = row["photos"]
-        if isinstance(photos, str):
-            photos = json.loads(photos)
-        return {
-            "reviewId": review_id,
-            "type": review_type,
-            "accountId": row["account_id"],
-            "displayName": row["display_name"],
-            "bio": row["bio"],
-            "photos": photos,
-            "area": row["area"],
-            "identity": row["identity"],
-            "dateOfBirth": row["date_of_birth"],
-            "contact": mask_contact(row["identifier"], row["identifier_type"]),
-            "status": row["moderation_status"],
-        }
-
+    review_type, account_id = _review_parts(review_id)
     row = db.execute(
         text(
             """
-            SELECT m.id, m.account_id, m.object_key, m.content_type, m.size_bytes,
-                   m.created_at, p.display_name, p.document_type, p.document_verification
-            FROM media_objects m
-            JOIN profiles p ON p.account_id = m.account_id
-            WHERE m.id = :media_id AND m.purpose = 'identity-document'
+            SELECT p.account_id, p.display_name, p.bio, p.photos, p.area, p.identity,
+                   p.moderation_status, p.document_type, p.document_verification,
+                   a.identifier, a.identifier_type, a.date_of_birth, a.account_state,
+                   m.id AS document_id, m.content_type, m.size_bytes, m.created_at
+            FROM profiles p
+            JOIN accounts a ON a.id = p.account_id
+            JOIN media_objects m ON m.account_id = p.account_id
+            WHERE p.account_id = :account_id
+              AND p.onboarding_complete = TRUE
               AND p.document_verification = 'pending'
+              AND m.purpose = 'identity-document'
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_objects newer
+                  WHERE newer.account_id = m.account_id
+                    AND newer.purpose = 'identity-document'
+                    AND (
+                        newer.created_at > m.created_at
+                        OR (newer.created_at = m.created_at AND newer.id > m.id)
+                    )
+              )
             """
         ),
-        {"media_id": target_id},
+        {"account_id": account_id},
     ).mappings().first()
     if row is None:
         raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
@@ -863,16 +1327,27 @@ def get_review(
         metadata={"reviewType": review_type, "reviewId": review_id},
     )
     db.commit()
+    photos = row["photos"]
+    if isinstance(photos, str):
+        photos = json.loads(photos)
     return {
         "reviewId": review_id,
         "type": review_type,
         "accountId": row["account_id"],
         "displayName": row["display_name"],
+        "bio": row["bio"],
+        "photos": photos,
+        "area": row["area"],
+        "identity": row["identity"],
+        "dateOfBirth": row["date_of_birth"],
+        "contact": mask_contact(row["identifier"], row["identifier_type"]),
+        "accountStatus": row["account_state"],
+        "profileStatus": row["moderation_status"],
+        "documentStatus": row["document_verification"],
         "documentType": row["document_type"],
         "contentType": row["content_type"],
         "sizeBytes": row["size_bytes"],
-        "createdAt": row["created_at"],
-        "status": row["document_verification"],
+        "documentSubmittedAt": row["created_at"],
     }
 
 
@@ -883,30 +1358,38 @@ def get_review_document(
     db: DbSession,
     admin: Annotated[
         AdminAccount,
-        Depends(require_admin_roles("super_admin", "reviewer")),
+        Depends(require_admin_roles("super_admin")),
     ],
     storage: StorageDependency,
 ) -> RedirectResponse:
-    review_type, target_id = _review_parts(review_id)
-    if review_type != "identity-document":
-        raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
+    review_type, account_id = _review_parts(review_id)
     row = db.execute(
         text(
             """
-            SELECT m.account_id, m.object_key
+            SELECT m.account_id, m.object_key, m.content_type
             FROM media_objects m
             JOIN profiles p ON p.account_id = m.account_id
-            WHERE m.id = :media_id
+            WHERE m.account_id = :account_id
               AND m.purpose = 'identity-document'
               AND p.document_verification = 'pending'
+              AND p.onboarding_complete = TRUE
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_objects newer
+                  WHERE newer.account_id = m.account_id
+                    AND newer.purpose = 'identity-document'
+                    AND (
+                        newer.created_at > m.created_at
+                        OR (newer.created_at = m.created_at AND newer.id > m.id)
+                    )
+              )
             """
         ),
-        {"media_id": target_id},
+        {"account_id": account_id},
     ).mappings().first()
     if row is None:
         raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
     try:
-        signed_url = storage.get_url(row["object_key"])
+        signed_url = storage.get_url(row["object_key"], row["content_type"])
     except ServiceUnavailable:
         record_audit_event(
             db,
@@ -938,6 +1421,83 @@ def get_review_document(
     )
 
 
+@router.get("/reviews/{review_id}/profile-photos/{media_id}")
+def get_review_profile_photo(
+    review_id: str,
+    media_id: str,
+    request: Request,
+    db: DbSession,
+    admin: Annotated[
+        AdminAccount,
+        Depends(require_admin_roles("super_admin")),
+    ],
+    storage: StorageDependency,
+) -> RedirectResponse:
+    review_type, account_id = _review_parts(review_id)
+    row = db.execute(
+        text(
+            """
+            SELECT m.object_key, m.content_type
+            FROM media_objects m
+            JOIN profiles p ON p.account_id = m.account_id
+            WHERE m.id = :media_id
+              AND m.account_id = :account_id
+              AND m.purpose = 'profile-photo'
+              AND p.onboarding_complete = TRUE
+              AND p.document_verification = 'pending'
+              AND EXISTS (
+                  SELECT 1 FROM media_objects doc
+                  WHERE doc.account_id = p.account_id
+                    AND doc.purpose = 'identity-document'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM media_objects newer
+                        WHERE newer.account_id = doc.account_id
+                          AND newer.purpose = 'identity-document'
+                          AND (
+                              newer.created_at > doc.created_at
+                              OR (newer.created_at = doc.created_at AND newer.id > doc.id)
+                          )
+                    )
+              )
+            """
+        ),
+        {"account_id": account_id, "media_id": media_id},
+    ).mappings().first()
+    if row is None:
+        raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable.", 404)
+    try:
+        signed_url = storage.get_url(row["object_key"], row["content_type"])
+    except ServiceUnavailable:
+        record_audit_event(
+            db,
+            request,
+            event_type="admin.review.profile_photo_viewed",
+            actor_type="admin",
+            actor_id=admin.admin_id,
+            subject_account_id=account_id,
+            outcome="failure",
+            metadata={"reviewId": review_id, "mediaId": media_id, "reason": "storage_unavailable"},
+        )
+        db.commit()
+        raise
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.review.profile_photo_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={"reviewType": review_type, "reviewId": review_id, "mediaId": media_id},
+    )
+    db.commit()
+    return RedirectResponse(
+        signed_url,
+        status_code=307,
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
 @router.post(
     "/reviews/{review_id}/decision",
     dependencies=[Depends(require_admin_csrf)],
@@ -949,60 +1509,58 @@ def decide_review(
     db: DbSession,
     admin: Annotated[
         AdminAccount,
-        Depends(require_admin_roles("super_admin", "reviewer")),
+        Depends(require_admin_roles("super_admin", "admin", "reviewer")),
     ],
 ) -> dict[str, str]:
     reason = body.reason.strip()
     if not reason:
         raise ApiException("INVALID_REVIEW_DECISION", "A non-empty decision reason is required.")
-    review_type, target_id = _review_parts(review_id)
-    if review_type == "profile":
-        result = db.execute(
-            text(
-                """
-                UPDATE profiles
-                SET moderation_status = :decision
-                WHERE account_id = :account_id
-                  AND onboarding_complete = TRUE
-                  AND moderation_status = 'pending'
-                """
-            ),
-            {"decision": body.decision, "account_id": target_id},
-        )
-    else:
-        result = db.execute(
-            text(
-                """
-                UPDATE profiles
-                SET document_verification = :document_status
-                WHERE account_id = (
-                    SELECT account_id FROM media_objects
-                    WHERE id = :media_id AND purpose = 'identity-document'
-                )
-                  AND document_verification = 'pending'
-                  AND EXISTS (
-                      SELECT 1 FROM media_objects m
-                      WHERE m.id = :media_id
-                        AND m.account_id = profiles.account_id
-                        AND m.purpose = 'identity-document'
-                  )
-                """
-            ),
-            {
-                "document_status": "verified" if body.decision == "approved" else "rejected",
-                "media_id": target_id,
-            },
-        )
+    review_type, account_id = _review_parts(review_id)
+    result = db.execute(
+        text(
+            """
+            UPDATE profiles
+            SET moderation_status = :decision,
+                document_verification = :document_status
+            WHERE account_id = :account_id
+              AND onboarding_complete = TRUE
+              AND document_verification = 'pending'
+              AND EXISTS (
+                  SELECT 1 FROM media_objects doc
+                  WHERE doc.account_id = profiles.account_id
+                    AND doc.purpose = 'identity-document'
+                    AND NOT EXISTS (
+                        SELECT 1 FROM media_objects newer
+                        WHERE newer.account_id = doc.account_id
+                          AND newer.purpose = 'identity-document'
+                          AND (
+                              newer.created_at > doc.created_at
+                              OR (newer.created_at = doc.created_at AND newer.id > doc.id)
+                          )
+                    )
+              )
+            """
+        ),
+        {
+            "decision": body.decision,
+            "document_status": "verified" if body.decision == "approved" else "rejected",
+            "account_id": account_id,
+        },
+    )
     if result.rowcount != 1:
         db.rollback()
         raise ApiException("REVIEW_NOT_FOUND", "This review is unavailable or has already been decided.", 404)
-    subject_account_id = (
-        target_id
-        if review_type == "profile"
-        else db.execute(
-            text("SELECT account_id FROM media_objects WHERE id = :media_id"),
-            {"media_id": target_id},
-        ).scalar_one()
+    db.execute(
+        text(
+            """
+            UPDATE dojah_verifications
+            SET status = 'abandoned', result_reason = 'superseded_by_manual_review',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE account_id = :account_id
+              AND status IN ('starting', 'ongoing', 'pending')
+            """
+        ),
+        {"account_id": account_id},
     )
     record_audit_event(
         db,
@@ -1010,7 +1568,7 @@ def decide_review(
         event_type="admin.review.decided",
         actor_type="admin",
         actor_id=admin.admin_id,
-        subject_account_id=str(subject_account_id),
+        subject_account_id=account_id,
         outcome="success",
         metadata={
             "reviewType": review_type,

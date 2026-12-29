@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Download, Eye } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Field } from '@/components/ui/field'
@@ -8,25 +7,28 @@ import { Select } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Checkbox } from '@/components/ui/checkbox'
+import { StepUpDialog, type StepUpCredentials } from '@/components/ui/step-up-dialog'
 import { PageSpinner } from '@/components/ui/spinner'
 import { useToast } from '@/components/ui/toast'
+import { useSignOut } from '@/lib/hooks/use-sign-out'
 import { getOwnProfile, saveOwnProfile } from '@/lib/api/profiles'
 import { requestAccountDeletion, requestDataExport } from '@/lib/api/settings'
-import { signOut } from '@/lib/api/auth'
-import { useSessionStore } from '@/lib/stores/session-store'
 import type { AudiencePreference } from '@/lib/api/types'
 
 export function PrivacyPage() {
   const { showToast } = useToast()
-  const navigate = useNavigate()
-  const setSession = useSessionStore((state) => state.setSession)
+  const queryClient = useQueryClient()
+  const { signOutAndRedirect } = useSignOut()
   const { data, isLoading } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
 
   const [wantsToDiscover, setWantsToDiscover] = useState<AudiencePreference>('everyone')
   const [discoverableBy, setDiscoverableBy] = useState<AudiencePreference>('everyone')
+  const [showOnMap, setShowOnMap] = useState(false)
   const [saving, setSaving] = useState(false)
   const [exportRequested, setExportRequested] = useState(false)
+  const [exportStepUpOpen, setExportStepUpOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteStepUpOpen, setDeleteStepUpOpen] = useState(false)
   const [deleteConfirmed, setDeleteConfirmed] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
@@ -34,31 +36,32 @@ export function PrivacyPage() {
     if (!data) return
     setWantsToDiscover(data.wantsToDiscover)
     setDiscoverableBy(data.discoverableBy)
+    setShowOnMap(data.showOnMap)
   }, [data])
 
   async function handleSavePreferences() {
     setSaving(true)
     try {
-      await saveOwnProfile({ wantsToDiscover, discoverableBy })
+      const updatedProfile = await saveOwnProfile({ wantsToDiscover, discoverableBy, showOnMap })
+      queryClient.setQueryData(['own-profile'], updatedProfile)
+      setShowOnMap(updatedProfile.showOnMap)
       showToast({ title: 'Preferences saved', variant: 'success' })
     } finally {
       setSaving(false)
     }
   }
 
-  async function handleExport() {
-    await requestDataExport()
+  async function handleExport(credentials: StepUpCredentials) {
+    await requestDataExport(credentials)
     setExportRequested(true)
     showToast({ title: 'Export requested', description: "We'll email you a copy of your data.", variant: 'success' })
   }
 
-  async function handleDelete() {
+  async function handleDelete(credentials: StepUpCredentials) {
     setDeleting(true)
     try {
-      await requestAccountDeletion()
-      await signOut()
-      setSession(null)
-      navigate('/')
+      await requestAccountDeletion(credentials)
+      await signOutAndRedirect('/')
       showToast({ title: 'Account deletion requested', variant: 'info' })
     } finally {
       setDeleting(false)
@@ -96,6 +99,19 @@ export function PrivacyPage() {
               <option value="women">Women</option>
             </Select>
           </Field>
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-ink-100 p-3">
+            <Checkbox
+              checked={showOnMap}
+              onChange={(event) => setShowOnMap(event.target.checked)}
+              disabled={saving}
+            />
+            <span>
+              <span className="block text-sm font-semibold text-ink-900">Visible on map</span>
+              <span className="mt-1 block text-xs leading-5 text-ink-500">
+                Show my approximate location on the Discover map. This is independent of live-location sharing.
+              </span>
+            </span>
+          </label>
           <Button onClick={handleSavePreferences} loading={saving}>
             Save preferences
           </Button>
@@ -110,7 +126,7 @@ export function PrivacyPage() {
           <h2 className="text-lg font-bold text-ink-900">Your data</h2>
         </div>
         <p className="mt-3 text-sm text-ink-500">Request a copy of the data linked to your account.</p>
-        <Button variant="outline" className="mt-4" onClick={handleExport} disabled={exportRequested}>
+        <Button variant="outline" className="mt-4" onClick={() => setExportStepUpOpen(true)} disabled={exportRequested}>
           {exportRequested ? 'Export requested' : 'Request data export'}
         </Button>
       </Card>
@@ -123,8 +139,8 @@ export function PrivacyPage() {
           <h2 className="text-lg font-bold text-danger">Delete account</h2>
         </div>
         <p className="mt-3 text-sm text-ink-500">
-          This permanently removes your profile from discovery. Some records may be retained where required
-          by law.
+          Your profile will be removed from discovery and account access disabled. Records may be retained
+          for legal and safety purposes.
         </p>
         <Button variant="destructive" className="mt-4" onClick={() => setDeleteOpen(true)}>
           Delete account
@@ -139,17 +155,49 @@ export function PrivacyPage() {
       >
         <label className="flex items-start gap-3 text-sm text-ink-700">
           <Checkbox checked={deleteConfirmed} onChange={(event) => setDeleteConfirmed(event.target.checked)} />
-          I understand this is permanent and I want to delete my account.
+          I understand my account access will be disabled, and records may be retained for legal and safety purposes.
         </label>
         <div className="mt-5 flex gap-3">
           <Button variant="secondary" className="flex-1" onClick={() => setDeleteOpen(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" className="flex-1" disabled={!deleteConfirmed} loading={deleting} onClick={handleDelete}>
+          <Button
+            variant="destructive"
+            className="flex-1"
+            disabled={!deleteConfirmed}
+            loading={deleting}
+            onClick={() => {
+              setDeleteOpen(false)
+              setDeleteStepUpOpen(true)
+            }}
+          >
             Delete my account
           </Button>
         </div>
       </Dialog>
+
+      <StepUpDialog
+        open={exportStepUpOpen}
+        onClose={() => setExportStepUpOpen(false)}
+        title="Verify to export your data"
+        description="Confirm your password before requesting a copy of your account data."
+        confirmLabel="Request export"
+        twoFactorEnabled={Boolean(data?.twoFactorEnabled)}
+        twoFactorMethod={data?.twoFactorMethod}
+        onConfirm={handleExport}
+      />
+
+      <StepUpDialog
+        open={deleteStepUpOpen}
+        onClose={() => setDeleteStepUpOpen(false)}
+        title="Verify to delete your account"
+        description="Confirm your password to permanently schedule your account for deletion."
+        confirmLabel="Delete my account"
+        confirmVariant="destructive"
+        twoFactorEnabled={Boolean(data?.twoFactorEnabled)}
+        twoFactorMethod={data?.twoFactorMethod}
+        onConfirm={handleDelete}
+      />
     </div>
   )
 }

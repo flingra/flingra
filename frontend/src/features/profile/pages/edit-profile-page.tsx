@@ -1,7 +1,8 @@
-import { type ChangeEvent, useEffect, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Camera, Crown, Images, Lock, Unlock, Video as VideoIcon, X } from 'lucide-react'
 import { Card } from '@/components/ui/card'
+import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
 import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -10,9 +11,10 @@ import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState, ErrorState } from '@/components/ui/state-message'
 import { Badge } from '@/components/ui/badge'
 import { useToast } from '@/components/ui/toast'
-import { VideoThumbnail } from '@/components/ui/video-thumbnail'
+import { createBlurredVideoPreview, VideoThumbnail } from '@/components/ui/video-thumbnail'
 import { VideoPlayerDialog } from '@/components/ui/video-player-dialog'
 import { getOwnProfile, saveOwnProfile, uploadPhoto, uploadVideo } from '@/lib/api/profiles'
+import { resolveMediaUrl } from '@/lib/api/client'
 import { listMyPosts } from '@/lib/api/posts'
 import type { ProfileVideo } from '@/lib/api/types'
 
@@ -22,18 +24,33 @@ export function EditProfilePage() {
   const { data, isLoading, isError, refetch } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
   const { data: myPosts } = useQuery({ queryKey: ['my-posts'], queryFn: listMyPosts })
 
+  const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [bio, setBio] = useState('')
   const [photos, setPhotos] = useState<string[]>([])
   const [videos, setVideos] = useState<ProfileVideo[]>([])
+  const [photoPreview, setPhotoPreview] = useState<{ url: string; state: MediaUploadState } | null>(null)
+  const [videoPreview, setVideoPreview] = useState<{ url: string; state: MediaUploadState } | null>(null)
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadingVideo, setUploadingVideo] = useState(false)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
+  const localPreviewUrls = useRef(new Set<string>())
+
+  useEffect(() => () => {
+    localPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPreviewUrls.current.clear()
+  }, [])
+
+  function revokePreview(url: string) {
+    URL.revokeObjectURL(url)
+    localPreviewUrls.current.delete(url)
+  }
 
   useEffect(() => {
     if (!data) return
+    setUsername(data.username)
     setDisplayName(data.displayName)
     setBio(data.bio)
     setPhotos(data.photos)
@@ -43,12 +60,25 @@ export function EditProfilePage() {
 
   async function handleAddPhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (!file) return
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    setPhotoPreview({ url: previewUrl, state: 'uploading' })
     setUploading(true)
     try {
       const url = await uploadPhoto(file)
       setPhotos((current) => [...current, url])
       setDirty(true)
+      setPhotoPreview(null)
+      revokePreview(previewUrl)
+    } catch (error) {
+      setPhotoPreview({ url: previewUrl, state: 'failed' })
+      showToast({
+        title: 'Could not upload photo',
+        description: error instanceof Error ? error.message : 'Check your connection and try again.',
+        variant: 'error',
+      })
     } finally {
       setUploading(false)
     }
@@ -61,15 +91,48 @@ export function EditProfilePage() {
 
   async function handleAddVideo(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
+    event.target.value = ''
     if (!file) return
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    setVideoPreview({ url: previewUrl, state: 'uploading' })
     setUploadingVideo(true)
     try {
+      let previewImage: string | undefined
+      try {
+        previewImage = await createBlurredVideoPreview(file)
+      } catch {
+        showToast({
+          title: 'Video preview unavailable',
+          description: 'The video can still be uploaded, but it will not have a blurred preview.',
+          variant: 'info',
+        })
+      }
       const url = await uploadVideo(file)
-      setVideos((current) => [...current, { url }])
+      setVideos((current) => [...current, { url, ...(previewImage ? { previewImage } : {}) }])
       setDirty(true)
+      setVideoPreview(null)
+      revokePreview(previewUrl)
+    } catch (error) {
+      setVideoPreview({ url: previewUrl, state: 'failed' })
+      showToast({
+        title: 'Could not upload video',
+        description: error instanceof Error ? error.message : 'Check your connection and try again.',
+        variant: 'error',
+      })
     } finally {
       setUploadingVideo(false)
     }
+  }
+
+  function removePhotoPreview() {
+    if (photoPreview) revokePreview(photoPreview.url)
+    setPhotoPreview(null)
+  }
+
+  function removeVideoPreview() {
+    if (videoPreview) revokePreview(videoPreview.url)
+    setVideoPreview(null)
   }
 
   function removeVideo(index: number) {
@@ -91,6 +154,7 @@ export function EditProfilePage() {
 
   function handleCancel() {
     if (!data) return
+    setUsername(data.username)
     setDisplayName(data.displayName)
     setBio(data.bio)
     setPhotos(data.photos)
@@ -101,12 +165,16 @@ export function EditProfilePage() {
   async function handleSave() {
     setSaving(true)
     try {
-      await saveOwnProfile({ displayName, bio, photos, videos })
+      await saveOwnProfile({ username, displayName, bio, photos, videos })
       await queryClient.invalidateQueries({ queryKey: ['own-profile'] })
       setDirty(false)
       showToast({ title: 'Profile saved', variant: 'success' })
-    } catch {
-      showToast({ title: 'Could not save profile', description: 'Check your connection and try again.', variant: 'error' })
+    } catch (error) {
+      showToast({
+        title: 'Could not save profile',
+        description: error instanceof Error ? error.message : 'Check your connection and try again.',
+        variant: 'error',
+      })
     } finally {
       setSaving(false)
     }
@@ -120,6 +188,11 @@ export function EditProfilePage() {
       </div>
     )
   }
+
+  const usernameChangeLocked =
+    !!data?.usernameChangeAvailableAt && new Date(data.usernameChangeAvailableAt).getTime() > Date.now()
+  const displayNameChangeLocked =
+    !!data?.displayNameChangeAvailableAt && new Date(data.displayNameChangeAvailableAt).getTime() > Date.now()
 
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
@@ -144,7 +217,7 @@ export function EditProfilePage() {
             <div className="flex flex-wrap gap-3">
               {photos.map((photo, index) => (
                 <div key={photo} className="relative size-20">
-                  <img src={photo} alt="" className="size-full rounded-2xl object-cover" />
+                  <img src={resolveMediaUrl(photo)} alt="" className="size-full rounded-2xl object-cover" />
                   <button
                     type="button"
                     onClick={() => removePhoto(index)}
@@ -155,25 +228,44 @@ export function EditProfilePage() {
                   </button>
                 </div>
               ))}
-              <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
-                <Camera className="size-5" aria-hidden="true" />
-                <span className="text-xs">{uploading ? 'Uploading' : 'Add'}</span>
-                <input type="file" accept="image/*" className="sr-only" onChange={handleAddPhoto} disabled={uploading} />
-              </label>
+              {photoPreview && (
+                <div className="relative size-20">
+                  <MediaUploadOverlay state={photoPreview.state} label="profile photo" className="size-full rounded-2xl">
+                    <img src={photoPreview.url} alt="" className="size-full object-cover" />
+                  </MediaUploadOverlay>
+                  {photoPreview.state === 'failed' && (
+                    <button
+                      type="button"
+                      onClick={removePhotoPreview}
+                      aria-label="Remove failed photo preview"
+                      className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+              {data?.canCreateContent && (
+                <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
+                  <Camera className="size-5" aria-hidden="true" />
+                  <span className="text-xs">Add</span>
+                  <input type="file" accept="image/*" className="sr-only" onChange={handleAddPhoto} disabled={uploading} />
+                </label>
+              )}
             </div>
           </div>
 
-          <div>
-            <p className="mb-2 text-sm font-medium text-ink-800">Videos</p>
-            {data?.identity === 'woman' && (
-              <p className="mb-3 text-xs text-ink-400">Lock a video and set a price — viewers pay to unlock it.</p>
-            )}
-            <div className={data?.identity === 'woman' ? 'grid grid-cols-2 gap-3 sm:grid-cols-3' : 'flex flex-wrap gap-3'}>
-              {videos.map((video, index) =>
-                data?.identity === 'woman' ? (
+          {data?.canCreateContent && (
+            <div>
+              <p className="mb-2 text-sm font-medium text-ink-800">Videos</p>
+              <p className="mb-3 text-xs text-ink-400">
+                Set a price up to ₦3,000. Each unlock lasts 30 days and is non-refundable.
+              </p>
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {videos.map((video, index) => (
                   <div key={video.url} className="rounded-2xl border border-ink-100 p-2">
                     <div className="relative aspect-square w-full">
-                      <VideoThumbnail src={video.url} onClick={() => setPlayingVideo(video.url)} />
+                      <VideoThumbnail src={resolveMediaUrl(video.url)} onClick={() => setPlayingVideo(resolveMediaUrl(video.url))} />
                       <button
                         type="button"
                         onClick={() => removeVideo(index)}
@@ -195,6 +287,7 @@ export function EditProfilePage() {
                       <input
                         type="number"
                         min={100}
+                        max={3000}
                         value={video.priceNaira ?? ''}
                         onChange={(event) => setVideoPrice(index, Number(event.target.value))}
                         aria-label="Price in Naira"
@@ -203,32 +296,67 @@ export function EditProfilePage() {
                       />
                     )}
                   </div>
-                ) : (
-                  <div key={video.url} className="relative size-20">
-                    <VideoThumbnail src={video.url} onClick={() => setPlayingVideo(video.url)} />
-                    <button
-                      type="button"
-                      onClick={() => removeVideo(index)}
-                      aria-label="Remove video"
-                      className="absolute -right-1.5 -top-1.5 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
-                    >
-                      <X className="size-3" aria-hidden="true" />
-                    </button>
+                ))}
+                {videoPreview && (
+                  <div className="relative rounded-2xl border border-ink-100 p-2">
+                    <MediaUploadOverlay state={videoPreview.state} label="profile video" className="aspect-square w-full rounded-xl">
+                      {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                      <video src={videoPreview.url} controls className="size-full object-cover" />
+                    </MediaUploadOverlay>
+                    {videoPreview.state === 'failed' && (
+                      <button
+                        type="button"
+                        onClick={removeVideoPreview}
+                        aria-label="Remove failed video preview"
+                        className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                      >
+                        <X className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
-                ),
-              )}
-              <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
-                <VideoIcon className="size-5" aria-hidden="true" />
-                <span className="text-xs">{uploadingVideo ? 'Uploading' : 'Add'}</span>
-                <input type="file" accept="video/*" className="sr-only" onChange={handleAddVideo} disabled={uploadingVideo} />
-              </label>
+                )}
+                <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
+                  <VideoIcon className="size-5" aria-hidden="true" />
+                  <span className="text-xs">Add</span>
+                  <input type="file" accept="video/*" className="sr-only" onChange={handleAddVideo} disabled={uploadingVideo} />
+                </label>
+              </div>
             </div>
-          </div>
+          )}
 
-          <Field id="displayName" label="Display name">
+          <Field
+            id="username"
+            label="Username"
+            hint={
+              usernameChangeLocked
+                ? `You can change your username again on ${new Date(data.usernameChangeAvailableAt!).toLocaleDateString()}.`
+                : 'You can change your username once every 60 days.'
+            }
+          >
+            <Input
+              id="username"
+              value={username}
+              disabled={usernameChangeLocked}
+              onChange={(event) => {
+                setUsername(event.target.value)
+                setDirty(true)
+              }}
+            />
+          </Field>
+
+          <Field
+            id="displayName"
+            label="Display name"
+            hint={
+              displayNameChangeLocked
+                ? `You can change your display name again on ${new Date(data.displayNameChangeAvailableAt!).toLocaleDateString()}.`
+                : 'You can change your display name once every 21 days.'
+            }
+          >
             <Input
               id="displayName"
               value={displayName}
+              disabled={displayNameChangeLocked}
               onChange={(event) => {
                 setDisplayName(event.target.value)
                 setDirty(true)
@@ -294,7 +422,7 @@ export function EditProfilePage() {
                   </>
                 ) : (
                   <>
-                    <img src={post.photos[0]} alt="" className="size-full object-cover" />
+                    <img src={resolveMediaUrl(post.photos[0])} alt="" className="size-full object-cover" />
                     {post.photos.length > 1 && (
                       <span className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-xs font-medium text-white">
                         <Images className="size-3" aria-hidden="true" /> {post.photos.length}

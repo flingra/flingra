@@ -1,0 +1,113 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend and test dependencies
+        run: python -m pip install -e "backend/.[test]"
+
+      - name: Run backend tests
+        run: python -m pytest -q backend/tests
+
+  deploy-frontend:
+    name: Deploy frontend to Vercel
+    needs: frontend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Trigger Vercel production deployment
+        if: env.VERCEL_DEPLOY_HOOK_URL != ''
+        run: |
+          curl --fail --silent --show-error \
+            --request POST \
+            --output /dev/null \
+            --write-out 'Vercel accepted the production deploy request (HTTP %{http_code}).\n' \
+            "$VERCEL_DEPLOY_HOOK_URL"
+
+      - name: Skip deployment when no Vercel hook is configured
+        if: env.VERCEL_DEPLOY_HOOK_URL == ''
+        run: echo "VERCEL_DEPLOY_HOOK_URL is not configured; frontend deployment skipped."
+
+  deploy-backend:
+    name: Deploy backend services to Render
+    needs: backend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      RENDER_API_DEPLOY_HOOK_URL: ${{ secrets.RENDER_API_DEPLOY_HOOK_URL }}
+      RENDER_POLLING_DEPLOY_HOOK_URL: ${{ secrets.RENDER_POLLING_DEPLOY_HOOK_URL }}
+      RENDER_WORKER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_WORKER_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Trigger configured Render deployments
+        run: |
+          trigger_deploy() {
+            service="$1"
+            hook_url="$2"
+            if [ -z "$hook_url" ]; then
+              echo "$service deploy hook is not configured; deployment skipped."
+              return
+            fi
+            curl --fail --silent --show-error \
+              --request POST \
+              --output /dev/null \
+              --write-out "$service deploy request accepted (HTTP %{http_code}).\n" \
+              "$hook_url"
+          }
+
+          trigger_deploy "Render API" "$RENDER_API_DEPLOY_HOOK_URL"
+          trigger_deploy "Render polling service" "$RENDER_POLLING_DEPLOY_HOOK_URL"
+          trigger_deploy "Render worker" "$RENDER_WORKER_DEPLOY_HOOK_URL"

@@ -7,4 +7,6 @@ from app.database import get_db
 
 
 def db_session(request: Request) -> Iterator[Session]:
-    yield from get_db(request.app.state.settings)
+    for db in get_db(request.app.state.settings):
+        db.info["realtime_publisher"] = request.app.state.realtime_publisher
+        yield db

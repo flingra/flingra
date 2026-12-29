@@ -1,6 +1,7 @@
 import json
 import uuid
 
+import pyotp
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
@@ -28,11 +29,12 @@ def seed_admin(client, email="reviewer@example.test", password="a-very-long-admi
     return admin_id
 
 
-def seed_pending_document(client) -> tuple[str, str]:
+def seed_pending_document(client) -> tuple[str, str, str]:
     db_generator = client.app.dependency_overrides[db_session]()
     db = next(db_generator)
     account_id = uuid.uuid4().hex
     media_id = uuid.uuid4().hex
+    profile_photo_id = uuid.uuid4().hex
     try:
         db.execute(
             text(
@@ -62,12 +64,28 @@ def seed_pending_document(client) -> tuple[str, str]:
                     moderation_status, onboarding_complete, document_verification, document_type
                 )
                 VALUES (
-                    :account_id, 'Member', 'Profile bio', '[]', '25–30', '[]', 'woman',
+                    :account_id, 'Member', 'Profile bio', :photos, '25–30', '[]', 'woman',
                     'pending', TRUE, 'pending', 'NIN'
                 )
                 """
             ),
-            {"account_id": account_id},
+            {"account_id": account_id, "photos": json.dumps([f"/media/{profile_photo_id}"])},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO media_objects (
+                    id, account_id, purpose, object_key, content_type, size_bytes, sha256
+                )
+                VALUES (:id, :account_id, 'profile-photo', :object_key, 'image/jpeg', 20, :sha256)
+                """
+            ),
+            {
+                "id": profile_photo_id,
+                "account_id": account_id,
+                "object_key": f"accounts/{account_id}/profile-photos/{profile_photo_id}",
+                "sha256": "b" * 64,
+            },
         )
         db.execute(
             text(
@@ -88,7 +106,7 @@ def seed_pending_document(client) -> tuple[str, str]:
         db.commit()
     finally:
         db_generator.close()
-    return account_id, media_id
+    return account_id, media_id, profile_photo_id
 
 
 def set_admin_role(client, admin_id: str, role: str) -> None:
@@ -116,6 +134,7 @@ def test_admin_login_is_separate_and_csrf_protected(api_client) -> None:
     response = admin_login(client)
 
     assert response.status_code == 200
+    assert response.headers["X-CSRF-Token"] == client.cookies["flingra_admin_csrf"]
     assert response.json() == {
         "adminId": admin_id,
         "email": "reviewer@example.test",
@@ -123,8 +142,11 @@ def test_admin_login_is_separate_and_csrf_protected(api_client) -> None:
     }
     cookie_headers = response.headers.get_list("set-cookie")
     assert any("flingra_admin_session=" in header and "HttpOnly" in header for header in cookie_headers)
-    assert any("flingra_admin_session=" in header and "SameSite=strict" in header for header in cookie_headers)
-    assert client.get("/admin/auth/session").json() == response.json()
+    assert any("flingra_admin_session=" in header and "SameSite=lax" in header for header in cookie_headers)
+    assert any("flingra_admin_session=" in header and "Path=/" in header for header in cookie_headers)
+    session_response = client.get("/admin/auth/session")
+    assert session_response.json() == response.json()
+    assert session_response.headers["X-CSRF-Token"] == client.cookies["flingra_admin_csrf"]
     assert client.post("/admin/auth/signup").status_code == 404
 
     missing_csrf = client.post("/admin/auth/logout")
@@ -137,28 +159,83 @@ def test_admin_login_is_separate_and_csrf_protected(api_client) -> None:
         headers={"X-CSRF-Token": csrf_token},
     )
     assert logged_out.status_code == 204
+    assert any(
+        "flingra_admin_session=" in header and "Path=/" in header and "Max-Age=0" in header
+        for header in logged_out.headers.get_list("set-cookie")
+    )
     assert client.get("/admin/auth/session").json() is None
+
+
+def test_admin_mfa_and_password_change_flow(api_client) -> None:
+    client, _ = api_client
+    admin_id = seed_admin(client)
+    assert admin_login(client).status_code == 200
+    csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+
+    setup = client.post("/admin/auth/mfa/setup", headers=csrf)
+    assert setup.status_code == 200
+    secret = setup.json()["secret"]
+    import time
+    totp = pyotp.TOTP(secret)
+    base_time = int(time.time())
+    code = totp.at(base_time - 30)
+    enabled = client.post("/admin/auth/mfa/enable", headers=csrf, json={"code": code})
+    assert enabled.status_code == 200
+    assert enabled.json() == {"enabled": True}
+
+    client.post("/admin/auth/logout", headers=csrf)
+    required = admin_login(client)
+    assert required.status_code == 401
+    assert required.json()["error"]["code"] == "ADMIN_MFA_REQUIRED"
+    authenticated = client.post(
+        "/admin/auth/login",
+        json={"email": "reviewer@example.test", "password": "a-very-long-admin-password", "mfaCode": totp.at(base_time)},
+    )
+    assert authenticated.status_code == 200
+
+    password_change = client.post(
+        "/admin/auth/password",
+        headers={"X-CSRF-Token": client.cookies["flingra_admin_csrf"]},
+        json={
+            "currentPassword": "a-very-long-admin-password",
+            "newPassword": "an-even-longer-new-admin-password",
+        },
+    )
+    assert password_change.status_code == 200
+    assert password_change.json() == {"status": "updated"}
+    assert admin_login(client).status_code == 401
+    assert client.post(
+        "/admin/auth/login",
+        json={
+            "email": "reviewer@example.test",
+            "password": "an-even-longer-new-admin-password",
+            "mfaCode": totp.at(base_time + 30),
+        },
+    ).status_code == 200
+    assert admin_id
 
 
 def test_admin_reviews_are_user_scoped_audited_and_paginated(api_client) -> None:
     client, _ = api_client
-    account_id, media_id = seed_pending_document(client)
+    account_id, media_id, profile_photo_id = seed_pending_document(client)
     admin_id = seed_admin(client)
     set_admin_role(client, admin_id, "super_admin")
     assert admin_login(client).status_code == 200
     csrf_token = client.cookies["flingra_admin_csrf"]
 
-    queue = client.get("/admin/reviews", params={"type": "identity-document", "limit": 1})
+    queue = client.get("/admin/reviews", params={"type": "account-verification", "limit": 1})
     assert queue.status_code == 200
-    review_id = f"document-{media_id}"
+    review_id = f"verification-{account_id}"
     assert queue.json() == {
         "items": [
             {
                 "reviewId": review_id,
-                "type": "identity-document",
+                "type": "account-verification",
                 "accountId": account_id,
                 "displayName": "Member",
                 "status": "pending",
+                "profileStatus": "pending",
+                "documentStatus": "pending",
                 "documentType": "NIN",
                 "createdAt": queue.json()["items"][0]["createdAt"],
             }
@@ -168,8 +245,16 @@ def test_admin_reviews_are_user_scoped_audited_and_paginated(api_client) -> None
 
     details = client.get(f"/admin/reviews/{review_id}")
     assert details.status_code == 200
-    assert details.json()["status"] == "pending"
+    assert details.json()["profileStatus"] == "pending"
+    assert details.json()["documentStatus"] == "pending"
     assert details.json()["accountId"] == account_id
+    assert details.json()["dateOfBirth"] == "1995-02-10"
+    assert details.json()["documentType"] == "NIN"
+    assert details.json()["photos"] == [f"/media/{profile_photo_id}"]
+
+    dashboard = client.get("/admin/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json()["pendingAccountVerifications"] == 1
 
     document = client.get(
         f"/admin/reviews/{review_id}/document",
@@ -179,6 +264,14 @@ def test_admin_reviews_are_user_scoped_audited_and_paginated(api_client) -> None
     assert "private, no-store" in document.headers["cache-control"]
     assert document.headers["location"].endswith(
         f"accounts/{account_id}/identity-documents/{media_id}"
+    )
+    profile_photo = client.get(
+        f"/admin/reviews/{review_id}/profile-photos/{profile_photo_id}",
+        follow_redirects=False,
+    )
+    assert profile_photo.status_code == 307
+    assert profile_photo.headers["location"].endswith(
+        f"accounts/{account_id}/profile-photos/{profile_photo_id}"
     )
 
     decision = client.post(
@@ -207,10 +300,14 @@ def test_admin_reviews_are_user_scoped_audited_and_paginated(api_client) -> None
     db = next(db_generator)
     try:
         status = db.execute(
-            text("SELECT document_verification FROM profiles WHERE account_id = :account_id"),
+            text(
+                "SELECT document_verification, moderation_status "
+                "FROM profiles WHERE account_id = :account_id"
+            ),
             {"account_id": account_id},
-        ).scalar_one()
-        assert status == "verified"
+        ).one()
+        assert status.document_verification == "verified"
+        assert status.moderation_status == "approved"
         stored_events = db.execute(
             text("SELECT metadata FROM platform_audit_events WHERE subject_account_id = :account_id"),
             {"account_id": account_id},
@@ -218,6 +315,35 @@ def test_admin_reviews_are_user_scoped_audited_and_paginated(api_client) -> None
         assert all("secure-password-123" not in json.dumps(event) for event in stored_events)
     finally:
         db_generator.close()
+
+
+def test_admin_account_review_waits_for_identity_document(api_client) -> None:
+    client, _ = api_client
+    account_id, media_id, _ = seed_pending_document(client)
+    seed_admin(client)
+    assert admin_login(client).status_code == 200
+
+    db_generator = client.app.dependency_overrides[db_session]()
+    db = next(db_generator)
+    try:
+        db.execute(
+            text("DELETE FROM media_objects WHERE id = :media_id"),
+            {"media_id": media_id},
+        )
+        db.execute(
+            text(
+                "UPDATE profiles SET document_verification = 'unverified' "
+                "WHERE account_id = :account_id"
+            ),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        db_generator.close()
+
+    queue = client.get("/admin/reviews")
+    assert queue.status_code == 200
+    assert queue.json()["items"] == []
 
 
 def test_admin_login_failures_are_audited_without_exposing_credentials(api_client) -> None:
@@ -255,6 +381,9 @@ def test_reviewer_role_cannot_access_audit_or_admin_management(api_client) -> No
     assert admin_login(client).status_code == 200
 
     assert client.get("/admin/reviews").status_code == 200
+    dashboard = client.get("/admin/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json() == {"pendingAccountVerifications": 0}
     assert client.get("/admin/users/missing/audit").status_code == 403
     assert client.get("/admin/admins").status_code == 403
 
@@ -318,3 +447,40 @@ def test_super_admin_can_change_roles_and_disable_accounts(api_client) -> None:
         assert "admin.authorization.denied" in audit_events
     finally:
         db_generator.close()
+
+
+def test_admin_role_is_available_and_only_one_super_admin_is_allowed(api_client) -> None:
+    client, _ = api_client
+    owner_id = seed_admin(client, email="owner@example.test")
+    set_admin_role(client, owner_id, "super_admin")
+    target_id = seed_admin(client, email="staff@example.test")
+    assert admin_login(client, email="owner@example.test").status_code == 200
+    csrf_token = client.cookies["flingra_admin_csrf"]
+
+    changed = client.patch(
+        f"/admin/admins/{target_id}",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"role": "admin"},
+    )
+    assert changed.status_code == 200
+    assert changed.json()["role"] == "admin"
+
+    promoted = client.patch(
+        f"/admin/admins/{target_id}",
+        headers={"X-CSRF-Token": csrf_token},
+        json={"role": "super_admin"},
+    )
+    assert promoted.status_code == 409
+    assert promoted.json()["error"]["code"] == "SUPER_ADMIN_EXISTS"
+
+    duplicate = client.post(
+        "/admin/admins",
+        headers={"X-CSRF-Token": csrf_token},
+        json={
+            "email": "second-super@example.test",
+            "password": "a-very-long-admin-password",
+            "role": "super_admin",
+        },
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "SUPER_ADMIN_EXISTS"

@@ -1,7 +1,8 @@
-import { type ChangeEvent, useState } from 'react'
+import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ImagePlus, Video as VideoIcon, X } from 'lucide-react'
 import { Drawer } from '@/components/ui/drawer'
+import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
 import { Field } from '@/components/ui/field'
 import { Textarea } from '@/components/ui/textarea'
 import { Chip } from '@/components/ui/chip'
@@ -12,6 +13,7 @@ import { createPost } from '@/lib/api/posts'
 import { ApiError } from '@/lib/api/types'
 
 type Mode = 'photos' | 'video'
+type PendingPreview = { id: string; url: string; state: MediaUploadState }
 
 const MIN_PHOTOS = 3
 
@@ -21,16 +23,33 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
   const [mode, setMode] = useState<Mode>('photos')
   const [photos, setPhotos] = useState<string[]>([])
   const [video, setVideo] = useState<string | null>(null)
+  const [photoPreviews, setPhotoPreviews] = useState<PendingPreview[]>([])
+  const [videoPreview, setVideoPreview] = useState<PendingPreview | null>(null)
   const [caption, setCaption] = useState('')
   const [uploading, setUploading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const localPreviewUrls = useRef(new Set<string>())
 
   const canPost = photos.length >= MIN_PHOTOS || Boolean(video)
 
+  useEffect(() => () => {
+    localPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPreviewUrls.current.clear()
+  }, [])
+
+  function revokePreview(url: string) {
+    URL.revokeObjectURL(url)
+    localPreviewUrls.current.delete(url)
+  }
+
   function reset() {
+    localPreviewUrls.current.forEach((url) => URL.revokeObjectURL(url))
+    localPreviewUrls.current.clear()
     setPhotos([])
     setVideo(null)
+    setPhotoPreviews([])
+    setVideoPreview(null)
     setCaption('')
     setError(null)
     setMode('photos')
@@ -45,10 +64,42 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (files.length === 0) return
+    const previews = files.map((file) => {
+      const url = URL.createObjectURL(file)
+      localPreviewUrls.current.add(url)
+      return {
+        file,
+        preview: { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, url, state: 'uploading' as const },
+      }
+    })
+    setPhotoPreviews((current) => [...current, ...previews.map(({ preview }) => preview)])
+    setError(null)
     setUploading(true)
     try {
-      const urls = await Promise.all(files.map((file) => uploadPhoto(file)))
-      setPhotos((current) => [...current, ...urls])
+      const uploaded = await Promise.all(previews.map(async ({ file, preview }) => {
+        try {
+          const url = await uploadPhoto(file)
+          revokePreview(preview.url)
+          return { preview, url, error: null }
+        } catch (uploadError) {
+          setPhotoPreviews((current) => current.map((item) => (
+            item.id === preview.id ? { ...item, state: 'failed' } : item
+          )))
+          return {
+            preview,
+            url: null,
+            error: uploadError instanceof Error ? uploadError.message : 'An unexpected upload error occurred.',
+          }
+        }
+      }))
+      setPhotos((current) => [...current, ...uploaded.flatMap(({ url }) => url ? [url] : [])])
+      setPhotoPreviews((current) => current.filter((item) => (
+        !uploaded.some((result) => result.preview.id === item.id && result.url)
+      )))
+      if (uploaded.some(({ url }) => !url)) {
+        const uploadError = uploaded.find((result) => result.error)?.error
+        setError(`One or more photos could not be uploaded. ${uploadError ?? 'Remove failed previews and try again.'}`)
+      }
     } finally {
       setUploading(false)
     }
@@ -58,12 +109,34 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    const previewUrl = URL.createObjectURL(file)
+    localPreviewUrls.current.add(previewUrl)
+    const preview = { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, url: previewUrl, state: 'uploading' as const }
+    setVideoPreview(preview)
+    setError(null)
     setUploading(true)
     try {
-      setVideo(await uploadVideo(file))
+      const uploadedVideo = await uploadVideo(file, 'post')
+      setVideo(uploadedVideo)
+      setVideoPreview(null)
+      revokePreview(previewUrl)
+    } catch (uploadError) {
+      setVideoPreview({ ...preview, state: 'failed' })
+      setError(uploadError instanceof Error ? uploadError.message : 'The video could not be uploaded. Try again.')
     } finally {
       setUploading(false)
     }
+  }
+
+  function removePhotoPreview(id: string) {
+    const preview = photoPreviews.find((item) => item.id === id)
+    if (preview) revokePreview(preview.url)
+    setPhotoPreviews((current) => current.filter((item) => item.id !== id))
+  }
+
+  function removeVideoPreview() {
+    if (videoPreview) revokePreview(videoPreview.url)
+    setVideoPreview(null)
   }
 
   async function handleSubmit() {
@@ -109,9 +182,24 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
                   </button>
                 </div>
               ))}
+              {photoPreviews.map((preview) => (
+                <div key={preview.id} className="relative size-20">
+                  <MediaUploadOverlay state={preview.state} label="photo" className="size-full rounded-2xl">
+                    <img src={preview.url} alt="" className="size-full object-cover" />
+                  </MediaUploadOverlay>
+                  <button
+                    type="button"
+                    onClick={() => removePhotoPreview(preview.id)}
+                    aria-label="Remove photo preview"
+                    className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
               <label className="flex size-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
                 <ImagePlus className="size-5" aria-hidden="true" />
-                <span className="text-xs">{uploading ? 'Uploading' : 'Add'}</span>
+                <span className="text-xs">Add</span>
                 <input type="file" accept="image/*" multiple className="sr-only" onChange={handlePhotosChange} disabled={uploading} />
               </label>
             </div>
@@ -121,7 +209,22 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
           </div>
         ) : (
           <div>
-            {video ? (
+            {videoPreview ? (
+              <div className="relative">
+                <MediaUploadOverlay state={videoPreview.state} label="video" className="rounded-2xl">
+                  {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                  <video src={videoPreview.url} controls className="aspect-video w-full rounded-2xl bg-ink-900" />
+                </MediaUploadOverlay>
+                <button
+                  type="button"
+                  onClick={removeVideoPreview}
+                  aria-label="Remove video preview"
+                  className="absolute -right-1.5 -top-1.5 z-10 cursor-pointer rounded-full bg-ink-900 p-1 text-white hover:bg-ink-700"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            ) : video ? (
               <div className="relative">
                 {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
                 <video src={video} controls className="aspect-video w-full rounded-2xl bg-ink-900" />
@@ -137,7 +240,7 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
             ) : (
               <label className="flex aspect-video w-full cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-ink-200 text-ink-400 hover:border-ink-300">
                 <VideoIcon className="size-6" aria-hidden="true" />
-                <span className="text-xs">{uploading ? 'Uploading' : 'Add a video'}</span>
+                <span className="text-xs">Add a video</span>
                 <input type="file" accept="video/*" className="sr-only" onChange={handleVideoChange} disabled={uploading} />
               </label>
             )}

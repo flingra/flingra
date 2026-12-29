@@ -13,12 +13,14 @@ import { Button } from '@/components/ui/button'
 import { GoogleButton } from '@/components/ui/google-button'
 import { ProgressSteps } from '@/components/ui/progress-steps'
 import { AuthPageShell } from '../components/auth-page-shell'
+import { LocationWarmupButton } from '../components/location-warmup-button'
 import { continueWithGoogle, currentSession, signUp } from '@/lib/api/auth'
 import { ApiError, type AccountStage } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const TOTAL_STEPS = 3
+const TOTAL_STEPS = 4
+const STEP_LABELS = ['About you', 'Account', 'Security', 'Finish']
 
 const STAGE_ROUTE: Record<AccountStage, string> = {
   'needs-verification': '/verify-contact',
@@ -29,12 +31,17 @@ const STAGE_ROUTE: Record<AccountStage, string> = {
 const schema = z
   .object({
     sex: z.enum(['woman', 'man'], { message: 'Choose an option to continue.' }),
+    username: z
+      .string()
+      .trim()
+      .min(3, 'Use at least 3 characters.')
+      .max(30, 'Use no more than 30 characters.')
+      .regex(/^[a-zA-Z0-9_]+$/, 'Use only letters, numbers and underscores.'),
     identifier: z.string().min(3, 'Enter your email or mobile number.'),
     password: z.string().min(8, 'Use at least 8 characters.'),
     confirmPassword: z.string(),
     dateOfBirth: z.string().min(1, 'Enter your date of birth.'),
     acceptedTerms: z.boolean().refine((value) => value === true, { message: 'Accept the terms to continue.' }),
-    marketingOptIn: z.boolean().optional(),
     referralCode: z.string().optional(),
   })
   .refine((data) => data.password === data.confirmPassword, {
@@ -51,8 +58,9 @@ type FormValues = z.infer<typeof schema>
 
 const STEP_FIELDS: Record<number, (keyof FormValues)[]> = {
   1: ['sex'],
-  2: ['identifier', 'password', 'confirmPassword'],
-  3: ['dateOfBirth', 'acceptedTerms'],
+  2: ['username', 'identifier'],
+  3: ['password', 'confirmPassword'],
+  4: ['dateOfBirth', 'acceptedTerms'],
 }
 
 export function SignUpPage() {
@@ -61,6 +69,7 @@ export function SignUpPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [step, setStep] = useState(1)
   const [googleLoading, setGoogleLoading] = useState(false)
+  const [googlePending, setGooglePending] = useState(false)
   const {
     register,
     handleSubmit,
@@ -74,8 +83,11 @@ export function SignUpPage() {
   const sex = watch('sex')
 
   async function goNext() {
-    const valid = await trigger(STEP_FIELDS[step])
-    if (valid) setStep((current) => Math.min(TOTAL_STEPS, current + 1))
+    const fields = googlePending
+      ? (step === 1 ? ['sex'] : ['username', 'dateOfBirth', 'acceptedTerms'])
+      : STEP_FIELDS[step]
+    const valid = await trigger(fields as (keyof FormValues)[])
+    if (valid) setStep((current) => Math.min(googlePending ? 2 : TOTAL_STEPS, current + 1))
   }
 
   function goBack() {
@@ -88,6 +100,7 @@ export function SignUpPage() {
     try {
       await signUp({
         sex: values.sex,
+        username: values.username,
         identifier: values.identifier,
         password: values.password,
         dateOfBirth: values.dateOfBirth,
@@ -97,9 +110,12 @@ export function SignUpPage() {
       setSession(currentSession())
       navigate('/verify-contact')
     } catch (error) {
-      if (error instanceof ApiError && (error.code === 'INELIGIBLE_AGE' || error.code === 'EMAIL_REQUIRED')) {
+      if (error instanceof ApiError && error.code === 'USERNAME_TAKEN') {
+        setError('username', { message: error.message })
+        setStep(2)
+      } else if (error instanceof ApiError && (error.code === 'INELIGIBLE_AGE' || error.code === 'EMAIL_REQUIRED')) {
         setError(error.code === 'EMAIL_REQUIRED' ? 'identifier' : 'dateOfBirth', { message: error.message })
-        setStep(error.code === 'EMAIL_REQUIRED' ? 2 : 3)
+        setStep(error.code === 'EMAIL_REQUIRED' ? 2 : 4)
       } else if (error instanceof ApiError) {
         setFormError(error.message)
       } else {
@@ -110,11 +126,21 @@ export function SignUpPage() {
 
   async function handleGoogle() {
     setFormError(null)
+
+    if (googlePending) {
+      const valid = await trigger(['sex', 'username', 'dateOfBirth', 'acceptedTerms'])
+      if (!valid) {
+        setStep(watch('sex') ? 2 : 1)
+        return
+      }
+    }
+
     setGoogleLoading(true)
     try {
       const values = watch()
       const session = await continueWithGoogle({
         sex: values.sex,
+        username: values.username || undefined,
         dateOfBirth: values.dateOfBirth,
         acceptedTerms: values.acceptedTerms,
         referralCode: values.referralCode,
@@ -122,7 +148,16 @@ export function SignUpPage() {
       setSession(session)
       navigate(STAGE_ROUTE[session.stage])
     } catch (error) {
-      setFormError(error instanceof ApiError ? error.message : 'Google sign-in failed. Try again.')
+      if (error instanceof ApiError && error.code === 'GOOGLE_SIGNUP_REQUIRED') {
+        setGooglePending(true)
+        setStep(watch('sex') ? 2 : 1)
+      } else if (error instanceof ApiError && error.code === 'USERNAME_TAKEN') {
+        setError('username', { message: error.message })
+        setGooglePending(true)
+        setStep(2)
+      } else {
+        setFormError(error instanceof ApiError ? error.message : 'Google sign-in failed. Try again.')
+      }
     } finally {
       setGoogleLoading(false)
     }
@@ -130,34 +165,42 @@ export function SignUpPage() {
 
   return (
     <AuthPageShell
-      title="Create your account"
-      subtitle="Flingra is for consenting adults."
+      title="Create account"
       footer={
         <>
-          Already have an account?{' '}
+          Have an account?{' '}
           <Link to="/login" className="font-semibold text-primary-600 hover:underline">
             Sign in
           </Link>
         </>
       }
     >
-      <Card className="transition-shadow duration-300 hover:shadow-float">
-        <ProgressSteps current={step} total={TOTAL_STEPS} label="Sign-up progress" />
+      <Card className="rounded-[1.75rem] border-white/80 p-5 shadow-[0_20px_60px_-28px_rgba(58,53,48,0.28)] sm:p-7">
+        <div className="mb-4">
+          <GoogleButton label="Sign up with Google" loading={googleLoading} onClick={handleGoogle} className="w-full" />
+          <div className="mt-4 flex items-center gap-3 text-xs font-medium text-ink-400">
+            <span className="h-px flex-1 bg-ink-100" />
+            or
+            <span className="h-px flex-1 bg-ink-100" />
+          </div>
+        </div>
 
-        {step === 3 && (
-          <div className="mt-5">
-            <GoogleButton label="Sign up with Google" loading={googleLoading} onClick={handleGoogle} className="w-full" />
-            <div className="mt-5 flex items-center gap-3 text-xs font-medium text-ink-400">
-              <span className="h-px flex-1 bg-ink-100" />
-              or create an account
-              <span className="h-px flex-1 bg-ink-100" />
-            </div>
+        {googlePending && (
+          <div className="mb-4 rounded-xl bg-primary-50 px-4 py-3 text-sm text-primary-700">
+            Google verified your email.
           </div>
         )}
 
+        <ProgressSteps
+          current={step}
+          total={googlePending ? 2 : TOTAL_STEPS}
+          label="Sign-up progress"
+          stepLabel={googlePending ? (step === 1 ? 'About you' : 'Finish') : STEP_LABELS[step - 1]}
+        />
+
         <form
           key={step}
-          className="mt-6 flex animate-page-enter flex-col gap-5"
+          className="mt-5 flex animate-page-enter flex-col gap-4"
           onSubmit={step === TOTAL_STEPS ? handleSubmit(onSubmit) : (event) => event.preventDefault()}
           noValidate
         >
@@ -169,12 +212,22 @@ export function SignUpPage() {
 
           {step === 1 && (
             <div>
-              <p className="text-sm font-medium text-ink-800">I am signing up as</p>
-              <div className="mt-2 flex gap-2">
-                <Chip type="button" selected={sex === 'woman'} onClick={() => setValue('sex', 'woman', { shouldValidate: true })}>
+              <p className="text-sm font-medium text-ink-800">I am a</p>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <Chip
+                  type="button"
+                  selected={sex === 'woman'}
+                  className="h-12 justify-center rounded-2xl"
+                  onClick={() => setValue('sex', 'woman', { shouldValidate: true })}
+                >
                   Woman
                 </Chip>
-                <Chip type="button" selected={sex === 'man'} onClick={() => setValue('sex', 'man', { shouldValidate: true })}>
+                <Chip
+                  type="button"
+                  selected={sex === 'man'}
+                  className="h-12 justify-center rounded-2xl"
+                  onClick={() => setValue('sex', 'man', { shouldValidate: true })}
+                >
                   Man
                 </Chip>
               </div>
@@ -186,8 +239,22 @@ export function SignUpPage() {
             </div>
           )}
 
-          {step === 2 && (
+          {step === 2 && !googlePending && (
             <>
+              <Field
+                id="username"
+                label="Username"
+                hint="3–30 characters: letters, numbers or underscores."
+                error={errors.username?.message}
+              >
+                <Input
+                  id="username"
+                  autoComplete="nickname"
+                  aria-invalid={!!errors.username}
+                  {...register('username')}
+                />
+              </Field>
+
               <Field
                 id="identifier"
                 label={sex === 'woman' ? 'Email address' : 'Email or mobile number'}
@@ -202,6 +269,11 @@ export function SignUpPage() {
                 />
               </Field>
 
+            </>
+          )}
+
+          {step === 3 && !googlePending && (
+            <>
               <Field id="password" label="Password" error={errors.password?.message}>
                 <PasswordInput id="password" autoComplete="new-password" aria-invalid={!!errors.password} {...register('password')} />
               </Field>
@@ -217,12 +289,63 @@ export function SignUpPage() {
             </>
           )}
 
-          {step === 3 && (
+          {googlePending && step === 2 && (
+            <>
+              <Field
+                id="username"
+                label="Username"
+                hint="3–30 characters: letters, numbers or underscores."
+                error={errors.username?.message}
+              >
+                <Input
+                  id="username"
+                  autoComplete="nickname"
+                  aria-invalid={!!errors.username}
+                  {...register('username')}
+                />
+              </Field>
+
+              <Field
+                id="dateOfBirth"
+                label="Date of birth"
+                hint="You must be 21+."
+                error={errors.dateOfBirth?.message}
+              >
+                <Input id="dateOfBirth" type="date" aria-invalid={!!errors.dateOfBirth} {...register('dateOfBirth')} />
+              </Field>
+
+              <label className="flex items-start gap-3 text-sm text-ink-700">
+                <Checkbox {...register('acceptedTerms')} aria-invalid={!!errors.acceptedTerms} />
+                <span>
+                  I accept the{' '}
+                  <Link to="/terms" className="font-semibold text-primary-600 hover:underline">
+                    Terms
+                  </Link>{' '}
+                  and{' '}
+                  <Link to="/privacy" className="font-semibold text-primary-600 hover:underline">
+                    Privacy Notice
+                  </Link>
+                  .
+                </span>
+              </label>
+              {errors.acceptedTerms && (
+                <p role="alert" className="-mt-1 text-xs font-medium text-danger">
+                  {errors.acceptedTerms.message}
+                </p>
+              )}
+
+              <Field id="referralCode" label="Referral code" optional>
+                <Input id="referralCode" autoComplete="off" placeholder="FLINGRA-XXXX" {...register('referralCode')} />
+              </Field>
+            </>
+          )}
+
+          {step === 4 && (
             <>
               <Field
                 id="dateOfBirth"
                 label="Date of birth"
-                hint={sex === 'woman' ? 'Female accounts must be 21 or older.' : 'You must be 18 or older to use Flingra.'}
+                hint="You must be 21+."
                 error={errors.dateOfBirth?.message}
               >
                 <Input id="dateOfBirth" type="date" aria-invalid={!!errors.dateOfBirth} {...register('dateOfBirth')} />
@@ -248,16 +371,16 @@ export function SignUpPage() {
                     {errors.acceptedTerms.message}
                   </p>
                 )}
-                <label className="flex items-start gap-3 text-sm text-ink-700">
-                  <Checkbox {...register('marketingOptIn')} />
-                  <span>Send me product updates (optional)</span>
-                </label>
               </div>
 
-              <Field id="referralCode" label="Referral code" optional hint="Have a friend's code? Enter it to claim a signup bonus.">
+              <Field id="referralCode" label="Referral code" optional>
                 <Input id="referralCode" autoComplete="off" placeholder="FLINGRA-XXXX" {...register('referralCode')} />
               </Field>
             </>
+          )}
+
+          {((step === 4 && !googlePending) || (step === 2 && googlePending)) && (
+            <LocationWarmupButton />
           )}
 
           <div className="mt-1 flex gap-3">
@@ -266,7 +389,15 @@ export function SignUpPage() {
                 Back
               </Button>
             )}
-            {step < TOTAL_STEPS ? (
+            {googlePending ? (
+              step < 2 ? (
+                <Button type="button" className="flex-1" onClick={goNext}>
+                  Continue
+                </Button>
+              ) : (
+                <GoogleButton label="Finish with Google" loading={googleLoading} onClick={handleGoogle} className="flex-1" />
+              )
+            ) : step < TOTAL_STEPS ? (
               <Button type="button" className="flex-1" onClick={goNext}>
                 Continue
               </Button>

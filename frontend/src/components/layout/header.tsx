@@ -20,21 +20,11 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
   // The pre-access flow (landing, sign up, sign in, verify, password reset) gets
   // just a centered logo — no nav, no account chrome — until the user is in.
   if (minimal) {
-    return (
-      <header className="sticky top-0 z-30 border-b border-ink-100 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-center px-4 sm:px-6">
-          <Link to="/" aria-label="Flingra home">
-            <Logo className="text-ink-900" />
-          </Link>
-        </div>
-      </header>
-    )
+    return null
   }
 
-  // Primary navigation (Discover, Status, Safety, Settings, sign out, create
-  // post) lives in the floating BottomNav on every breakpoint. The header
-  // keeps the secondary, account-scoped controls: notifications and the
-  // profile dropdown, also on every breakpoint.
+  // Primary navigation lives in the BottomNav. The header keeps notifications
+  // and account-scoped destinations in the profile dropdown.
   if (signedIn) {
     return (
       <header className="sticky top-0 z-30 border-b border-ink-100 bg-white/90 backdrop-blur">
@@ -44,7 +34,7 @@ export function Header({ minimal = false }: { minimal?: boolean }) {
           </Link>
           <div className="flex items-center gap-2.5">
             <NotificationBell />
-            <AccountMenu name={profile?.displayName ?? session.maskedContact} photo={profile?.photos[0]} />
+            <AccountMenu id={session.accountId} name={profile?.displayName ?? session.maskedContact} photo={profile?.photos[0]} />
           </div>
         </div>
       </header>

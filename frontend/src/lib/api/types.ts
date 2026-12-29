@@ -1,3 +1,10 @@
+export interface AgoraConnection {
+  appId: string
+  channelName: string
+  uid: string
+  token: string
+}
+
 export type AudiencePreference = 'men' | 'women' | 'everyone'
 
 export type AccountStage = 'needs-verification' | 'needs-onboarding' | 'active'
@@ -13,12 +20,14 @@ export interface ProfileVideo {
   /** Women-only: hide behind a paywall until a viewer pays `priceNaira` to unlock it. */
   locked?: boolean
   priceNaira?: number
+  previewImage?: string | null
 }
 
 export type SubscriptionTier = 'free' | 'vip'
 
 export interface MemberProfile {
   id: string
+  username: string
   displayName: string
   bio: string
   photos: string[]
@@ -27,13 +36,24 @@ export interface MemberProfile {
   area: string
   latitude?: number | null
   longitude?: number | null
-  distanceKm: number
+  distanceKm: number | null
   interests: string[]
   discoverableBy: AudiencePreference
   wantsToDiscover: AudiencePreference
   identity: 'man' | 'woman' | 'private'
+  canCall?: boolean
   showIdentity: boolean
   subscriptionTier: SubscriptionTier
+  isDemo?: boolean
+}
+
+export interface NearbyMapProfile {
+  id: string
+  displayName: string
+  photo: string | null
+  latitude: number
+  longitude: number
+  distanceKm: number
 }
 
 export interface VipPlan {
@@ -45,17 +65,52 @@ export interface VipPlan {
 
 export type VerificationStatus = 'unverified' | 'pending' | 'verified' | 'rejected'
 export type VerificationDocumentType = 'NIN' | 'BVN' | 'voters-card'
+export type DojahVerificationStatus = 'starting' | 'ongoing' | 'pending' | 'verified' | 'rejected' | 'failed' | 'abandoned'
+
+export interface DojahVerificationSummary {
+  verificationId: string
+  documentType: 'NIN' | 'BVN'
+  status: DojahVerificationStatus
+  verificationUrl: string | null
+  providerStatus: string | null
+  reason: string | null
+  createdAt: string
+  completedAt: string | null
+}
+
+export interface DojahVerificationStatusResponse {
+  configured: boolean
+  verification: DojahVerificationSummary | null
+}
+
+export interface DojahVerificationStartResponse {
+  verificationId: string
+  verificationUrl: string
+  status: DojahVerificationStatus
+}
 
 export interface OwnProfile extends MemberProfile {
+  canCreateContent: boolean
   moderationStatus: 'approved' | 'pending' | 'rejected'
+  usernameChangeAvailableAt?: string | null
+  displayNameChangeAvailableAt?: string | null
+  locationSharingEnabled?: boolean
+  showOnMap: boolean
   twoFactorEnabled?: boolean
   twoFactorMethod?: 'email' | 'authenticator'
   onboardingComplete?: boolean
-  /** Government ID check, required for female accounts to vet claimed age/identity. */
+  /** Government ID check, required for all accounts. */
   documentVerification?: VerificationStatus
   documentType?: VerificationDocumentType
   /** Set only while `subscriptionTier` is 'vip'; past this date the account reverts to free. */
   vipExpiresAt?: string
+}
+
+export interface ProfileSearchResult {
+  id: string
+  username: string
+  displayName: string
+  photo: string | null
 }
 
 export interface DiscoveryFilters {
@@ -124,7 +179,7 @@ export interface StreamMessage {
   streamId: string
   authorId: string
   authorName: string
-  kind: 'message' | 'gift' | 'join'
+  kind: 'message' | 'gift' | 'join' | 'warning'
   text: string
   giftId?: string
   createdAt: string
@@ -138,8 +193,14 @@ export interface GiftType {
 }
 
 export interface OwnedGift {
-  giftTypeId: string
+  gift: GiftType
   quantity: number
+}
+
+/** A purchasable bundle of call-credit coins. `priceNaira` is always `coins * coinPriceNaira`, computed live off the admin-set price — never stored stale. */
+export interface CoinPackage {
+  coins: number
+  priceNaira: number
 }
 
 export interface ReceivedGift {
@@ -153,18 +214,25 @@ export interface ReceivedGift {
 }
 
 export type WalletTransactionType =
-  | 'top-up'
+  | 'wallet-top-up'
   | 'gift-purchase'
   | 'gift-received'
   | 'redemption'
   | 'referral-bonus'
   | 'call-bonus'
   | 'payout'
+  | 'payout-refund'
+  | 'admin-adjustment'
+  | 'meetup-payment-reserved'
+  | 'meetup-payment-reservation-released'
   | 'meetup-payment-held'
   | 'meetup-payment-released'
   | 'meetup-payment-refunded'
   | 'video-unlock'
+  | 'video-sale'
   | 'vip-subscription'
+  | 'coin-purchase'
+  | 'call-credit-spend'
 
 export interface WalletTransaction {
   id: string
@@ -177,7 +245,7 @@ export interface WalletTransaction {
 
 export interface BankAccount {
   bankName: string
-  accountNumber: string
+  accountNumberMasked: string
   accountName: string
 }
 
@@ -191,17 +259,16 @@ export interface ReferralRecord {
 export interface PayoutRequest {
   id: string
   amountNaira: number
-  status: 'pending' | 'completed'
+  status: 'initiating' | 'pending' | 'completed' | 'failed' | 'reversed'
   requestedAt: string
 }
 
 /**
  * A payment a male member proposes toward meeting a female member in person.
- * Nothing moves until she agrees: 'proposed' → (she accepts) 'held' → 'released',
- * or (she declines) 'declined' with no funds ever touched. While held, either side
- * can release it once the meetup happened, or the payer can ask for a refund.
- * This mock only ever has one logged-in account, so which side's wallet actually
- * moves depends on whether `fromId` or `toId` is the signed-in user (see wallet.ts).
+ * Funds are reserved from the payer when proposed. Acceptance moves the reservation
+ * into escrow; decline, cancellation, or expiry returns the reservation to the payer.
+ * While held, either side can release it once the meetup happened, or the payer can ask for a refund.
+ * The server derives payer and recipient identity from the signed-in account.
  */
 export interface MeetupPayment {
   id: string
@@ -210,9 +277,10 @@ export interface MeetupPayment {
   toId: string
   toName: string
   amountNaira: number
-  status: 'proposed' | 'held' | 'released' | 'refunded' | 'declined'
+  status: 'proposed' | 'held' | 'released' | 'refunded' | 'declined' | 'disputed' | 'expired' | 'cancelled'
   createdAt: string
   resolvedAt?: string
+  expiresAt?: string | null
 }
 
 export interface AdminReviewRequest {
@@ -232,6 +300,15 @@ export interface ChatThread {
   lastMessageAt: string
 }
 
+export interface ChatInterestRequest {
+  id: string
+  senderId: string
+  senderName: string
+  senderPhoto: string
+  status: 'pending' | 'accepted' | 'declined'
+  createdAt: string
+}
+
 export type ChatAttachmentType = 'image' | 'video' | 'file'
 
 export interface ChatAttachment {
@@ -249,6 +326,7 @@ export interface DirectMessage {
   /** Set when this message is an embedded meetup-payment proposal card rather than plain text. */
   paymentId?: string
   createdAt: string
+  readAt?: string | null
 }
 
 export interface EmergencyContact {

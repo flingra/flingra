@@ -16,7 +16,6 @@ import {
   Lock,
   HeartHandshake,
 } from 'lucide-react'
-import { getPresence } from '@/lib/api/presence'
 import { Badge } from '@/components/ui/badge'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -24,10 +23,11 @@ import { Field } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
-import { getOwnProfile, getProfile } from '@/lib/api/profiles'
+import { getDiscoverableProfile, getOwnProfile } from '@/lib/api/profiles'
 import { blockMember } from '@/lib/api/safety'
-import { getOrCreateThread } from '@/lib/api/chat'
-import { isVideoUnlocked, proposeMeetupPayment, simulateRecipientResponse, unlockVideo } from '@/lib/api/wallet'
+import { createInterestRequest, getOrCreateThread, listThreads, proposePaymentInChat } from '@/lib/api/chat'
+import { listUnlockedVideos, unlockVideo } from '@/lib/api/wallet'
+import { getCallCreditBalance, startCall } from '@/lib/api/calls'
 import { canInteract } from '@/lib/api/subscription'
 import { ApiError, type ProfileVideo } from '@/lib/api/types'
 import { useToast } from '@/components/ui/toast'
@@ -36,6 +36,7 @@ import { ReportDialog } from '@/features/safety/components/report-dialog'
 import { CallScreen } from '@/features/calls/components/call-screen'
 import { VideoThumbnail } from '@/components/ui/video-thumbnail'
 import { VideoPlayerDialog } from '@/components/ui/video-player-dialog'
+import { getPresence } from '@/lib/api/presence'
 
 export function ProfileDetailPage() {
   const { profileId = '' } = useParams()
@@ -45,32 +46,82 @@ export function ProfileDetailPage() {
   const [reportOpen, setReportOpen] = useState(false)
   const [blockConfirmOpen, setBlockConfirmOpen] = useState(false)
   const [blocking, setBlocking] = useState(false)
-  const [interested, setInterested] = useState(false)
-  const [notified, setNotified] = useState(false)
-  const [chatThreadId, setChatThreadId] = useState<string | null>(null)
+  const [interestStatus, setInterestStatus] = useState<'idle' | 'pending' | 'declined'>('idle')
   const [activePhoto, setActivePhoto] = useState(0)
-  const [callMode, setCallMode] = useState<'video' | 'voice' | null>(null)
+  const [call, setCall] = useState<{ callId: string; mode: 'video' | 'voice' } | null>(null)
+  const [startingCallMode, setStartingCallMode] = useState<'video' | 'voice' | null>(null)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
   const [unlockTarget, setUnlockTarget] = useState<ProfileVideo | null>(null)
   const [unlocking, setUnlocking] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [sendingPayment, setSendingPayment] = useState(false)
-  const [paymentError, setPaymentError] = useState<string | null>(null)
 
   const { data: profile, isLoading, isError, refetch } = useQuery({
     queryKey: ['profile', profileId],
-    queryFn: () => getProfile(profileId),
+    queryFn: () => getDiscoverableProfile(profileId),
+  })
+  const { data: presence } = useQuery({
+    queryKey: ['presence', profileId],
+    queryFn: () => getPresence(profileId),
+    enabled: Boolean(profile?.id),
   })
   const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
+  const { data: chatThreads = [] } = useQuery({
+    queryKey: ['chat-threads'],
+    queryFn: listThreads,
+    staleTime: 30_000,
+  })
+  const { data: unlockedVideos = [] } = useQuery({ queryKey: ['unlocked-videos'], queryFn: listUnlockedVideos })
   const locked = !!profile && !canInteract(ownProfile, profile)
+  const chatThread = chatThreads.find((thread) => thread.otherId === profile?.id)
+  const isPayingCaller = ownProfile?.identity === 'man'
+  const { data: callCredits } = useQuery({ queryKey: ['call-credits'], queryFn: getCallCreditBalance, enabled: isPayingCaller })
+
+  async function handleStartCall(mode: 'video' | 'voice') {
+    if (startingCallMode) return
+    if (!profile) return
+    if (profile.canCall === false) {
+      showToast({
+        title: 'Call unavailable',
+        description: 'Women cannot call men.',
+        variant: 'error',
+      })
+      return
+    }
+    if (isPayingCaller && (callCredits ?? 0) <= 0) {
+      showToast({
+        title: 'No call credits left',
+        description: 'Buy call credits to start a call.',
+        variant: 'error',
+      })
+      navigate('/credits/shop')
+      return
+    }
+    setStartingCallMode(mode)
+    try {
+      const session = await startCall(profile.id, mode === 'video' ? 'video' : 'audio')
+      setCall({ callId: session.callId, mode })
+    } catch (error) {
+      showToast({
+        title: 'Could not start call',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setStartingCallMode(null)
+    }
+  }
 
   async function handleUnlockVideo() {
     if (!unlockTarget?.priceNaira || !profile) return
     setUnlocking(true)
     try {
-      await unlockVideo(unlockTarget.url, unlockTarget.priceNaira, profile.displayName)
-      await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
+      await unlockVideo(unlockTarget.url)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+        queryClient.invalidateQueries({ queryKey: ['unlocked-videos'] }),
+      ])
       showToast({ title: 'Video unlocked', variant: 'success' })
       setPlayingVideo(unlockTarget.url)
       setUnlockTarget(null)
@@ -86,45 +137,54 @@ export function ProfileDetailPage() {
   }
 
   async function handleSendPayment() {
-    if (!profile || locked) return
-    setPaymentError(null)
+    if (!profile || locked || !chatThread) return
     setSendingPayment(true)
     try {
-      const payment = await proposeMeetupPayment(profile.id, profile.displayName, Number(paymentAmount))
+      const thread = await getOrCreateThread(profile.id)
+      await proposePaymentInChat(thread.id, profile.id, profile.displayName, Number(paymentAmount))
       showToast({
         title: 'Proposal sent',
-        description: `Waiting for ${profile.displayName} to respond — nothing is charged until she agrees.`,
+        description: `Funds are reserved while ${profile.displayName} considers it. They return if she declines, you cancel, or it expires.`,
         variant: 'success',
       })
       setPaymentOpen(false)
       setPaymentAmount('')
-      setTimeout(async () => {
-        const outcome = await simulateRecipientResponse(payment.id)
-        await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
-        await queryClient.invalidateQueries({ queryKey: ['meetup-payments'] })
-        showToast({
-          title: outcome === 'held' ? `${profile.displayName} accepted` : `${profile.displayName} declined`,
-          description: outcome === 'held' ? 'The amount is now held — release it once you meet up.' : 'No funds were charged.',
-          variant: outcome === 'held' ? 'success' : 'info',
-        })
-      }, 3000)
     } catch (error) {
-      setPaymentError(error instanceof ApiError ? error.message : 'Could not send proposal. Try again.')
+      showToast({
+        title: error instanceof ApiError && error.code === 'INSUFFICIENT_BALANCE'
+          ? 'Insufficient wallet balance'
+          : 'Could not send proposal',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setSendingPayment(false)
     }
   }
 
   async function handleShowInterest() {
-    if (!profile || locked) return
-    setInterested(true)
-    showToast({ title: 'Interest sent', description: `${profile.displayName} will be notified.`, variant: 'success' })
-    const thread = await getOrCreateThread(profile.id, profile.displayName, profile.photos[0])
-    setChatThreadId(thread.id)
-    setTimeout(() => {
-      setNotified(true)
-      showToast({ title: `${profile.displayName} was notified`, description: 'You can now chat with each other.', variant: 'info' })
-    }, 1200)
+    if (!profile || locked || interestStatus !== 'idle') return
+    try {
+      const request = await createInterestRequest(profile.id)
+      if (request.status === 'accepted') {
+        navigate('/messages')
+        return
+      }
+      setInterestStatus(request.status === 'declined' ? 'declined' : 'pending')
+      showToast({
+        title: request.status === 'declined' ? 'Interest request declined' : 'Interest request sent',
+        description: request.status === 'declined'
+          ? 'This member has already declined the request.'
+          : `${profile.displayName} must accept before you can message.`,
+        variant: request.status === 'declined' ? 'info' : 'success',
+      })
+    } catch (error) {
+      showToast({
+        title: "Couldn't open conversation",
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    }
   }
 
   async function handleBlock() {
@@ -134,6 +194,12 @@ export function ProfileDetailPage() {
       showToast({ title: `${profile?.displayName ?? 'Member'} blocked`, description: 'They can no longer see your profile or contact you.', variant: 'success' })
       setBlockConfirmOpen(false)
       navigate('/discover')
+    } catch (error) {
+      showToast({
+        title: "Couldn't block this member",
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
       setBlocking(false)
     }
@@ -153,7 +219,8 @@ export function ProfileDetailPage() {
   }
 
   const photos = profile.photos.length > 0 ? profile.photos : undefined
-  const { isLive, streamId } = getPresence(profile.id)
+  const isLive = presence?.isLive ?? false
+  const streamId = presence?.streamId
 
   return (
     <div className="mx-auto max-w-2xl px-4 py-8">
@@ -182,8 +249,18 @@ export function ProfileDetailPage() {
             </div>
           )}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/50 to-transparent" />
-          <span className="absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3 py-1.5 text-xs font-semibold text-ink-900 shadow-soft">
-            <ShieldCheck className="size-3.5 text-success" aria-hidden="true" /> Verified profile
+          <span
+            className={`absolute left-4 top-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold shadow-soft ${
+              profile.isDemo ? 'bg-amber-100 text-amber-900' : 'bg-white/95 text-ink-900'
+            }`}
+          >
+            {profile.isDemo ? (
+              'Demo profile · test verification'
+            ) : (
+              <>
+                <ShieldCheck className="size-3.5 text-success" aria-hidden="true" /> Verified profile
+              </>
+            )}
           </span>
           <div className="absolute bottom-4 left-4 right-4 text-white">
             <h1 className="flex flex-wrap items-center gap-2 text-2xl font-bold drop-shadow-sm">
@@ -240,16 +317,35 @@ export function ProfileDetailPage() {
               <p className="mb-2 text-sm font-medium text-ink-800">Videos</p>
               <div className="grid max-w-xs grid-cols-3 gap-2">
                 {profile.videos.map((video) => {
-                  const locked = video.locked && !isVideoUnlocked(video.url)
+                  const locked = video.locked && !unlockedVideos.includes(video.url)
                   return locked ? (
                     <button
                       key={video.url}
                       type="button"
                       onClick={() => setUnlockTarget(video)}
-                      className="group relative flex aspect-square w-full cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl bg-ink-800 text-white"
+                      aria-label={`Unlock ${profile.displayName}'s video for ${formatNaira(video.priceNaira ?? 0)}`}
+                      className="group relative flex aspect-square w-full cursor-pointer items-center justify-center overflow-hidden rounded-2xl bg-ink-800 text-white"
                     >
-                      <Lock className="size-5" aria-hidden="true" />
-                      <span className="text-xs font-semibold">{formatNaira(video.priceNaira ?? 0)}</span>
+                      {video.previewImage ? (
+                        <img
+                          src={video.previewImage}
+                          alt=""
+                          className="absolute inset-0 size-full scale-110 object-cover blur-xl"
+                        />
+                      ) : photos?.[0] ? (
+                        <img
+                          src={photos[0]}
+                          alt=""
+                          className="absolute inset-0 size-full scale-110 object-cover blur-xl"
+                        />
+                      ) : (
+                        <div className="absolute inset-0 bg-gradient-to-br from-primary-800 via-ink-800 to-ink-900" />
+                      )}
+                      <span className="absolute inset-0 bg-black/35 transition-colors group-hover:bg-black/45" />
+                      <span className="relative flex flex-col items-center gap-2 rounded-full bg-black/45 px-4 py-3 backdrop-blur-sm">
+                        <Lock className="size-5" aria-hidden="true" />
+                        <span className="text-xs font-semibold">{formatNaira(video.priceNaira ?? 0)}</span>
+                      </span>
                     </button>
                   ) : (
                     <VideoThumbnail key={video.url} src={video.url} onClick={() => setPlayingVideo(video.url)} />
@@ -275,29 +371,40 @@ export function ProfileDetailPage() {
           <div className="mt-6 flex flex-wrap gap-3">
             {!locked && (
               <>
-                <Button
-                  variant={interested ? 'secondary' : 'accent'}
-                  onClick={handleShowInterest}
-                  disabled={interested}
-                >
-                  <Heart className="size-4" aria-hidden="true" /> {interested ? 'Interest sent' : 'Show interest'}
-                </Button>
-                {notified && chatThreadId && (
-                  <Link to={`/messages/${chatThreadId}`} className={cn(buttonVariants({ variant: 'accent' }))}>
+                {ownProfile?.identity === 'man' && profile.identity === 'woman' && !chatThread && (
+                  <Button
+                    variant={interestStatus === 'idle' ? 'accent' : 'secondary'}
+                    onClick={handleShowInterest}
+                    disabled={interestStatus !== 'idle'}
+                  >
+                    <Heart className="size-4" aria-hidden="true" />
+                    {interestStatus === 'pending'
+                      ? 'Interest sent'
+                      : interestStatus === 'declined'
+                        ? 'Request declined'
+                        : 'Show interest'}
+                  </Button>
+                )}
+                {chatThread && (
+                  <Link to={`/messages/${encodeURIComponent(chatThread.id)}`} className={cn(buttonVariants({ variant: 'accent' }))}>
                     <MessageCircle className="size-4" aria-hidden="true" /> Chat
                   </Link>
                 )}
-                {ownProfile?.identity === 'man' && profile.identity === 'woman' && (
+                {ownProfile?.identity === 'man' && profile.identity === 'woman' && chatThread && (
                   <Button variant="outline" onClick={() => setPaymentOpen(true)}>
                     <HeartHandshake className="size-4" aria-hidden="true" /> Propose a payment
                   </Button>
                 )}
-                <Button variant="outline" onClick={() => setCallMode('voice')}>
-                  <Phone className="size-4" aria-hidden="true" /> Voice call
-                </Button>
-                <Button variant="outline" onClick={() => setCallMode('video')}>
-                  <VideoIcon className="size-4" aria-hidden="true" /> Video call
-                </Button>
+                {profile.canCall !== false && (
+                  <>
+                    <Button variant="outline" loading={startingCallMode === 'voice'} disabled={startingCallMode !== null} onClick={() => handleStartCall('voice')}>
+                      <Phone className="size-4" aria-hidden="true" /> Voice call
+                    </Button>
+                    <Button variant="outline" loading={startingCallMode === 'video'} disabled={startingCallMode !== null} onClick={() => handleStartCall('video')}>
+                      <VideoIcon className="size-4" aria-hidden="true" /> Video call
+                    </Button>
+                  </>
+                )}
               </>
             )}
             <Button variant="outline" onClick={() => setReportOpen(true)}>
@@ -332,7 +439,7 @@ export function ProfileDetailPage() {
         open={!!unlockTarget}
         onClose={() => setUnlockTarget(null)}
         title="Unlock this video?"
-        description={`Pay ${formatNaira(unlockTarget?.priceNaira ?? 0)} to watch this video. This is a demo charge — no real payment is made.`}
+        description={`Pay ${formatNaira(unlockTarget?.priceNaira ?? 0)} from your wallet to watch this video for 30 days. Video unlocks are non-refundable.`}
       >
         <div className="flex gap-3">
           <Button variant="secondary" className="flex-1" onClick={() => setUnlockTarget(null)}>
@@ -348,14 +455,9 @@ export function ProfileDetailPage() {
         open={paymentOpen}
         onClose={() => setPaymentOpen(false)}
         title={`Propose a payment to ${profile.displayName}`}
-        description="She has to accept before anything is charged — nothing moves until she agrees."
+        description="Funds are reserved from your wallet while she considers the proposal. If she declines, you cancel, or it expires in 7 days, they return to your wallet."
       >
         <div className="flex flex-col gap-4">
-          {paymentError && (
-            <p role="alert" className="text-sm font-medium text-danger">
-              {paymentError}
-            </p>
-          )}
           <Field id="payment-amount" label="Amount (₦)">
             <Input
               id="payment-amount"
@@ -371,7 +473,7 @@ export function ProfileDetailPage() {
         </div>
       </Dialog>
 
-      {callMode && <CallScreen profile={profile} mode={callMode} onEnd={() => setCallMode(null)} />}
+      {call && profile && <CallScreen callId={call.callId} profile={profile} mode={call.mode} onEnd={() => setCall(null)} />}
       <VideoPlayerDialog src={playingVideo} onClose={() => setPlayingVideo(null)} />
     </div>
   )

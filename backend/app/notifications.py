@@ -1,4 +1,5 @@
 from html import escape
+import logging
 from urllib.parse import urlencode
 
 import httpx
@@ -8,6 +9,7 @@ from app.errors import ServiceUnavailable
 
 BREVO_SEND_EMAIL_URL = "https://api.brevo.com/v3/smtp/email"
 EMAIL_TIMEOUT = httpx.Timeout(10.0, connect=3.0)
+logger = logging.getLogger("uvicorn.error")
 
 
 def _html_email(preheader: str, content: str) -> str:
@@ -51,6 +53,7 @@ def _send_email(
     html_content: str,
 ) -> None:
     if not settings.brevo_api_key or not settings.brevo_sender_email:
+        logger.error("Email delivery is not configured; a Brevo API key or sender email is missing.")
         raise ServiceUnavailable("Email delivery is not configured.")
 
     payload = {
@@ -76,7 +79,11 @@ def _send_email(
                 json=payload,
             )
             response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        logger.warning("Brevo email request returned HTTP %d.", exc.response.status_code)
+        raise ServiceUnavailable("Email delivery is temporarily unavailable.") from exc
     except (httpx.HTTPError, OSError) as exc:
+        logger.warning("Brevo email delivery failed (%s).", type(exc).__name__)
         raise ServiceUnavailable("Email delivery is temporarily unavailable.") from exc
 
 
@@ -97,6 +104,28 @@ def send_verification_code(settings: Settings, recipient: str, code: str) -> Non
         settings,
         recipient,
         "Your Flingra verification code",
+        text_content,
+        html_content,
+    )
+
+
+def send_two_factor_code(settings: Settings, recipient: str, code: str) -> None:
+    text_content = (
+        f"Your Flingra two-factor authentication code is {code}.\n\n"
+        "It expires in 10 minutes. If you did not request this, secure your account immediately."
+    )
+    html_content = _html_email(
+        "Your Flingra two-factor authentication code.",
+        f"""\
+<h1 style="margin:0 0 16px;font-size:24px;line-height:1.3;">Confirm two-factor authentication</h1>
+<p style="margin:0 0 20px;font-size:16px;line-height:1.6;">Enter this code in Flingra to enable two-factor authentication:</p>
+<p style="margin:0 0 16px;padding:16px;border-radius:10px;background:#f0f7f3;color:#176b4d;font-size:30px;font-weight:700;letter-spacing:8px;text-align:center;">{escape(code)}</p>
+<p style="margin:0;color:#69736d;font-size:14px;line-height:1.6;">This code expires in 10 minutes.</p>""",
+    )
+    _send_email(
+        settings,
+        recipient,
+        "Your Flingra two-factor authentication code",
         text_content,
         html_content,
     )

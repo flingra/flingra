@@ -129,6 +129,7 @@ function seedVideos(person: { name: string; identity: MemberProfile['identity'] 
 
 export const PROFILES: OwnProfile[] = NAMES.map((person, index) => ({
   id: `member-${index + 1}`,
+  username: `member_${index + 1}`,
   displayName: person.name,
   bio: 'Exploring the city, always up for good conversation and good food.',
   photos: avatarGallery(`${person.name}-${index}`),
@@ -140,7 +141,9 @@ export const PROFILES: OwnProfile[] = NAMES.map((person, index) => ({
   discoverableBy: 'everyone',
   wantsToDiscover: person.identity === 'woman' ? 'men' : 'women',
   identity: person.identity,
+  canCreateContent: person.identity === 'woman',
   showIdentity: index % 3 !== 0,
+  showOnMap: false,
   moderationStatus: 'approved',
   documentVerification: person.identity === 'woman' ? 'verified' : undefined,
   subscriptionTier: index % 5 === 1 ? ('vip' as const) : ('free' as const),
@@ -183,6 +186,12 @@ export const VIP_PLANS: VipPlan[] = [
   { id: 'vip-monthly', name: 'Monthly VIP', durationDays: 30, priceNaira: 10000 },
   { id: 'vip-yearly', name: 'Yearly VIP', durationDays: 365, priceNaira: 80000 },
 ]
+
+/** Coin bundle sizes the store offers. Each bundle's price is `coins * coinPriceStore.priceNaira`, computed live. */
+export const COIN_PACKAGE_SIZES = [10, 15, 30]
+
+/** Default price before an admin ever sets one, in ₦ per call-credit coin. */
+export const DEFAULT_COIN_PRICE_NAIRA = 50
 
 export const CURRENT_ACCOUNT = {
   id: 'me',
@@ -305,7 +314,7 @@ export const walletStore = {
 const transactionsField = persistedField<WalletTransaction[]>('flingra:wallet-transactions', [
   {
     id: 'txn-seed-1',
-    type: 'top-up',
+    type: 'wallet-top-up',
     amountNaira: 5000,
     description: 'Welcome credit',
     status: 'completed',
@@ -481,5 +490,27 @@ export const unlockedVideoStore = {
   },
   set urls(value: string[]) {
     unlockedVideosField.set(value)
+  },
+}
+
+/** Admin-set ₦ price per call-credit coin. One global price, not per-user. */
+const coinPriceField = persistedField<number>('flingra:coin-price-naira', DEFAULT_COIN_PRICE_NAIRA)
+export const coinPriceStore = {
+  get priceNaira() {
+    return coinPriceField.get()
+  },
+  set priceNaira(value: number) {
+    coinPriceField.set(value)
+  },
+}
+
+/** The signed-in account's call-credit coin balance, spent while on a call. */
+const callCreditsField = persistedField<number>('flingra:call-credits', 0)
+export const callCreditStore = {
+  get coins() {
+    return callCreditsField.get()
+  },
+  set coins(value: number) {
+    callCreditsField.set(value)
   },
 }
