@@ -681,6 +681,19 @@ def test_expired_vip_viewer_cannot_access_active_vip_chat(api_client, monkeypatc
 def test_gift_redemption_credits_wallet_only_once(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE accounts SET gender = 'woman' WHERE id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.execute(
+            text("UPDATE profiles SET identity = 'woman' WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
     target_id = _create_candidate(client)
     gift_id = uuid.uuid4().hex
     db, generator = _session(client)
