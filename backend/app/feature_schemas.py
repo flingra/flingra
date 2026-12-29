@@ -382,7 +382,7 @@ class WalletTransactionResponse(BaseModel):
     type: str
     amount_naira: int = Field(serialization_alias="amountNaira")
     description: str
-    status: Literal["completed", "pending"]
+    status: Literal["completed", "pending", "needs_review"]
     created_at: datetime = Field(serialization_alias="createdAt")
 
 

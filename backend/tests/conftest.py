@@ -374,7 +374,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE wallet_payment_intents (
                 id TEXT PRIMARY KEY, account_id TEXT NOT NULL, reference TEXT NOT NULL UNIQUE,
                 amount_kobo INTEGER NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL,
-                authorization_url TEXT, settled_at DATETIME,
+                authorization_url TEXT, verification_details TEXT, settled_at DATETIME,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )

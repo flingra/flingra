@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -99,9 +100,10 @@ def list_wallet_transactions(
     pending_top_ups = db.execute(
         text(
             """
-            SELECT id, reference, amount_kobo, created_at
+            SELECT id, reference, amount_kobo, status, created_at
             FROM wallet_payment_intents
-            WHERE account_id = :account_id AND status IN ('initializing', 'pending')
+            WHERE account_id = :account_id
+              AND status IN ('initializing', 'pending', 'needs_review')
             ORDER BY created_at DESC, id DESC
             LIMIT 200
             """
@@ -113,8 +115,12 @@ def list_wallet_transactions(
             id=str(row["id"]),
             type="wallet-top-up",
             amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
-            description=f"Wallet top-up awaiting confirmation · reference {row['reference']}",
-            status="pending",
+            description=(
+                f"Wallet top-up needs support review · reference {row['reference']}"
+                if row["status"] == "needs_review"
+                else f"Wallet top-up awaiting confirmation · reference {row['reference']}"
+            ),
+            status="needs_review" if row["status"] == "needs_review" else "pending",
             created_at=row["created_at"],
         )
         for row in pending_top_ups
@@ -278,6 +284,35 @@ def _settle_wallet_payment(
     if provider_amount != int(intent["amount_kobo"]):
         mismatches.append("amount")
     if mismatches:
+        verification_details = {
+            "reference": reference,
+            "mismatches": mismatches,
+            "expectedAmountKobo": int(intent["amount_kobo"]),
+            "providerAmountKobo": (
+                provider_amount
+                if isinstance(provider_amount, (int, str)) and not isinstance(provider_amount, bool)
+                else None
+            ),
+            "expectedCurrency": str(intent["currency"]),
+            "providerCurrency": provider_currency if isinstance(provider_currency, str) else None,
+            "providerReference": (
+                provider_reference[:100] if isinstance(provider_reference, str) else None
+            ),
+        }
+        db.execute(
+            text(
+                """
+                UPDATE wallet_payment_intents
+                SET status = 'needs_review', verification_details = :details, updated_at = :now
+                WHERE id = :id AND status IN ('pending', 'initializing')
+                """
+            ),
+            {
+                "details": json.dumps(verification_details, separators=(",", ":")),
+                "now": _now(),
+                "id": intent["id"],
+            },
+        )
         record_audit_event(
             db,
             request,
@@ -286,21 +321,7 @@ def _settle_wallet_payment(
             actor_id=None,
             subject_account_id=str(intent["account_id"]),
             outcome="failure",
-            metadata={
-                "reference": reference,
-                "mismatches": mismatches,
-                "expectedAmountKobo": int(intent["amount_kobo"]),
-                "providerAmountKobo": (
-                    provider_amount
-                    if isinstance(provider_amount, (int, str)) and not isinstance(provider_amount, bool)
-                    else None
-                ),
-                "expectedCurrency": str(intent["currency"]),
-                "providerCurrency": provider_currency if isinstance(provider_currency, str) else None,
-                "providerReference": (
-                    provider_reference[:100] if isinstance(provider_reference, str) else None
-                ),
-            },
+            metadata=verification_details,
         )
         db.commit()
         raise ApiException(
@@ -368,6 +389,13 @@ def verify_wallet_top_up(
             "status": "success",
             "balanceNaira": get_wallet_balance_kobo(db, account.account_id) // KoboPerNaira,
         }
+    if intent["status"] == "needs_review":
+        raise ApiException(
+            "PAYMENT_VERIFICATION_FAILED",
+            "Paystack reports a successful charge, but its details do not match this wallet top-up. "
+            "It has not been credited. Do not pay again; contact support with the payment reference.",
+            409,
+        )
     if intent["status"] not in {"pending", "initializing"}:
         raise ApiException("PAYMENT_NOT_PENDING", "This wallet payment is no longer pending.", 409)
 

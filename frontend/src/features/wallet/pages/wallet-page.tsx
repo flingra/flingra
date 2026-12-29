@@ -493,7 +493,7 @@ export function WalletPage() {
                     <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
                       transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
                     }`}>
-                      {transaction.status}
+                      {transaction.status.replace('_', ' ')}
                     </span>
                   </div>
                 </li>
@@ -524,7 +524,7 @@ export function WalletPage() {
                               transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
                             }`}
                           >
-                            {transaction.status}
+                            {transaction.status.replace('_', ' ')}
                           </span>
                         </td>
                         <td className={`px-4 py-3 text-right font-semibold ${transaction.amountNaira < 0 ? 'text-ink-700' : 'text-success'}`}>

@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -47,6 +47,10 @@ class SafetyReportDecisionRequest(BaseModel):
 class WalletAdjustmentRequest(BaseModel):
     amount_kobo: int = Field(ge=-100_000_000_000, le=100_000_000_000)
     reason: str = Field(min_length=1, max_length=500)
+
+
+class WalletTopUpReconciliationRequest(BaseModel):
+    reason: str = Field(min_length=10, max_length=500)
 
 
 class CallCreditAdjustmentRequest(BaseModel):
@@ -913,6 +917,232 @@ def adjust_user_wallet(
     return {"accountId": account_id, "balanceKobo": balance}
 
 
+def _decode_payment_issue_details(value: object) -> dict[str, object] | None:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (TypeError, ValueError):
+            return None
+        return decoded if isinstance(decoded, dict) else None
+    return None
+
+
+@router.get("/wallet-top-up-issues")
+def list_wallet_top_up_issues(
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    events = db.execute(
+        text(
+            """
+            SELECT subject_account_id, metadata, created_at
+            FROM platform_audit_events
+            WHERE event_type = 'wallet.top_up_verification_mismatch'
+              AND subject_account_id IS NOT NULL
+            ORDER BY created_at DESC, id DESC
+            LIMIT 5000
+            """
+        )
+    ).mappings().all()
+    details_by_reference: dict[str, tuple[str, dict[str, object]]] = {}
+    for event in events:
+        details = _decode_payment_issue_details(event["metadata"])
+        reference = details.get("reference") if details is not None else None
+        if isinstance(reference, str) and event["subject_account_id"] is not None:
+            details_by_reference.setdefault(
+                reference,
+                (str(event["subject_account_id"]), details),
+            )
+
+    references = list(details_by_reference)
+    if references:
+        rows = db.execute(
+            text(
+                """
+                SELECT i.id, i.account_id, a.email, p.display_name, i.reference,
+                       i.amount_kobo, i.currency, i.status, i.verification_details,
+                       i.created_at
+                FROM wallet_payment_intents i
+                JOIN accounts a ON a.id = i.account_id
+                LEFT JOIN profiles p ON p.account_id = i.account_id
+                WHERE i.reference IN :references
+                  AND i.status IN ('pending', 'needs_review')
+                ORDER BY i.created_at DESC, i.id DESC
+                """
+            ).bindparams(bindparam("references", expanding=True)),
+            {"references": references},
+        ).mappings().all()
+    else:
+        rows = []
+
+    items = []
+    for row in rows:
+        reference = str(row["reference"])
+        legacy_account_id, legacy_details = details_by_reference[reference]
+        if legacy_account_id != str(row["account_id"]):
+            continue
+        details = _decode_payment_issue_details(row["verification_details"])
+        items.append(
+            {
+                "reference": reference,
+                "accountId": str(row["account_id"]),
+                "email": row["email"],
+                "displayName": row["display_name"],
+                "amountKobo": int(row["amount_kobo"]),
+                "currency": str(row["currency"]),
+                "status": str(row["status"]),
+                "mismatches": (
+                    details.get("mismatches")
+                    if details is not None
+                    else legacy_details.get("mismatches", [])
+                ),
+                "providerAmountKobo": (
+                    details.get("providerAmountKobo")
+                    if details is not None
+                    else legacy_details.get("providerAmountKobo")
+                ),
+                "providerCurrency": (
+                    details.get("providerCurrency")
+                    if details is not None
+                    else legacy_details.get("providerCurrency")
+                ),
+                "providerReference": (
+                    details.get("providerReference")
+                    if details is not None
+                    else legacy_details.get("providerReference")
+                ),
+                "createdAt": row["created_at"],
+            }
+        )
+
+    page = items[offset : offset + limit + 1]
+    has_more = len(page) > limit
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.wallet.top_up_issues_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"count": min(len(page), limit), "offset": offset},
+    )
+    db.commit()
+    return {
+        "items": page[:limit],
+        "nextOffset": offset + limit if has_more else None,
+    }
+
+
+@router.post(
+    "/wallet-top-up-issues/{reference}/reconcile",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def reconcile_wallet_top_up(
+    reference: str,
+    body: WalletTopUpReconciliationRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, int | str]:
+    suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
+    intent = db.execute(
+        text(
+            """
+            SELECT id, account_id, amount_kobo, status, verification_details
+            FROM wallet_payment_intents
+            WHERE reference = :reference
+            """
+            + suffix
+        ),
+        {"reference": reference},
+    ).mappings().first()
+    if intent is None:
+        raise ApiException("PAYMENT_NOT_FOUND", "That wallet payment was not found.", 404)
+    if intent["status"] == "settled":
+        raise ApiException("PAYMENT_ALREADY_SETTLED", "This wallet payment has already been settled.", 409)
+    if intent["status"] not in {"pending", "needs_review"}:
+        raise ApiException("PAYMENT_NOT_REVIEWABLE", "This wallet payment cannot be reconciled.", 409)
+
+    details = _decode_payment_issue_details(intent["verification_details"])
+    if details is None:
+        legacy_events = db.execute(
+            text(
+                """
+                SELECT metadata
+                FROM platform_audit_events
+                WHERE event_type = 'wallet.top_up_verification_mismatch'
+                  AND subject_account_id = :account_id
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1000
+                """
+            ),
+            {"account_id": intent["account_id"]},
+        ).scalars()
+        details = next(
+            (
+                candidate
+                for value in legacy_events
+                if (candidate := _decode_payment_issue_details(value)) is not None
+                and candidate.get("reference") == reference
+            ),
+            None,
+        )
+    if details is None:
+        raise ApiException("PAYMENT_NOT_REVIEWABLE", "No Paystack verification issue exists for this payment.", 409)
+
+    result = db.execute(
+        text(
+            """
+            UPDATE wallet_payment_intents
+            SET status = 'settled', settled_at = :now, updated_at = :now
+            WHERE id = :id AND status IN ('pending', 'needs_review')
+            """
+        ),
+        {"id": intent["id"], "now": _now()},
+    )
+    if result.rowcount != 1:
+        raise ApiException("PAYMENT_ALREADY_SETTLED", "This wallet payment has already been settled.", 409)
+
+    reason = body.reason.strip()
+    balance = credit_wallet(
+        db,
+        str(intent["account_id"]),
+        int(intent["amount_kobo"]),
+        transaction_type="wallet-top-up",
+        description=f"Wallet top-up reconciled by administrator · reference {reference}",
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.wallet.top_up_reconciled",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=str(intent["account_id"]),
+        outcome="success",
+        metadata={
+            "reference": reference,
+            "amountKobo": int(intent["amount_kobo"]),
+            "mismatches": details.get("mismatches", []),
+            "providerAmountKobo": details.get("providerAmountKobo"),
+            "providerCurrency": details.get("providerCurrency"),
+            "providerReference": details.get("providerReference"),
+            "reason": reason,
+        },
+    )
+    db.commit()
+    return {
+        "accountId": str(intent["account_id"]),
+        "balanceKobo": balance,
+        "status": "settled",
+    }
+
+
 @router.post(
     "/users/{account_id}/call-credit-adjustments",
     dependencies=[Depends(require_admin_csrf)],
@@ -1120,6 +1350,20 @@ def get_admin_dashboard(
         **(
             {"walletFundingLast30DaysKobo": int(wallet_funding or 0)}
             if wallet_funding is not None
+            else {}
+        ),
+        **(
+            {
+                "walletTopUpIssues": int(
+                    db.execute(
+                        text(
+                            "SELECT COUNT(*) FROM wallet_payment_intents "
+                            "WHERE status = 'needs_review'"
+                        )
+                    ).scalar_one()
+                )
+            }
+            if admin.role == "super_admin"
             else {}
         ),
         "pendingAccountVerifications": int(

@@ -239,7 +239,7 @@ def test_wallet_top_up_mismatch_is_audited_and_remains_visible(api_client, monke
     assert "Do not pay again" in response.json()["error"]["message"]
     transactions = client.get("/wallet/transactions").json()
     assert any(
-        item["status"] == "pending" and reference in item["description"]
+        item["status"] == "needs_review" and reference in item["description"]
         for item in transactions
     )
     assert client.get("/wallet/balance").json()["balanceNaira"] == 0
@@ -257,6 +257,10 @@ def test_wallet_top_up_mismatch_is_audited_and_remains_visible(api_client, monke
         ).scalar_one()
         assert json.loads(mismatch)["mismatches"] == ["amount"]
         assert db.execute(text("SELECT COUNT(*) FROM wallet_transactions")).scalar_one() == 0
+        assert db.execute(
+            text("SELECT status FROM wallet_payment_intents WHERE reference = :reference"),
+            {"reference": reference},
+        ).scalar_one() == "needs_review"
     finally:
         generator.close()
 
