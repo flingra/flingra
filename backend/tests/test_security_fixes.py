@@ -285,7 +285,7 @@ def test_admin_finance_and_privacy_routes_require_super_admin(api_client) -> Non
         client.post(
             f"/admin/users/{account_id}/wallet-adjustments",
             headers={"X-CSRF-Token": csrf},
-            json={"amount_kobo": 1000, "reason": "Unauthorized"},
+            json={"amountNaira": "10", "reason": "Unauthorized"},
         ).status_code
         == 403
     )

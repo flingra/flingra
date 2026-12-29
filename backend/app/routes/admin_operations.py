@@ -1,11 +1,12 @@
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,8 +46,23 @@ class SafetyReportDecisionRequest(BaseModel):
 
 
 class WalletAdjustmentRequest(BaseModel):
-    amount_kobo: int = Field(ge=-100_000_000_000, le=100_000_000_000)
+    amount_naira: Decimal = Field(
+        validation_alias=AliasChoices("amountNaira", "amount_naira"),
+        ge=Decimal("-1000000000"),
+        le=Decimal("1000000000"),
+    )
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("amount_naira")
+    @classmethod
+    def validate_amount_precision(cls, amount: Decimal) -> Decimal:
+        if amount.as_tuple().exponent < -2:
+            raise ValueError("Wallet adjustments support at most two decimal places.")
+        return amount
+
+    @property
+    def amount_kobo(self) -> int:
+        return int(self.amount_naira * 100)
 
 
 class WalletTopUpReconciliationRequest(BaseModel):

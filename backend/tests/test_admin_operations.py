@@ -416,15 +416,30 @@ def test_super_admin_wallet_and_gift_catalog_operations_create_audit_events(api_
     adjustment = client.post(
         f"/admin/users/{account_id}/wallet-adjustments",
         headers=csrf,
-        json={"amount_kobo": 12_500, "reason": "Customer support credit"},
+        json={"amountNaira": "125.00", "reason": "Customer support credit"},
     )
     assert adjustment.status_code == 200
     assert adjustment.json() == {"accountId": account_id, "balanceKobo": 12_500}
 
+    camel_case_adjustment = client.post(
+        f"/admin/users/{account_id}/wallet-adjustments",
+        headers=csrf,
+        json={"amountNaira": "50", "reason": "Additional support credit"},
+    )
+    assert camel_case_adjustment.status_code == 200
+    assert camel_case_adjustment.json() == {"accountId": account_id, "balanceKobo": 17_500}
+
+    invalid_precision = client.post(
+        f"/admin/users/{account_id}/wallet-adjustments",
+        headers=csrf,
+        json={"amountNaira": "12.345", "reason": "Invalid fractional amount"},
+    )
+    assert invalid_precision.status_code == 422
+
     ledger = client.get("/admin/wallet/ledger", params={"accountId": account_id, "limit": 1})
     assert ledger.status_code == 200
     assert ledger.json()["items"][0]["accountId"] == account_id
-    assert ledger.json()["items"][0]["amountKobo"] == 12_500
+    assert ledger.json()["items"][0]["amountKobo"] == 5_000
 
     today = datetime.now(UTC).date().isoformat()
     audit = client.get(
@@ -437,7 +452,8 @@ def test_super_admin_wallet_and_gift_catalog_operations_create_audit_events(api_
         },
     )
     assert audit.status_code == 200
-    assert [event["eventType"] for event in audit.json()["items"]] == ["admin.wallet.adjusted"]
+    assert len(audit.json()["items"]) == 2
+    assert all(event["eventType"] == "admin.wallet.adjusted" for event in audit.json()["items"])
 
     created = client.post(
         "/admin/gift-catalog",

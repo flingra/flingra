@@ -106,16 +106,16 @@ export function AdminUsersPage() {
   async function submitSupportCredit(event: FormEvent) {
     event.preventDefault()
     if (!memberDetails || supportActionInProgress.current) return
-    const amountKobo = Math.round(Number(supportAmount) * 100)
+    const amountNaira = Number(supportAmount)
     const reason = supportReason.trim()
-    if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0 || reason.length < 10) {
+    if (!Number.isFinite(amountNaira) || amountNaira <= 0 || reason.length < 10) {
       setDetailsError('Enter a positive amount and a support reason of at least 10 characters.')
       return
     }
     supportActionInProgress.current = true
     setSupportBusy(true)
     try {
-      const result = await adminApi.adjustWallet(memberDetails.accountId, amountKobo, reason)
+      const result = await adminApi.adjustWallet(memberDetails.accountId, supportAmount.trim(), reason)
       setWallet((current) => current ? { ...current, walletBalanceKobo: result.balanceKobo } : current)
       setSupportAmount('')
       setSupportReason('')
@@ -708,22 +708,22 @@ export function AdminPayoutsPage() {
   async function creditMemberWallet(event: FormEvent) {
     event.preventDefault()
     if (creditInProgress.current) return
-    const amountKobo = Math.round(Number(creditAmount) * 100)
+    const amountNaira = Number(creditAmount)
     const reason = creditReason.trim()
-    if (!accountId.trim() || !Number.isSafeInteger(amountKobo) || amountKobo <= 0 || !reason) {
+    if (!accountId.trim() || !Number.isFinite(amountNaira) || amountNaira <= 0 || !reason) {
       fail(null, 'Enter a member account ID, positive amount, and reason.')
       return
     }
     creditInProgress.current = true
     try {
       const approved = await confirm({
-        title: `Credit ${formatNaira(amountKobo / 100)} to this member wallet?`,
+        title: `Credit ${formatNaira(amountNaira)} to this member wallet?`,
         description: <>This credits the wallet balance for <span className="font-mono">{accountId.trim()}</span>. The member can then request a withdrawal to their saved bank account. This does not initiate a bank transfer.</>,
         confirmLabel: 'Credit member wallet',
       })
       if (!approved) return
       setCreditBusy(true)
-      const result = await adminApi.adjustWallet(accountId.trim(), amountKobo, reason)
+      const result = await adminApi.adjustWallet(accountId.trim(), creditAmount.trim(), reason)
       notify(`Wallet credited. New balance: ${formatNaira(result.balanceKobo / 100)}.`)
       setCreditAmount('')
       setCreditReason('')
@@ -1186,13 +1186,13 @@ export function AdminWalletAdjustmentsPage() {
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (adjustmentInProgress.current) return
-    const adjustment = ledger === 'wallet' ? Math.round(Number(amount) * 100) : Number(amount)
-    if (!Number.isFinite(adjustment) || !Number.isInteger(adjustment) || adjustment === 0 || !reason.trim()) {
+    const adjustment = Number(amount)
+    if (!Number.isFinite(adjustment) || adjustment === 0 || (ledger === 'call_credits' && !Number.isInteger(adjustment)) || !reason.trim()) {
       fail(null, 'Enter a non-zero amount and a reason.')
       return
     }
     const credit = adjustment > 0
-    const size = ledger === 'wallet' ? formatNaira(Math.abs(adjustment) / 100) : `${Math.abs(adjustment)} coins`
+    const size = ledger === 'wallet' ? formatNaira(Math.abs(adjustment)) : `${Math.abs(adjustment)} coins`
     adjustmentInProgress.current = true
     try {
       const ok = await confirm({
@@ -1205,7 +1205,7 @@ export function AdminWalletAdjustmentsPage() {
       setBusy(true)
       try {
         const result = ledger === 'wallet'
-          ? await adminApi.adjustWallet(accountId.trim(), adjustment, reason.trim())
+        ? await adminApi.adjustWallet(accountId.trim(), amount.trim(), reason.trim())
           : await adminApi.adjustCallCredits(accountId.trim(), adjustment, reason.trim())
         notify(`Adjustment recorded. New balance: ${'balanceKobo' in result ? formatNaira(result.balanceKobo / 100) : `${result.balance} coins`}.`)
         setAmount('')

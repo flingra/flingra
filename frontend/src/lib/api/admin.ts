@@ -325,8 +325,8 @@ export const adminApi = {
     adminRequest(`/admin/users/${encodeURIComponent(accountId)}/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) }),
   setUserStatus: (accountId: string, status: 'active' | 'suspended' | 'banned', reason: string) =>
     adminRequest(`/admin/users/${accountId}/status`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status, reason }) }),
-  adjustWallet: (accountId: string, amountKobo: number, reason: string) =>
-    adminRequest<{ accountId: string; balanceKobo: number }>(`/admin/users/${accountId}/wallet-adjustments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amountKobo, reason }) }),
+  adjustWallet: (accountId: string, amountNaira: string, reason: string) =>
+    adminRequest<{ accountId: string; balanceKobo: number }>(`/admin/users/${accountId}/wallet-adjustments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amountNaira, reason }) }),
   adjustCallCredits: (accountId: string, amount: number, reason: string) =>
     adminRequest<{ accountId: string; balance: number }>(`/admin/users/${accountId}/call-credit-adjustments`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount, reason }) }),
   dashboard: () =>

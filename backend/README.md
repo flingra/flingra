@@ -357,20 +357,27 @@ Paystack wallet-payment, safety-check-in delivery, payout, meetup-payment, and
 referral migrations, plus call billing, video unlock, livestream interactions,
 realtime event storage, and the per-minute call-credit/video-expiry update. It
 also applies signed direct-video upload intent storage, migration
-`000039_discovery_map_visibility.sql`, and records applied migration filenames
-in `schema_migrations`.
+`000039_discovery_map_visibility.sql`, wallet payment review tracking in
+`000040_wallet_payment_review.sql`, curated gift catalog updates in
+`000041_curated_digital_gifts.sql`, the monitored-account action table in
+`000042_monitored_account_actions.sql`, and the admin permissions column in
+`000043_admin_capabilities.sql`. Applied migration filenames are recorded in
+`schema_migrations`.
 
 Migration `000039` adds `profiles.show_on_map` with a `FALSE` default and
 saved/live coordinate indexes. It is forward-only, consistent with the existing
 numbered SQL migration convention. Before deployment, back up the database,
-verify migration history through `000038`, test 000039 against a
-production-shaped database copy, and then deploy it through the migration
-account or `python -m app.migrate`. The migration does not opt existing users
-in. Deploy the migration before enabling the updated frontend controls.
+test pending migrations against a production-shaped database copy, and then
+deploy them through the migration account or `python -m app.migrate`. Migration
+`000039` does not opt existing users in. Deploy pending migrations before
+enabling the matching frontend controls.
 For a database containing the legacy tables but no migration history, it marks
 the four existing migrations as the baseline, then applies the remaining
 migrations in order.
 Review and back up a non-disposable database before applying schema changes.
+Migrations `000041`–`000043` do not create three tables: the gift catalog and
+subscription plan tables already exist from earlier migrations, `000042` adds
+`monitored_accounts`, and `000043` adds `admin_users.permissions`.
 
 Run the API with:
 
