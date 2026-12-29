@@ -139,6 +139,7 @@ def test_admin_login_is_separate_and_csrf_protected(api_client) -> None:
         "adminId": admin_id,
         "email": "reviewer@example.test",
         "role": "reviewer",
+        "permissions": ["dashboard", "verification_review"],
     }
     cookie_headers = response.headers.get_list("set-cookie")
     assert any("flingra_admin_session=" in header and "HttpOnly" in header for header in cookie_headers)

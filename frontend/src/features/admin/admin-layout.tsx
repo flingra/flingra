@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  ArrowLeftRight, ChevronRight, ClipboardCheck, Coins, CreditCard, FileText, Gift, HeartHandshake,
+  ArrowLeftRight, ChevronRight, ClipboardCheck, Coins, CreditCard, Eye, FileText, Gift, HeartHandshake,
   History, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Newspaper, Radio, ScrollText,
   ShieldAlert, ShieldCheck, UserRound, Users, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAdminStore } from '@/lib/stores/admin-store'
+import type { AdminPermission } from '@/lib/api/admin'
 
 type AdminRole = 'super_admin' | 'admin' | 'reviewer' | 'safety_admin' | 'auditor'
-type NavItem = { to: string; label: string; icon: LucideIcon; roles: AdminRole[]; end?: boolean }
+type NavItem = { to: string; label: string; icon: LucideIcon; roles: AdminRole[]; permission?: AdminPermission; end?: boolean }
 type NavGroup = { label?: string; items: NavItem[] }
 
 const EVERYONE: AdminRole[] = ['super_admin', 'admin', 'reviewer', 'safety_admin', 'auditor']
@@ -27,38 +28,40 @@ const NAV: NavGroup[] = [
   {
     label: 'Moderation',
     items: [
-      { to: '/admin/reviews', label: 'Reviews', icon: ClipboardCheck, roles: ['super_admin', 'admin', 'reviewer'] },
-      { to: '/admin/safety-reviews', label: 'Safety reviews', icon: ShieldAlert, roles: SAFETY },
-      { to: '/admin/safety-reports', label: 'Safety reports', icon: FileText, roles: SAFETY },
-      { to: '/admin/content', label: 'Content', icon: Newspaper, roles: SAFETY },
-      { to: '/admin/live-streams', label: 'Live streams', icon: Radio, roles: SAFETY },
-      { to: '/admin/meetup-disputes', label: 'Meetup disputes', icon: HeartHandshake, roles: SUPER },
+      { to: '/admin/reviews', label: 'Reviews', icon: ClipboardCheck, roles: ['super_admin', 'admin', 'reviewer'], permission: 'verification_review' },
+      { to: '/admin/safety-reviews', label: 'Safety reviews', icon: ShieldAlert, roles: SAFETY, permission: 'safety_reviews' },
+      { to: '/admin/safety-reports', label: 'Safety reports', icon: FileText, roles: SAFETY, permission: 'safety_reports' },
+      { to: '/admin/content', label: 'Content', icon: Newspaper, roles: SAFETY, permission: 'content_moderation' },
+      { to: '/admin/live-streams', label: 'Live streams', icon: Radio, roles: SAFETY, permission: 'live_stream_moderation' },
+      { to: '/admin/meetup-disputes', label: 'Meetup disputes', icon: HeartHandshake, roles: SUPER, permission: 'meetup_disputes' },
     ],
   },
   {
     label: 'People',
     items: [
-      { to: '/admin/users', label: 'Members', icon: UserRound, roles: ADMIN },
-      { to: '/admin/admins', label: 'Admins', icon: Users, roles: SUPER },
-      { to: '/admin/privacy-requests', label: 'Privacy requests', icon: LockKeyhole, roles: SUPER },
+      { to: '/admin/users', label: 'Members', icon: UserRound, roles: ADMIN, permission: 'members' },
+      { to: '/admin/monitoring', label: 'Monitored accounts', icon: Eye, roles: SUPER, permission: 'account_monitoring' },
+      { to: '/admin/admins', label: 'Admins', icon: Users, roles: SUPER, permission: 'admin_accounts' },
+      { to: '/admin/privacy-requests', label: 'Privacy requests', icon: LockKeyhole, roles: SUPER, permission: 'privacy_requests' },
     ],
   },
   {
     label: 'Finance',
     items: [
-      { to: '/admin/payouts', label: 'Payouts', icon: Wallet, roles: SUPER },
-      { to: '/admin/wallet-top-up-issues', label: 'Top-up issues', icon: CreditCard, roles: SUPER },
-      { to: '/admin/wallet-adjustments', label: 'Wallet adjustments', icon: ArrowLeftRight, roles: SUPER },
-      { to: '/admin/coin-pricing', label: 'Coin pricing', icon: Coins, roles: SUPER },
-      { to: '/admin/subscriptions', label: 'Subscriptions', icon: CreditCard, roles: SUPER },
-      { to: '/admin/gifts', label: 'Gift catalog', icon: Gift, roles: SUPER },
+      { to: '/admin/payouts', label: 'Payouts', icon: Wallet, roles: SUPER, permission: 'finance_read' },
+      { to: '/admin/wallet-ledger', label: 'Wallet ledger', icon: ScrollText, roles: SUPER, permission: 'finance_read' },
+      { to: '/admin/wallet-top-up-issues', label: 'Top-up issues', icon: CreditCard, roles: SUPER, permission: 'finance_manage' },
+      { to: '/admin/wallet-adjustments', label: 'Wallet adjustments', icon: ArrowLeftRight, roles: SUPER, permission: 'finance_manage' },
+      { to: '/admin/coin-pricing', label: 'Coin pricing', icon: Coins, roles: SUPER, permission: 'finance_manage' },
+      { to: '/admin/subscriptions', label: 'Subscriptions', icon: CreditCard, roles: SUPER, permission: 'subscriptions' },
+      { to: '/admin/gifts', label: 'Gift catalog', icon: Gift, roles: SUPER, permission: 'gift_catalog' },
     ],
   },
   {
     label: 'Audit',
     items: [
-      { to: '/admin/audit', label: 'Audit', icon: ScrollText, roles: ['super_admin', 'safety_admin', 'auditor'], end: true },
-      { to: '/admin/audit/events', label: 'Platform audit', icon: History, roles: ['super_admin', 'auditor'] },
+      { to: '/admin/audit', label: 'Audit', icon: ScrollText, roles: ['super_admin', 'safety_admin', 'auditor'], permission: 'audit_read', end: true },
+      { to: '/admin/audit/events', label: 'Platform audit', icon: History, roles: ['super_admin', 'auditor'], permission: 'platform_audit' },
     ],
   },
 ]
@@ -147,15 +150,22 @@ export function AdminLayout() {
   const [signOutFailed, setSignOutFailed] = useState(false)
 
   const role = session?.role as AdminRole | undefined
+  const permissions = session?.permissions ?? []
 
   const groups = useMemo(
     () =>
       role
-        ? NAV.map((group) => ({ ...group, items: group.items.filter((item) => item.roles.includes(role)) })).filter(
+        ? NAV.map((group) => ({
+            ...group,
+            items: group.items.filter((item) =>
+              role === 'super_admin' ||
+              (item.permission ? permissions.includes(item.permission) : item.roles.includes(role)),
+            ),
+          })).filter(
             (group) => group.items.length > 0,
           )
         : [],
-    [role],
+    [role, permissions],
   )
 
   // The most specific nav item that matches the URL drives the breadcrumb.

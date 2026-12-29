@@ -2,9 +2,9 @@ name: CI/CD
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, test]
   push:
-    branches: [main]
+    branches: [main, test]
   workflow_dispatch:
 
 permissions:
@@ -111,3 +111,54 @@ jobs:
           trigger_deploy "Render API" "$RENDER_API_DEPLOY_HOOK_URL"
           trigger_deploy "Render polling service" "$RENDER_POLLING_DEPLOY_HOOK_URL"
           trigger_deploy "Render worker" "$RENDER_WORKER_DEPLOY_HOOK_URL"
+
+  deploy-test-frontend:
+    name: Deploy frontend to test
+    needs: frontend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test'
+    runs-on: ubuntu-latest
+    env:
+      VERCEL_TEST_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_TEST_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Trigger Vercel test deployment
+        if: env.VERCEL_TEST_DEPLOY_HOOK_URL != ''
+        run: |
+          curl --fail --silent --show-error \
+            --request POST \
+            --output /dev/null \
+            --write-out 'Vercel accepted the test deploy request (HTTP %{http_code}).\n' \
+            "$VERCEL_TEST_DEPLOY_HOOK_URL"
+
+      - name: Skip deployment when no Vercel test hook is configured
+        if: env.VERCEL_TEST_DEPLOY_HOOK_URL == ''
+        run: echo "VERCEL_TEST_DEPLOY_HOOK_URL is not configured; test frontend deployment skipped."
+
+  deploy-test-backend:
+    name: Deploy backend services to test
+    needs: backend
+    if: github.event_name == 'push' && github.ref == 'refs/heads/test'
+    runs-on: ubuntu-latest
+    env:
+      RENDER_TEST_API_DEPLOY_HOOK_URL: ${{ secrets.RENDER_TEST_API_DEPLOY_HOOK_URL }}
+      RENDER_TEST_POLLING_DEPLOY_HOOK_URL: ${{ secrets.RENDER_TEST_POLLING_DEPLOY_HOOK_URL }}
+      RENDER_TEST_WORKER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_TEST_WORKER_DEPLOY_HOOK_URL }}
+    steps:
+      - name: Trigger configured Render test deployments
+        run: |
+          trigger_deploy() {
+            service="$1"
+            hook_url="$2"
+            if [ -z "$hook_url" ]; then
+              echo "$service test deploy hook is not configured; deployment skipped."
+              return
+            fi
+            curl --fail --silent --show-error \
+              --request POST \
+              --output /dev/null \
+              --write-out "$service test deploy request accepted (HTTP %{http_code}).\n" \
+              "$hook_url"
+          }
+
+          trigger_deploy "Render test API" "$RENDER_TEST_API_DEPLOY_HOOK_URL"
+          trigger_deploy "Render test polling service" "$RENDER_TEST_POLLING_DEPLOY_HOOK_URL"
+          trigger_deploy "Render test worker" "$RENDER_TEST_WORKER_DEPLOY_HOOK_URL"

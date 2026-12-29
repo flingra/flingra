@@ -1,11 +1,12 @@
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,11 +46,31 @@ class SafetyReportDecisionRequest(BaseModel):
 
 
 class WalletAdjustmentRequest(BaseModel):
-    amount_kobo: int = Field(ge=-100_000_000_000, le=100_000_000_000)
+    amount_naira: Decimal = Field(
+        validation_alias=AliasChoices("amountNaira", "amount_naira"),
+        ge=Decimal("-1000000000"),
+        le=Decimal("1000000000"),
+    )
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("amount_naira")
+    @classmethod
+    def validate_amount_precision(cls, amount: Decimal) -> Decimal:
+        if amount.as_tuple().exponent < -2:
+            raise ValueError("Wallet adjustments support at most two decimal places.")
+        return amount
+
+    @property
+    def amount_kobo(self) -> int:
+        return int(self.amount_naira * 100)
 
 
 class WalletTopUpReconciliationRequest(BaseModel):
+    reason: str = Field(min_length=10, max_length=500)
+
+
+class AccountMonitoringRequest(BaseModel):
+    enabled: bool
     reason: str = Field(min_length=10, max_length=500)
 
 
@@ -77,6 +98,14 @@ class SubscriptionPlanUpdateRequest(BaseModel):
     duration_days: int | None = Field(default=None, gt=0, le=3650)
     price_kobo: int | None = Field(default=None, ge=0, le=100_000_000_000)
     active: bool | None = None
+
+
+class SubscriptionPlanCreateRequest(BaseModel):
+    id: str = Field(pattern=r"^[a-z0-9-]{1,64}$")
+    name: str = Field(min_length=1, max_length=100)
+    duration_days: int = Field(gt=0, le=3650)
+    price_kobo: int = Field(ge=0, le=100_000_000_000)
+    active: bool = True
 
 
 class UserSubscriptionRequest(BaseModel):
@@ -119,9 +148,11 @@ def list_users(
         text(
             f"""
             SELECT a.id, a.email, a.account_state, a.email_verified, a.created_at,
+                   COALESCE(m.enabled, FALSE) AS monitoring_enabled,
                    p.display_name, p.moderation_status, p.document_verification
             FROM accounts a
             LEFT JOIN profiles p ON p.account_id = a.id
+            LEFT JOIN monitored_accounts m ON m.account_id = a.id
             WHERE {where}
             ORDER BY a.created_at DESC, a.id
             LIMIT :limit OFFSET :offset
@@ -137,6 +168,7 @@ def list_users(
             "displayName": row["display_name"],
             "accountStatus": row["account_state"],
             "emailVerified": bool(row["email_verified"]),
+            "monitoringEnabled": bool(row["monitoring_enabled"]),
             "moderationStatus": row["moderation_status"],
             "documentVerification": row["document_verification"],
             "createdAt": row["created_at"],
@@ -155,6 +187,134 @@ def list_users(
     )
     db.commit()
     return {"items": items, "nextOffset": offset + limit if has_more else None}
+
+
+@router.get("/monitored-accounts")
+def list_monitored_accounts(
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, list[dict[str, object]]]:
+    rows = db.execute(
+        text(
+            """
+            SELECT m.account_id, a.email, p.display_name, m.reason, m.set_by_admin_id,
+                   m.started_at, m.updated_at,
+                   (SELECT e.metadata FROM platform_audit_events e
+                    WHERE e.event_type = 'user.monitored_action'
+                      AND e.subject_account_id = m.account_id
+                    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS last_action,
+                   (SELECT e.created_at FROM platform_audit_events e
+                    WHERE e.event_type = 'user.monitored_action'
+                      AND e.subject_account_id = m.account_id
+                    ORDER BY e.created_at DESC, e.id DESC LIMIT 1) AS last_action_at
+            FROM monitored_accounts m
+            JOIN accounts a ON a.id = m.account_id
+            LEFT JOIN profiles p ON p.account_id = m.account_id
+            WHERE m.enabled = TRUE
+            ORDER BY m.updated_at DESC, m.account_id
+            """
+        )
+    ).mappings().all()
+    items = [
+        {
+            "accountId": str(row["account_id"]),
+            "email": row["email"],
+            "displayName": row["display_name"],
+            "reason": str(row["reason"]),
+            "setByAdminId": str(row["set_by_admin_id"]),
+            "startedAt": row["started_at"],
+            "lastAction": _decode_payment_issue_details(row["last_action"]),
+            "lastActionAt": row["last_action_at"],
+        }
+        for row in rows
+    ]
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.user_monitoring.queue_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"count": len(items)},
+    )
+    db.commit()
+    return {"items": items}
+
+
+@router.put(
+    "/users/{account_id}/monitoring",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def set_account_monitoring(
+    account_id: str,
+    body: AccountMonitoringRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, str | bool]:
+    if db.execute(text("SELECT 1 FROM accounts WHERE id = :id"), {"id": account_id}).first() is None:
+        raise ApiException("USER_NOT_FOUND", "This member is unavailable.", 404)
+    reason = body.reason.strip()
+    if not reason:
+        raise ApiException("MONITORING_REASON_REQUIRED", "Provide a reason for changing monitoring.", 400)
+    existing = db.execute(
+        text("SELECT enabled FROM monitored_accounts WHERE account_id = :account_id"),
+        {"account_id": account_id},
+    ).scalar_one_or_none()
+    if existing is None:
+        if not body.enabled:
+            raise ApiException("ACCOUNT_NOT_MONITORED", "This member is not currently monitored.", 409)
+        db.execute(
+            text(
+                """
+                INSERT INTO monitored_accounts (
+                    account_id, enabled, reason, set_by_admin_id, started_at, stopped_at, updated_at
+                )
+                VALUES (:account_id, TRUE, :reason, :admin_id, :now, NULL, :now)
+                """
+            ),
+            {"account_id": account_id, "reason": reason, "admin_id": admin.admin_id, "now": _now()},
+        )
+    else:
+        if bool(existing) == body.enabled:
+            raise ApiException(
+                "MONITORING_STATE_UNCHANGED",
+                "This member is already in the requested monitoring state.",
+                409,
+            )
+        db.execute(
+            text(
+                """
+                UPDATE monitored_accounts
+                SET enabled = :enabled, reason = :reason, set_by_admin_id = :admin_id,
+                    started_at = CASE WHEN :enabled = TRUE THEN :now ELSE started_at END,
+                    stopped_at = CASE WHEN :enabled = FALSE THEN :now ELSE NULL END,
+                    updated_at = :now
+                WHERE account_id = :account_id
+                """
+            ),
+            {
+                "enabled": body.enabled,
+                "reason": reason,
+                "admin_id": admin.admin_id,
+                "now": _now(),
+                "account_id": account_id,
+            },
+        )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.user_monitoring.enabled" if body.enabled else "admin.user_monitoring.disabled",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={"reason": reason},
+    )
+    db.commit()
+    return {"accountId": account_id, "enabled": body.enabled, "reason": reason}
 
 
 @router.get("/users/{account_id}")
@@ -1039,6 +1199,66 @@ def list_wallet_top_up_issues(
     }
 
 
+@router.get("/wallet/ledger")
+def list_admin_wallet_ledger(
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+    account_id: str | None = Query(default=None, alias="accountId", max_length=64),
+    transaction_type: str | None = Query(default=None, alias="transactionType", max_length=40),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    rows = db.execute(
+        text(
+            """
+            SELECT t.id, t.account_id, a.email, p.display_name, t.transaction_type,
+                   t.amount_kobo, t.description, t.status, t.created_at
+            FROM wallet_transactions t
+            JOIN accounts a ON a.id = t.account_id
+            LEFT JOIN profiles p ON p.account_id = t.account_id
+            WHERE (:account_id IS NULL OR t.account_id = :account_id)
+              AND (:transaction_type IS NULL OR t.transaction_type = :transaction_type)
+            ORDER BY t.created_at DESC, t.id DESC
+            LIMIT :limit OFFSET :offset
+            """
+        ),
+        {
+            "account_id": account_id,
+            "transaction_type": transaction_type,
+            "limit": limit + 1,
+            "offset": offset,
+        },
+    ).mappings().all()
+    has_more = len(rows) > limit
+    items = [
+        {
+            "id": str(row["id"]),
+            "accountId": str(row["account_id"]),
+            "email": row["email"],
+            "displayName": row["display_name"],
+            "transactionType": str(row["transaction_type"]),
+            "amountKobo": int(row["amount_kobo"]),
+            "description": str(row["description"]),
+            "status": str(row["status"]),
+            "createdAt": row["created_at"],
+        }
+        for row in rows[:limit]
+    ]
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.wallet.ledger_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={"count": len(items), "offset": offset, "transactionType": transaction_type},
+    )
+    db.commit()
+    return {"items": items, "nextOffset": offset + limit if has_more else None}
+
+
 @router.post(
     "/wallet-top-up-issues/{reference}/reconcile",
     dependencies=[Depends(require_admin_csrf)],
@@ -1366,6 +1586,17 @@ def get_admin_dashboard(
             if admin.role == "super_admin"
             else {}
         ),
+        **(
+            {
+                "monitoredAccounts": int(
+                    db.execute(
+                        text("SELECT COUNT(*) FROM monitored_accounts WHERE enabled = TRUE")
+                    ).scalar_one()
+                )
+            }
+            if admin.role == "super_admin"
+            else {}
+        ),
         "pendingAccountVerifications": int(
             db.execute(
                 text(
@@ -1555,6 +1786,99 @@ def update_subscription_plan(
         "priceKobo": int(updated["price_kobo"]),
         "active": bool(updated["active"]),
     }
+
+
+@router.post(
+    "/subscription-plans",
+    status_code=201,
+    dependencies=[Depends(require_admin_csrf)],
+)
+def create_subscription_plan(
+    body: SubscriptionPlanCreateRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, object]:
+    name = body.name.strip()
+    if not name:
+        raise ApiException("INVALID_PLAN_NAME", "Plan name cannot be empty.", 400)
+    if db.execute(text("SELECT 1 FROM subscription_plans WHERE id = :id"), {"id": body.id}).first():
+        raise ApiException("SUBSCRIPTION_PLAN_EXISTS", "A plan with that ID already exists.", 409)
+    db.execute(
+        text(
+            """
+            INSERT INTO subscription_plans (id, name, duration_days, price_kobo, active)
+            VALUES (:id, :name, :duration_days, :price_kobo, :active)
+            """
+        ),
+        {
+            "id": body.id,
+            "name": name,
+            "duration_days": body.duration_days,
+            "price_kobo": body.price_kobo,
+            "active": body.active,
+        },
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.subscription_plan.created",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={
+            "planId": body.id,
+            "name": name,
+            "durationDays": body.duration_days,
+            "priceKobo": body.price_kobo,
+            "active": body.active,
+        },
+    )
+    db.commit()
+    return {
+        "id": body.id,
+        "name": name,
+        "durationDays": body.duration_days,
+        "priceKobo": body.price_kobo,
+        "active": body.active,
+    }
+
+
+@router.delete(
+    "/subscription-plans/{plan_id}",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def archive_subscription_plan(
+    plan_id: str,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, str]:
+    result = db.execute(
+        text("UPDATE subscription_plans SET active = FALSE WHERE id = :id AND active = TRUE"),
+        {"id": plan_id},
+    )
+    if result.rowcount != 1:
+        exists = db.execute(
+            text("SELECT 1 FROM subscription_plans WHERE id = :id"),
+            {"id": plan_id},
+        ).first()
+        if exists is None:
+            raise ApiException("SUBSCRIPTION_PLAN_NOT_FOUND", "This subscription plan is unavailable.", 404)
+        raise ApiException("SUBSCRIPTION_PLAN_INACTIVE", "This subscription plan is already archived.", 409)
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.subscription_plan.archived",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"planId": plan_id},
+    )
+    db.commit()
+    return {"id": plan_id, "status": "archived"}
 
 
 @router.get("/subscriptions")
@@ -2141,12 +2465,25 @@ def list_audit_events(
     event_type: str | None = Query(default=None, alias="eventType", max_length=80),
     outcome: Literal["success", "failure", "denied"] | None = None,
     account_id: str | None = Query(default=None, alias="accountId", max_length=64),
+    actor_type: Literal["user", "admin", "anonymous", "system"] | None = Query(default=None, alias="actorType"),
+    from_date: date | None = Query(default=None, alias="fromDate"),
+    to_date: date | None = Query(default=None, alias="toDate"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, object]:
+    if from_date is not None and to_date is not None and from_date > to_date:
+        raise ApiException("INVALID_AUDIT_DATE_RANGE", "The start date must not be after the end date.", 400)
+    filters = [
+        "(:event_type IS NULL OR event.event_type = :event_type)",
+        "(:outcome IS NULL OR event.outcome = :outcome)",
+        "(:account_id IS NULL OR event.subject_account_id = :account_id)",
+        "(:actor_type IS NULL OR event.actor_type = :actor_type)",
+        "(:from_date IS NULL OR event.created_at >= :from_date)",
+        "(:to_exclusive IS NULL OR event.created_at < :to_exclusive)",
+    ]
     rows = db.execute(
         text(
-            """
+            f"""
             SELECT event.id, event.event_type, event.actor_type, event.actor_id,
                    event.subject_account_id, event.outcome, event.request_id,
                    event.metadata, event.created_at,
@@ -2161,9 +2498,7 @@ def list_audit_events(
                 ON event.actor_type = 'admin' AND actor_admin.id = event.actor_id
             LEFT JOIN accounts subject_account ON subject_account.id = event.subject_account_id
             LEFT JOIN profiles subject_profile ON subject_profile.account_id = subject_account.id
-            WHERE (:event_type IS NULL OR event.event_type = :event_type)
-              AND (:outcome IS NULL OR event.outcome = :outcome)
-              AND (:account_id IS NULL OR event.subject_account_id = :account_id)
+            WHERE {' AND '.join(filters)}
             ORDER BY event.created_at DESC, event.id DESC
             LIMIT :limit OFFSET :offset
             """
@@ -2172,6 +2507,13 @@ def list_audit_events(
             "event_type": event_type,
             "outcome": outcome,
             "account_id": account_id,
+            "actor_type": actor_type,
+            "from_date": datetime.combine(from_date, datetime.min.time()) if from_date else None,
+            "to_exclusive": (
+                datetime.combine(to_date + timedelta(days=1), datetime.min.time())
+                if to_date
+                else None
+            ),
             "limit": limit + 1,
             "offset": offset,
         },
@@ -2185,7 +2527,15 @@ def list_audit_events(
         actor_id=admin.admin_id,
         subject_account_id=account_id,
         outcome="success",
-        metadata={"eventType": event_type, "outcome": outcome, "offset": offset},
+        metadata={
+            "eventType": event_type,
+            "outcome": outcome,
+            "actorType": actor_type,
+            "accountId": account_id,
+            "fromDate": from_date.isoformat() if from_date else None,
+            "toDate": to_date.isoformat() if to_date else None,
+            "offset": offset,
+        },
     )
     db.commit()
     return {

@@ -165,7 +165,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             """
             CREATE TABLE admin_users (
                 id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
-                role TEXT NOT NULL DEFAULT 'reviewer',
+                role TEXT NOT NULL DEFAULT 'reviewer', permissions TEXT,
                 failed_login_attempts INTEGER NOT NULL DEFAULT 0, locked_until DATETIME,
                 disabled_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -181,6 +181,16 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 id TEXT PRIMARY KEY, admin_id TEXT NOT NULL,
                 session_token_hash BLOB UNIQUE NOT NULL, expires_at DATETIME NOT NULL,
                 revoked_at DATETIME, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE monitored_accounts (
+                account_id TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                reason TEXT NOT NULL, set_by_admin_id TEXT NOT NULL,
+                started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                stopped_at DATETIME, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
@@ -322,7 +332,9 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             """
             CREATE TABLE subscription_plans (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, duration_days INTEGER NOT NULL,
-                price_kobo INTEGER NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE
+                price_kobo INTEGER NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
@@ -542,6 +554,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
     )
     application = create_app(settings)
     application.state.media_storage = TestObjectStorage()
+    application.state.monitoring_engine = engine
 
     def override_db() -> Iterator[Session]:
         with Session(engine, expire_on_commit=False) as session:

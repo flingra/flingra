@@ -67,6 +67,8 @@ const AdminSubscriptionsPage = lazyPage(() => import('@/features/admin/admin-ope
 const AdminUsersPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminUsersPage')
 const AdminWalletAdjustmentsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletAdjustmentsPage')
 const AdminWalletTopUpIssuesPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletTopUpIssuesPage')
+const AdminWalletLedgerPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminWalletLedgerPage')
+const AdminMonitoredAccountsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminMonitoredAccountsPage')
 
 export function AppRouter() {
   return (
@@ -307,10 +309,12 @@ export function AppRouter() {
           <Route path="admin/safety-reports" element={<AdminSafetyReportsPage />} />
           <Route path="admin/meetup-disputes" element={<AdminMeetupDisputesPage />} />
           <Route path="admin/users" element={<AdminUsersPage />} />
+          <Route path="admin/monitoring" element={<AdminMonitoredAccountsPage />} />
           <Route path="admin/privacy-requests" element={<AdminPrivacyRequestsPage />} />
           <Route path="admin/payouts" element={<AdminPayoutsPage />} />
           <Route path="admin/wallet-adjustments" element={<AdminWalletAdjustmentsPage />} />
           <Route path="admin/wallet-top-up-issues" element={<AdminWalletTopUpIssuesPage />} />
+          <Route path="admin/wallet-ledger" element={<AdminWalletLedgerPage />} />
           <Route path="admin/gifts" element={<AdminGiftCatalogPage />} />
           <Route path="admin/subscriptions" element={<AdminSubscriptionsPage />} />
           <Route path="admin/live-streams" element={<AdminLiveStreamsPage />} />

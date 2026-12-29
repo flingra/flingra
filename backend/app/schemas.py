@@ -18,6 +18,25 @@ DojahVerificationStatus = Literal[
     "abandoned",
 ]
 AdminRole = Literal["super_admin", "admin", "reviewer", "safety_admin", "auditor"]
+AdminPermission = Literal[
+    "dashboard",
+    "members",
+    "verification_review",
+    "safety_reports",
+    "safety_reviews",
+    "content_moderation",
+    "live_stream_moderation",
+    "meetup_disputes",
+    "account_monitoring",
+    "audit_read",
+    "platform_audit",
+    "finance_read",
+    "finance_manage",
+    "subscriptions",
+    "gift_catalog",
+    "privacy_requests",
+    "admin_accounts",
+]
 
 
 class ApiErrorBody(BaseModel):
@@ -126,6 +145,7 @@ class AdminSessionResponse(BaseModel):
     admin_id: str = Field(serialization_alias="adminId")
     email: str
     role: AdminRole
+    permissions: list[AdminPermission]
 
 
 class AdminAccountUpdateRequest(BaseModel):
@@ -133,10 +153,15 @@ class AdminAccountUpdateRequest(BaseModel):
 
     role: AdminRole | None = None
     disabled: bool | None = None
+    permissions: list[AdminPermission] | None = None
 
     @model_validator(mode="after")
     def require_update(self) -> "AdminAccountUpdateRequest":
-        if self.role is None and self.disabled is None:
+        if (
+            self.role is None
+            and self.disabled is None
+            and "permissions" not in self.model_fields_set
+        ):
             raise ValueError("At least one admin account field must be provided.")
         return self
 
@@ -145,6 +170,7 @@ class AdminAccountCreateRequest(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=14, max_length=128)
     role: AdminRole = "reviewer"
+    permissions: list[AdminPermission] | None = None
 
 
 class AdminReviewDecisionRequest(BaseModel):
