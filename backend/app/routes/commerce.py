@@ -275,22 +275,57 @@ def _settle_wallet_payment(
     provider_reference = verified_payment.get("reference")
     provider_currency = verified_payment.get("currency")
     provider_amount = verified_payment.get("amount")
+    provider_requested_amount = verified_payment.get("requested_amount")
+    provider_fees = verified_payment.get("fees")
     if verified_payment.get("status") != "success":
         mismatches.append("status")
     if provider_reference != reference:
         mismatches.append("reference")
     if provider_currency != intent["currency"]:
         mismatches.append("currency")
-    if provider_amount != int(intent["amount_kobo"]):
+    expected_amount = int(intent["amount_kobo"])
+    provider_amount_is_int = (
+        isinstance(provider_amount, int) and not isinstance(provider_amount, bool)
+    )
+    if "requested_amount" in verified_payment:
+        requested_amount_matches = (
+            isinstance(provider_requested_amount, int)
+            and not isinstance(provider_requested_amount, bool)
+            and provider_requested_amount == expected_amount
+        )
+        amount_matches = requested_amount_matches and (
+            provider_amount == expected_amount
+            or (
+                provider_amount_is_int
+                and isinstance(provider_fees, int)
+                and not isinstance(provider_fees, bool)
+                and provider_fees >= 0
+                and provider_amount == expected_amount + provider_fees
+            )
+        )
+    else:
+        amount_matches = provider_amount == expected_amount
+    if not amount_matches:
         mismatches.append("amount")
     if mismatches:
         verification_details = {
             "reference": reference,
             "mismatches": mismatches,
-            "expectedAmountKobo": int(intent["amount_kobo"]),
+            "expectedAmountKobo": expected_amount,
             "providerAmountKobo": (
                 provider_amount
                 if isinstance(provider_amount, (int, str)) and not isinstance(provider_amount, bool)
+                else None
+            ),
+            "providerRequestedAmountKobo": (
+                provider_requested_amount
+                if isinstance(provider_requested_amount, (int, str))
+                and not isinstance(provider_requested_amount, bool)
+                else None
+            ),
+            "providerFeesKobo": (
+                provider_fees
+                if isinstance(provider_fees, (int, str)) and not isinstance(provider_fees, bool)
                 else None
             ),
             "expectedCurrency": str(intent["currency"]),

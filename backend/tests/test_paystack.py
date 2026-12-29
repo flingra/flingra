@@ -196,6 +196,63 @@ def test_wallet_top_up_callback_verification_credits_wallet(api_client, monkeypa
         generator.close()
 
 
+def test_wallet_top_up_with_customer_paid_fee_credits_requested_amount(
+    api_client, monkeypatch
+) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    _enable_paystack(client)
+    initialized: dict[str, object] = {}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/transaction/initialize"):
+            payload = json.loads(request.content)
+            initialized.update(payload)
+            data = {
+                "reference": payload["reference"],
+                "authorization_url": "https://checkout.paystack.com/example",
+            }
+        else:
+            data = {
+                "status": "success",
+                "reference": initialized["reference"],
+                "amount": 50762,
+                "requested_amount": initialized["amount"],
+                "fees": 762,
+                "currency": "NGN",
+            }
+        return httpx.Response(200, json={"status": True, "data": data})
+
+    _mock_paystack(monkeypatch, handle)
+    csrf = client.cookies["flingra_csrf"]
+    initialized_response = client.post(
+        "/wallet/top-ups",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+    assert initialized_response.status_code == 201, initialized_response.json()
+
+    response = client.post(
+        "/wallet/top-ups/verify",
+        headers={"X-CSRF-Token": csrf},
+        json={"reference": initialized_response.json()["reference"]},
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["status"] == "success"
+    assert response.json()["balanceNaira"] == 500
+    assert client.get("/wallet/balance").json()["balanceNaira"] == 500
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 50000
+        assert db.execute(text("SELECT COUNT(*) FROM wallet_transactions")).scalar_one() == 1
+    finally:
+        generator.close()
+
+
 def test_wallet_top_up_mismatch_is_audited_and_remains_visible(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)
@@ -214,7 +271,7 @@ def test_wallet_top_up_mismatch_is_audited_and_remains_visible(api_client, monke
             data = {
                 "status": "success",
                 "reference": initialized["reference"],
-                "amount": int(initialized["amount"]) - 100,
+                "amount": int(initialized["amount"]) + 762,
                 "currency": "NGN",
             }
         return httpx.Response(200, json={"status": True, "data": data})
