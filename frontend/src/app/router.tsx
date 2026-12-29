@@ -2,7 +2,7 @@ import { lazy, Suspense, type ComponentType } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { ShellLayout } from './layouts/shell-layout'
 import { OnboardingLayout } from './layouts/onboarding-layout'
-import { ProtectedRoute, PublicOnlyRoute } from './protected-route'
+import { ProtectedRoute, PublicOnlyRoute, WomanEarningsRoute } from './protected-route'
 import { NotFound } from './not-found'
 import { AdminRoute } from '@/features/admin/admin-route'
 import { AdminLayout } from '@/features/admin/admin-layout'
@@ -243,7 +243,9 @@ export function AppRouter() {
           path="gifts/redeem"
           element={
             <ProtectedRoute allow={['active']}>
-              <RedeemGiftsPage />
+              <WomanEarningsRoute>
+                <RedeemGiftsPage />
+              </WomanEarningsRoute>
             </ProtectedRoute>
           }
         />
@@ -259,7 +261,9 @@ export function AppRouter() {
           path="payout"
           element={
             <ProtectedRoute allow={['active']}>
-              <PayoutPage />
+              <WomanEarningsRoute>
+                <PayoutPage />
+              </WomanEarningsRoute>
             </ProtectedRoute>
           }
         />

@@ -517,7 +517,7 @@ def get_authenticated_account(
     result = db.execute(
         text(
             """
-            SELECT s.id AS session_id, s.last_active_at, a.id, a.identifier, a.identifier_type,
+            SELECT s.id AS session_id, s.last_active_at, a.id, a.identifier, a.identifier_type, a.gender,
                    a.email_verified, a.date_of_birth, a.account_state, p.onboarding_complete
             FROM sessions s
             JOIN accounts a ON a.id = s.account_id
@@ -600,6 +600,19 @@ def require_identity_verified(
 
 
 IdentityVerifiedAccount = Annotated[AuthenticatedAccount, Depends(require_identity_verified)]
+
+
+def require_woman_account(account: IdentityVerifiedAccount) -> AuthenticatedAccount:
+    if account["gender"] != "woman":
+        raise ApiException(
+            "WOMEN_ONLY_EARNINGS",
+            "Payouts and gift redemption are available to women accounts.",
+            403,
+        )
+    return account
+
+
+WomanEarningsAccount = Annotated[AuthenticatedAccount, Depends(require_woman_account)]
 
 
 def _create_session(db: Session, account_id: str, request: Request, response: Response) -> None:

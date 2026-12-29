@@ -23,7 +23,7 @@ from app.feature_schemas import (
 )
 from app.paystack import initialize_transaction, verify_transaction, verify_webhook_signature
 from app.realtime import enqueue_realtime_event
-from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf
+from app.routes.auth import IdentityVerifiedAccount, WomanEarningsAccount, get_app_settings, require_csrf
 from app.routes.profiles import (
     _effective_subscription_tier,
     _require_discovery_ready,
@@ -798,7 +798,7 @@ def _redeem_gifts(
 def redeem_gift(
     gift_id: str,
     request: Request,
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
 ) -> None:
     _require_ready(account)
@@ -820,7 +820,7 @@ def redeem_gift(
 )
 def redeem_all_gifts(
     request: Request,
-    account: IdentityVerifiedAccount,
+    account: WomanEarningsAccount,
     db: DbSession,
 ) -> dict[str, int]:
     _require_ready(account)

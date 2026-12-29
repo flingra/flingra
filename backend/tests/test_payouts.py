@@ -19,9 +19,67 @@ def _session(client):
     return next(generator), generator
 
 
+def _create_woman_viewer(client, monkeypatch) -> str:
+    account_id = _create_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE accounts SET gender = 'woman' WHERE id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.execute(
+            text("UPDATE profiles SET identity = 'woman' WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+    return account_id
+
+
+def test_man_accounts_cannot_access_payouts_or_redeem_gifts(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE accounts SET gender = 'man' WHERE id = :account_id"),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    csrf = client.cookies["flingra_csrf"]
+    responses = [
+        client.get("/payout/banks"),
+        client.get("/payout/bank-account"),
+        client.get("/payouts"),
+        client.put(
+            "/payout/bank-account",
+            headers={"X-CSRF-Token": csrf},
+            json={
+                "accountNumber": "0123456789",
+                "bankCode": "058",
+                "currentPassword": "secure-password-123",
+            },
+        ),
+        client.post(
+            "/payouts",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "men-payout-blocked"},
+            json={"amountNaira": 1000, "currentPassword": "secure-password-123"},
+        ),
+        client.post("/wallet/gifts/redeem-all", headers={"X-CSRF-Token": csrf}),
+        client.post("/wallet/gifts/not-owned/redeem", headers={"X-CSRF-Token": csrf}),
+    ]
+
+    assert all(response.status_code == 403 for response in responses)
+    assert all(response.json()["error"]["code"] == "WOMEN_ONLY_EARNINGS" for response in responses)
+
+
 def test_payout_rejects_amount_below_minimum(api_client, monkeypatch) -> None:
     client, _ = api_client
-    _create_viewer(client, monkeypatch)
+    _create_woman_viewer(client, monkeypatch)
     response = client.post(
         "/payouts",
         headers={"X-CSRF-Token": client.cookies["flingra_csrf"], "Idempotency-Key": "payout-too-small"},
@@ -34,7 +92,7 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
     api_client, monkeypatch
 ) -> None:
     client, _ = api_client
-    account_id = _create_viewer(client, monkeypatch)
+    account_id = _create_woman_viewer(client, monkeypatch)
     client.app.state.settings.payment_provider = "paystack"
     client.app.state.settings.paystack_secret_key = SecretStr(SECRET)
     requests: list[httpx.Request] = []

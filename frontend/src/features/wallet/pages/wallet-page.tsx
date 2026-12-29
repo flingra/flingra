@@ -12,6 +12,7 @@ import { PageSpinner } from '@/components/ui/spinner'
 import { EmptyState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
 import { formatNaira } from '@/lib/utils'
+import { getOwnProfile } from '@/lib/api/profiles'
 import {
   acceptMeetupPayment,
   cancelMeetupPayment,
@@ -63,6 +64,7 @@ export function WalletPage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
   const accountId = useSessionStore((state) => state.session?.accountId)
+  const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
   const [searchParams] = useSearchParams()
   const [fundOpen, setFundOpen] = useState(false)
   const [amount, setAmount] = useState('')
@@ -323,7 +325,7 @@ export function WalletPage() {
             </span>
             <ChevronRight className="size-4 shrink-0 text-ink-300" aria-hidden="true" />
           </Link>
-          {LINKS.map(({ to, icon: Icon, label }) => (
+          {LINKS.filter(({ to }) => ownProfile?.canCreateContent || (to !== '/gifts/redeem' && to !== '/payout')).map(({ to, icon: Icon, label }) => (
             <Link
               key={to}
               to={to}
