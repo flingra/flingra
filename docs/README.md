@@ -7,6 +7,7 @@
 - [Frontend/backend integration guide](../frontend/docs/frontend-backend-integration-guide.md)
 - [Frontend/backend handoff history](../frontend/docs/backend-handoff.md)
 - [System blueprint](../frontend/architecture.md)
+- [CI/CD setup](./ci-cd.md)
 
 Implementation-specific documentation is maintained in the backend and
 frontend documentation files. The backend guide documents migration and
