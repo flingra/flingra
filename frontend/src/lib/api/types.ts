@@ -90,6 +90,7 @@ export interface DojahVerificationStartResponse {
 }
 
 export interface OwnProfile extends MemberProfile {
+  gender: 'man' | 'woman'
   canCreateContent: boolean
   moderationStatus: 'approved' | 'pending' | 'rejected'
   usernameChangeAvailableAt?: string | null
@@ -143,6 +144,9 @@ export interface Post {
   video?: string
   caption?: string
   createdAt: string
+  visibility: 'public' | 'private'
+  likeCount: number
+  likedByMe: boolean
 }
 
 export interface Status {
@@ -236,6 +240,7 @@ export type WalletTransactionType =
 
 export interface WalletTransaction {
   id: string
+  reference?: string | null
   type: WalletTransactionType
   amountNaira: number
   description: string

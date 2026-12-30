@@ -249,6 +249,7 @@ class OwnProfileResponse(BaseModel):
     interests: list[str]
     discoverable_by: AudiencePreference = Field(serialization_alias="discoverableBy")
     wants_to_discover: AudiencePreference = Field(serialization_alias="wantsToDiscover")
+    gender: Literal["man", "woman"]
     identity: Literal["man", "woman", "private"]
     can_create_content: bool = Field(serialization_alias="canCreateContent")
     show_identity: bool = Field(serialization_alias="showIdentity")

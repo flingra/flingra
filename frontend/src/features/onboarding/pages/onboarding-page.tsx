@@ -87,7 +87,10 @@ export function OnboardingPage() {
   const { showToast } = useToast()
   const setSession = useSessionStore((state) => state.setSession)
   const { data: existingProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
-  const isWoman = existingProfile?.identity === 'woman'
+  const oppositeAudience: AudiencePreference | null = existingProfile
+    ? existingProfile.gender === 'man' ? 'women' : 'men'
+    : null
+  const isWoman = existingProfile?.gender === 'woman'
   const totalSteps = isWoman ? 5 : 4
 
   const [step, setStep] = useState(1)
@@ -133,6 +136,15 @@ export function OnboardingPage() {
       }))
     }
   }, [existingProfile])
+
+  useEffect(() => {
+    if (!oppositeAudience) return
+    setDraft((current) => ({
+      ...current,
+      wantsToDiscover: oppositeAudience,
+      discoverableBy: oppositeAudience,
+    }))
+  }, [oppositeAudience, progressHydrated])
 
   useEffect(() => {
     try {
@@ -350,6 +362,15 @@ export function OnboardingPage() {
       return
     }
 
+    if (!oppositeAudience) {
+      showToast({
+        title: 'Could not load discovery preferences',
+        description: 'Refresh the page and try again.',
+        variant: 'error',
+      })
+      return
+    }
+
     setFinishing(true)
     try {
       const savedProfile = await saveOwnProfile({
@@ -358,8 +379,8 @@ export function OnboardingPage() {
         photos: draft.photo ? [draft.photo] : [],
         identity: draft.identity,
         showIdentity: draft.showIdentity,
-        wantsToDiscover: draft.wantsToDiscover,
-        discoverableBy: draft.discoverableBy,
+        wantsToDiscover: oppositeAudience,
+        discoverableBy: oppositeAudience,
         interests: draft.interests,
         area: draft.area,
         latitude: draft.latitude,
@@ -416,20 +437,42 @@ export function OnboardingPage() {
             <p className="mt-1 text-sm text-ink-500">This is what other members will see first.</p>
           </div>
 
-          <div className="flex items-center gap-4">
+          <label
+            htmlFor="profile-photo"
+            className="group flex cursor-pointer items-center gap-4 rounded-2xl border-2 border-dashed border-primary-200 bg-primary-50/60 p-4 transition-colors hover:border-primary-400 hover:bg-primary-50"
+          >
             <MediaUploadOverlay
               state={photoPreview ? (uploading ? 'uploading' : photoUploadFailed ? 'failed' : null) : null}
               label="profile photo"
-              className="size-16 shrink-0 rounded-full"
+              className="size-24 shrink-0 rounded-full ring-4 ring-white shadow-sm"
             >
               <Avatar name={draft.displayName || '?'} src={photoPreview ?? draft.photo ?? undefined} size="xl" />
             </MediaUploadOverlay>
-            <label className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-ink-200 px-4 py-2 text-sm font-semibold text-ink-700 hover:bg-ink-50">
-              <Camera className="size-4" aria-hidden="true" />
-              Add photo
-              <input type="file" accept="image/*" className="sr-only" onChange={handlePhotoChange} disabled={uploading} />
-            </label>
-          </div>
+            <span className="flex min-w-0 flex-col gap-1">
+              <span className="text-sm font-bold text-ink-900">
+                {draft.photo ? 'Change your profile photo' : 'Add your profile photo'}
+              </span>
+              <span className="text-xs leading-relaxed text-ink-600">
+                {photoUploadFailed
+                  ? 'That photo did not upload. Choose a photo to try again.'
+                  : uploading
+                    ? 'Uploading your photo…'
+                    : 'Choose a clear photo so other members can recognize you.'}
+              </span>
+              <span className="mt-1 inline-flex w-fit items-center gap-2 rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-primary-700 shadow-sm ring-1 ring-primary-100">
+                <Camera className="size-3.5" aria-hidden="true" />
+                {draft.photo ? 'Change photo' : 'Choose photo'}
+              </span>
+              <input
+                id="profile-photo"
+                type="file"
+                accept="image/*"
+                className="sr-only"
+                onChange={handlePhotoChange}
+                disabled={uploading}
+              />
+            </span>
+          </label>
 
           <Field id="displayName" label="Display name">
             <Input id="displayName" value={draft.displayName} onChange={(event) => update('displayName', event.target.value)} />
@@ -450,8 +493,8 @@ export function OnboardingPage() {
           <div>
             <h1 className="text-xl font-bold text-ink-900">Identity &amp; discovery</h1>
             <p className="mt-1 text-sm text-ink-500">
-              Your identity stays private unless you choose to show it. This only controls who you see and
-              who can see you.
+              Men discover women, and women discover men. Your public identity stays private unless you choose
+              to show it.
             </p>
           </div>
 
@@ -469,27 +512,15 @@ export function OnboardingPage() {
           </label>
 
           <Field id="wantsToDiscover" label="Who you want to discover">
-            <Select
-              id="wantsToDiscover"
-              value={draft.wantsToDiscover}
-              onChange={(event) => update('wantsToDiscover', event.target.value as AudiencePreference)}
-            >
-              <option value="everyone">Everyone</option>
-              <option value="men">Men</option>
-              <option value="women">Women</option>
-            </Select>
+            <output id="wantsToDiscover" className="text-sm text-ink-700" aria-live="polite">
+              {oppositeAudience === 'women' ? 'Women' : oppositeAudience === 'men' ? 'Men' : 'Loading...'}
+            </output>
           </Field>
 
-          <Field id="discoverableBy" label="Who may discover you" hint="This controls discoverability, not screenshots or prior interactions.">
-            <Select
-              id="discoverableBy"
-              value={draft.discoverableBy}
-              onChange={(event) => update('discoverableBy', event.target.value as AudiencePreference)}
-            >
-              <option value="everyone">Everyone</option>
-              <option value="men">Men</option>
-              <option value="women">Women</option>
-            </Select>
+          <Field id="discoverableBy" label="Who may discover you">
+            <output id="discoverableBy" className="text-sm text-ink-700" aria-live="polite">
+              {oppositeAudience === 'women' ? 'Women' : oppositeAudience === 'men' ? 'Men' : 'Loading...'}
+            </output>
           </Field>
 
           <Field id="interests" label="Interests" optional>
@@ -506,7 +537,7 @@ export function OnboardingPage() {
             <Button variant="secondary" className="flex-1" onClick={() => setStep(1)}>
               Back
             </Button>
-            <Button className="flex-1" onClick={() => setStep(3)}>
+            <Button className="flex-1" disabled={!oppositeAudience} onClick={() => setStep(3)}>
               Continue
             </Button>
           </div>

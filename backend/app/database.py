@@ -269,6 +269,8 @@ def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
                 _apply_signed_media_uploads_migration(connection, path)
             elif path.name == "000042_monitored_account_actions.sql":
                 _apply_monitored_account_actions_migration(connection, path)
+            elif path.name == "000045_social_profile_posts.sql":
+                _apply_social_profile_posts_migration(connection, path)
             else:
                 statements = [
                     statement.strip()
@@ -449,6 +451,48 @@ def _apply_monitored_account_actions_migration(
 
     statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
     for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_social_profile_posts_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    from sqlalchemy import inspect
+
+    account_character_set, account_collation = _get_account_id_character_set_and_collation(
+        connection, "000045"
+    )
+    migration_sql, replacements = re.subn(
+        r"VARCHAR\(64\)(?:\s+COLLATE\s+[A-Za-z0-9_]+)?\s+NOT\s+NULL",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} "
+        f"COLLATE {account_collation} NOT NULL",
+        migration_path.read_text(),
+        flags=re.IGNORECASE,
+    )
+    if replacements != 1:
+        raise RuntimeError(
+            "Migration 000045 expected exactly one post-likes account ID column."
+        )
+
+    statements = [
+        statement.strip() for statement in migration_sql.split(";") if statement.strip()
+    ]
+    if len(statements) != 2:
+        raise RuntimeError("Migration 000045 expected exactly two SQL statements.")
+
+    inspector = inspect(connection)
+    member_post_columns = {
+        column["name"] for column in inspector.get_columns("member_posts")
+    }
+    post_likes_exists = inspector.has_table("post_likes")
+    for statement in statements:
+        normalized_statement = statement.lstrip().upper()
+        if normalized_statement.startswith("ALTER TABLE MEMBER_POSTS"):
+            if "visibility" in member_post_columns:
+                continue
+        elif normalized_statement.startswith("CREATE TABLE POST_LIKES"):
+            if post_likes_exists:
+                continue
         connection.exec_driver_sql(statement)
 
 

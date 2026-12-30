@@ -24,6 +24,8 @@ import { Input } from '@/components/ui/input'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
 import { getDiscoverableProfile, getOwnProfile } from '@/lib/api/profiles'
+import { likePost, listProfilePosts } from '@/lib/api/posts'
+import { resolveMediaUrl } from '@/lib/api/client'
 import { blockMember } from '@/lib/api/safety'
 import { createInterestRequest, getOrCreateThread, listThreads, proposePaymentInChat } from '@/lib/api/chat'
 import { listUnlockedVideos, unlockVideo } from '@/lib/api/wallet'
@@ -51,6 +53,7 @@ export function ProfileDetailPage() {
   const [call, setCall] = useState<{ callId: string; mode: 'video' | 'voice' } | null>(null)
   const [startingCallMode, setStartingCallMode] = useState<'video' | 'voice' | null>(null)
   const [playingVideo, setPlayingVideo] = useState<string | null>(null)
+  const [likingPostId, setLikingPostId] = useState<string | null>(null)
   const [unlockTarget, setUnlockTarget] = useState<ProfileVideo | null>(null)
   const [unlocking, setUnlocking] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
@@ -65,6 +68,12 @@ export function ProfileDetailPage() {
     queryKey: ['presence', profileId],
     queryFn: () => getPresence(profileId),
     enabled: Boolean(profile?.id),
+  })
+  const { data: profilePosts = [], isLoading: postsLoading } = useQuery({
+    queryKey: ['profile-posts', profileId],
+    queryFn: () => listProfilePosts(profileId),
+    enabled: Boolean(profile?.id && !profile.isDemo),
+    retry: false,
   })
   const { data: ownProfile } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile, retry: false })
   const { data: chatThreads = [] } = useQuery({
@@ -184,6 +193,23 @@ export function ProfileDetailPage() {
         description: error instanceof ApiError ? error.message : 'Try again.',
         variant: 'error',
       })
+    }
+  }
+
+  async function handleTogglePostLike(postId: string, likedByMe: boolean) {
+    if (likingPostId) return
+    setLikingPostId(postId)
+    try {
+      await likePost(postId, !likedByMe)
+      await queryClient.invalidateQueries({ queryKey: ['profile-posts', profileId] })
+    } catch (error) {
+      showToast({
+        title: likedByMe ? "Couldn't remove like" : "Couldn't like this post",
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setLikingPostId(null)
     }
   }
 
@@ -416,6 +442,69 @@ export function ProfileDetailPage() {
           </div>
         </div>
       </div>
+
+      {!profile.isDemo && (
+        <section className="mt-6" aria-labelledby="member-posts-heading">
+          <h2 id="member-posts-heading" className="mb-3 text-lg font-bold text-ink-900">
+            Posts
+          </h2>
+          {postsLoading ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {Array.from({ length: 3 }, (_, index) => (
+                <div key={index} className="aspect-square animate-pulse rounded-2xl bg-ink-100" />
+              ))}
+            </div>
+          ) : profilePosts.length === 0 ? (
+            <p className="rounded-2xl border border-ink-100 bg-white px-4 py-6 text-center text-sm text-ink-500">
+              No public posts yet.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {profilePosts.map((post) => (
+                <article key={post.id} className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
+                  <div className="relative aspect-square bg-ink-100">
+                    {post.video ? (
+                      <>
+                        {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
+                        <video
+                          src={resolveMediaUrl(post.video)}
+                          className="size-full object-cover"
+                          muted
+                          preload="metadata"
+                        />
+                        <VideoIcon className="absolute right-2 top-2 size-5 text-white drop-shadow" aria-hidden="true" />
+                      </>
+                    ) : (
+                      <img
+                        src={resolveMediaUrl(post.photos[0])}
+                        alt={post.caption || `${profile.displayName}'s post`}
+                        className="size-full object-cover"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePostLike(post.id, post.likedByMe)}
+                      disabled={likingPostId === post.id}
+                      aria-pressed={post.likedByMe}
+                      aria-label={post.likedByMe ? 'Unlike post' : 'Like post'}
+                      className="absolute bottom-2 left-2 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 text-sm font-semibold text-ink-800 shadow-soft disabled:opacity-60"
+                    >
+                      <Heart
+                        className={`size-4 ${post.likedByMe ? 'fill-primary-500 text-primary-500' : 'text-ink-600'}`}
+                        aria-hidden="true"
+                      />
+                      {post.likeCount}
+                    </button>
+                  </div>
+                  {post.caption && (
+                    <p className="line-clamp-3 px-3 py-2 text-sm text-ink-700">{post.caption}</p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <ReportDialog open={reportOpen} onClose={() => setReportOpen(false)} targetId={profile.id} targetName={profile.displayName} onBlocked={() => navigate('/discover')} />
 

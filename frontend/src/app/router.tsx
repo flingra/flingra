@@ -29,6 +29,7 @@ const ProfileDetailPage = lazyPage(() => import('@/features/discovery/pages/prof
 const ChatPage = lazyPage(() => import('@/features/messages/pages/chat-page'), 'ChatPage')
 const MessagesInboxPage = lazyPage(() => import('@/features/messages/pages/messages-inbox-page'), 'MessagesInboxPage')
 const EditProfilePage = lazyPage(() => import('@/features/profile/pages/edit-profile-page'), 'EditProfilePage')
+const ProfilePage = lazyPage(() => import('@/features/profile/pages/profile-page'), 'ProfilePage')
 const SettingsPage = lazyPage(() => import('@/features/settings/pages/settings-page'), 'SettingsPage')
 const VerificationPage = lazyPage(() => import('@/features/settings/pages/verification-page'), 'VerificationPage')
 const SecurityPage = lazyPage(() => import('@/features/settings/pages/security-page'), 'SecurityPage')
@@ -148,6 +149,14 @@ export function AppRouter() {
           element={
             <ProtectedRoute allow={['active']}>
               <EditProfilePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="profile"
+          element={
+            <ProtectedRoute allow={['active']}>
+              <ProfilePage />
             </ProtectedRoute>
           }
         />

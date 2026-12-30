@@ -14,6 +14,7 @@ from app.database import (
     _apply_dojah_identity_verification_migration,
     _apply_monitored_account_actions_migration,
     _apply_signed_media_uploads_migration,
+    _apply_social_profile_posts_migration,
     _apply_two_factor_challenge_repair_migration,
     run_migrations,
 )
@@ -252,6 +253,38 @@ def test_monitored_account_migration_matches_parent_id_collations() -> None:
     )
     assert "VARCHAR(64) COLLATE utf8mb4_0900_ai_ci" not in create_table_sql
     connection.exec_driver_sql.assert_called_once()
+
+
+def test_social_profile_posts_migration_resumes_after_partial_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = MagicMock()
+    inspector = MagicMock()
+    inspector.get_columns.return_value = [{"name": "id"}, {"name": "visibility"}]
+    inspector.has_table.return_value = False
+    monkeypatch.setattr("sqlalchemy.inspect", lambda _: inspector)
+    monkeypatch.setattr(
+        "app.database._get_account_id_character_set_and_collation",
+        lambda _connection, _migration_version: ("utf8mb4", "utf8mb4_unicode_ci"),
+    )
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000045_social_profile_posts.sql"
+    )
+
+    _apply_social_profile_posts_migration(connection, migration_path)
+
+    connection.exec_driver_sql.assert_called_once()
+    create_table_sql = connection.exec_driver_sql.call_args.args[0]
+    assert "CREATE TABLE post_likes" in create_table_sql
+    assert (
+        "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL"
+        in create_table_sql
+    )
+    assert "ADD COLUMN visibility" not in create_table_sql
 
 
 def test_mysql_create_denied_is_identified_as_permission_error() -> None:

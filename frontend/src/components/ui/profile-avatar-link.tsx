@@ -22,7 +22,7 @@ export function ProfileAvatarLink({
 
   return (
     <Link
-      to={id === accountId ? '/settings/profile' : `/profiles/${encodeURIComponent(id)}`}
+      to={id === accountId ? '/profile' : `/profiles/${encodeURIComponent(id)}`}
       aria-label={ariaLabel ?? `View ${name}'s profile`}
       onClick={onClick}
       className={cn(

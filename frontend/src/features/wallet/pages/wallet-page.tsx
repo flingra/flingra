@@ -73,6 +73,7 @@ export function WalletPage() {
   const [paymentStatus, setPaymentStatus] = useState<'verifying' | 'pending' | 'success' | null>(null)
   const [paymentError, setPaymentError] = useState<string | null>(null)
   const [retryingVerification, setRetryingVerification] = useState(false)
+  const [checkingTopUpReference, setCheckingTopUpReference] = useState<string | null>(null)
   const paymentReference = searchParams.get('reference') ?? searchParams.get('trxref')
 
   const [resolving, setResolving] = useState<{
@@ -93,7 +94,13 @@ export function WalletPage() {
     isLoading: transactionsLoading,
     isError: transactionsError,
     refetch: refetchTransactions,
-  } = useQuery({ queryKey: ['wallet-transactions'], queryFn: listTransactions })
+  } = useQuery({
+    queryKey: ['wallet-transactions'],
+    queryFn: listTransactions,
+    refetchInterval: (query) => query.state.data?.some(
+      (transaction) => transaction.type === 'wallet-top-up' && transaction.status === 'pending',
+    ) ? 15_000 : false,
+  })
   const {
     data: meetupPayments = [],
     isError: meetupPaymentsError,
@@ -130,6 +137,39 @@ export function WalletPage() {
       active = false
     }
   }, [paymentReference, queryClient])
+
+  useEffect(() => {
+    if (!paymentReference || paymentStatus !== 'pending') return
+
+    let active = true
+    let checking = false
+    const timer = window.setInterval(() => {
+      if (checking) return
+      checking = true
+      void verifyWalletTopUp(paymentReference)
+        .then(async (result) => {
+          if (!active) return
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+            queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+          ])
+          if (active) setPaymentStatus(result.status)
+        })
+        .catch((err: unknown) => {
+          if (!active) return
+          setPaymentStatus(null)
+          setPaymentError(err instanceof ApiError ? err.message : 'Could not verify this payment. Try again later.')
+        })
+        .finally(() => {
+          checking = false
+        })
+    }, 15_000)
+
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [paymentReference, paymentStatus, queryClient])
 
   async function refreshWallet() {
     await queryClient.invalidateQueries({ queryKey: ['wallet-balance'] })
@@ -254,6 +294,33 @@ export function WalletPage() {
       setPaymentError(err instanceof ApiError ? err.message : 'Could not verify this payment. Try again later.')
     } finally {
       setRetryingVerification(false)
+    }
+  }
+
+  async function checkTopUp(reference: string) {
+    if (checkingTopUpReference) return
+    setCheckingTopUpReference(reference)
+    try {
+      const result = await verifyWalletTopUp(reference)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+      ])
+      showToast({
+        title: result.status === 'success' ? 'Payment confirmed' : 'Payment still processing',
+        description: result.status === 'success'
+          ? 'Your wallet balance has been updated.'
+          : 'We will keep checking for confirmation. You do not need to pay again.',
+        variant: result.status === 'success' ? 'success' : 'info',
+      })
+    } catch (err) {
+      showToast({
+        title: 'Could not check payment',
+        description: err instanceof ApiError ? err.message : 'Try again shortly.',
+        variant: 'error',
+      })
+    } finally {
+      setCheckingTopUpReference(null)
     }
   }
 
@@ -492,11 +559,24 @@ export function WalletPage() {
                     <time className="text-xs text-ink-500" dateTime={transaction.createdAt}>
                       {new Date(transaction.createdAt).toLocaleDateString()}
                     </time>
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-                      transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
-                    }`}>
-                      {transaction.status.replace('_', ' ')}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        transaction.status === 'completed' ? 'bg-success/10 text-success' : 'bg-warning/10 text-warning'
+                      }`}>
+                        {transaction.status.replace('_', ' ')}
+                      </span>
+                      {transaction.type === 'wallet-top-up' && transaction.status === 'pending' && transaction.reference && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          loading={checkingTopUpReference === transaction.reference}
+                          disabled={checkingTopUpReference !== null}
+                          onClick={() => transaction.reference && void checkTopUp(transaction.reference)}
+                        >
+                          Check payment
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </li>
               ))}
@@ -528,6 +608,18 @@ export function WalletPage() {
                           >
                             {transaction.status.replace('_', ' ')}
                           </span>
+                          {transaction.type === 'wallet-top-up' && transaction.status === 'pending' && transaction.reference && (
+                            <Button
+                              className="ml-2"
+                              variant="outline"
+                              size="sm"
+                              loading={checkingTopUpReference === transaction.reference}
+                              disabled={checkingTopUpReference !== null}
+                              onClick={() => transaction.reference && void checkTopUp(transaction.reference)}
+                            >
+                              Check payment
+                            </Button>
+                          )}
                         </td>
                         <td className={`px-4 py-3 text-right font-semibold ${transaction.amountNaira < 0 ? 'text-ink-700' : 'text-success'}`}>
                           {transaction.amountNaira < 0 ? '' : '+'}

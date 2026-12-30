@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from PIL import Image
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 
 from app.config import Settings
@@ -15,6 +16,129 @@ from test_discovery import _create_candidate, _create_viewer
 def _session(client):
     generator = client.app.dependency_overrides[db_session]()
     return next(generator), generator
+
+
+def test_social_profile_posts_support_privacy_and_likes(api_client, monkeypatch) -> None:
+    owner_client, _ = api_client
+    owner_id = _create_viewer(owner_client, monkeypatch, sex="woman")
+    post_id = uuid.uuid4().hex
+    db, generator = _session(owner_client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET discoverable_by = 'men', wants_to_discover = 'men'
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": owner_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO member_posts (id, author_id, photos, caption, visibility)
+                VALUES (:id, :author_id, '["/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]', 'A post', 'public')
+                """
+            ),
+            {"id": post_id, "author_id": owner_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    viewer_client = TestClient(owner_client.app)
+    signup = viewer_client.post(
+        "/auth/signup",
+        json={
+            "sex": "man",
+            "username": "postviewer",
+            "identifier": "postviewer@example.test",
+            "password": "secure-password-123",
+            "dateOfBirth": "1990-02-10",
+            "acceptedTerms": True,
+        },
+    )
+    assert signup.status_code == 201
+    viewer_id = viewer_client.get("/auth/session").json()["accountId"]
+    db, generator = _session(owner_client)
+    try:
+        db.execute(
+            text("UPDATE accounts SET email_verified = TRUE, account_state = 'active' WHERE id = :id"),
+            {"id": viewer_id},
+        )
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET onboarding_complete = TRUE, moderation_status = 'approved',
+                    document_verification = 'verified', identity = 'man'
+                WHERE account_id = :id
+                """
+            ),
+            {"id": viewer_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    public_posts = viewer_client.get(f"/posts/profile/{owner_id}")
+    assert public_posts.status_code == 200
+    assert public_posts.json()[0]["visibility"] == "public"
+    assert public_posts.json()[0]["likeCount"] == 0
+
+    liked = viewer_client.post(
+        f"/posts/{post_id}/like",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+    )
+    assert liked.status_code == 200
+    assert liked.json()["likeCount"] == 1
+    assert liked.json()["likedByMe"] is True
+    assert viewer_client.post(
+        f"/posts/{post_id}/like",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+    ).json()["likeCount"] == 1
+    own_posts = owner_client.get("/posts/me")
+    assert own_posts.status_code == 200
+    assert own_posts.json()[0]["likeCount"] == 1
+    unliked = viewer_client.delete(
+        f"/posts/{post_id}/like",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+    )
+    assert unliked.status_code == 200
+    assert unliked.json()["likeCount"] == 0
+    assert unliked.json()["likedByMe"] is False
+    assert viewer_client.post(
+        f"/posts/{post_id}/like",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+    ).json()["likeCount"] == 1
+
+    unauthorized = viewer_client.patch(
+        f"/posts/{post_id}/visibility",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+        json={"visibility": "private"},
+    )
+    assert unauthorized.status_code == 404
+
+    private = owner_client.patch(
+        f"/posts/{post_id}/visibility",
+        headers={"X-CSRF-Token": owner_client.cookies["flingra_csrf"]},
+        json={"visibility": "private"},
+    )
+    assert private.status_code == 200
+    assert private.json()["visibility"] == "private"
+    assert owner_client.get("/posts/me").json()[0]["visibility"] == "private"
+    assert viewer_client.get(f"/posts/profile/{owner_id}").json() == []
+    assert viewer_client.post(
+        f"/posts/{post_id}/like",
+        headers={"X-CSRF-Token": viewer_client.cookies["flingra_csrf"]},
+    ).status_code == 404
+    deleted = owner_client.delete(
+        f"/posts/{post_id}",
+        headers={"X-CSRF-Token": owner_client.cookies["flingra_csrf"]},
+    )
+    assert deleted.status_code == 204
+    assert owner_client.get("/posts/me").json() == []
 
 
 def test_settings_sessions_password_and_privacy_requests(api_client, monkeypatch) -> None:

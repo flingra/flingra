@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ChevronDown, Crown, LifeBuoy, LogOut, Settings, User } from 'lucide-react'
+import { ChevronDown, Crown, LifeBuoy, LogOut, Settings, User, UserRound } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { useSignOut } from '@/lib/hooks/use-sign-out'
@@ -53,12 +53,20 @@ export function AccountMenu({ id, name, photo }: { id: string; name: string; pho
           className="absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-2xl border border-ink-100 bg-white py-2 shadow-float"
         >
           <Link
+            to="/profile"
+            role="menuitem"
+            onClick={() => setOpen(false)}
+            className="flex items-center gap-3 px-4 py-2.5 text-sm text-ink-700 hover:bg-ink-50"
+          >
+            <UserRound className="size-4" aria-hidden="true" /> My profile
+          </Link>
+          <Link
             to="/settings/profile"
             role="menuitem"
             onClick={() => setOpen(false)}
             className="flex items-center gap-3 px-4 py-2.5 text-sm text-ink-700 hover:bg-ink-50"
           >
-            <User className="size-4" aria-hidden="true" /> My profile
+            <User className="size-4" aria-hidden="true" /> Edit profile
           </Link>
           <Link
             to="/vip"

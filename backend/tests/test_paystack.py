@@ -9,6 +9,7 @@ from pydantic import SecretStr
 
 from app.dependencies import db_session
 from app import paystack
+from app.routes import commerce
 from test_discovery import _create_viewer
 
 
@@ -104,6 +105,7 @@ def test_wallet_top_up_initializes_paystack_without_crediting_wallet(
     pending = listed.json()
     assert len(pending) == 1
     assert pending[0]["type"] == "wallet-top-up"
+    assert pending[0]["reference"] == response.json()["reference"]
     assert pending[0]["amountNaira"] == 1250
     assert pending[0]["status"] == "pending"
     assert response.json()["reference"] in pending[0]["description"]
@@ -249,6 +251,65 @@ def test_wallet_top_up_with_customer_paid_fee_credits_requested_amount(
             {"account_id": account_id},
         ).scalar_one() == 50000
         assert db.execute(text("SELECT COUNT(*) FROM wallet_transactions")).scalar_one() == 1
+    finally:
+        generator.close()
+
+
+def test_worker_reconciles_successful_wallet_top_up_without_callback(
+    api_client, monkeypatch
+) -> None:
+    client, _ = api_client
+    account_id = _create_viewer(client, monkeypatch)
+    _enable_paystack(client)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        return httpx.Response(
+            200,
+            json={
+                "status": True,
+                "data": {
+                    "reference": payload["reference"],
+                    "authorization_url": "https://checkout.paystack.com/example",
+                },
+            },
+        )
+
+    _mock_paystack(monkeypatch, handle)
+    csrf = client.cookies["flingra_csrf"]
+    initialized_response = client.post(
+        "/wallet/top-ups",
+        headers={"X-CSRF-Token": csrf},
+        json={"amountNaira": 500},
+    )
+    assert initialized_response.status_code == 201, initialized_response.json()
+    reference = initialized_response.json()["reference"]
+    monkeypatch.setattr(
+        commerce,
+        "verify_transaction",
+        lambda _settings, _reference: {
+            "status": "success",
+            "reference": reference,
+            "amount": 50762,
+            "requested_amount": 50000,
+            "fees": 762,
+            "currency": "NGN",
+        },
+    )
+
+    db, generator = _session(client)
+    try:
+        assert commerce.reconcile_pending_wallet_top_ups(
+            db, client.app.state.settings
+        ) == 1
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 50000
+        assert db.execute(
+            text("SELECT status FROM wallet_payment_intents WHERE reference = :reference"),
+            {"reference": reference},
+        ).scalar_one() == "settled"
     finally:
         generator.close()
 

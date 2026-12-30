@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, Lock, Shield, User, BadgeCheck } from 'lucide-react'
 
 const ROWS = [
-  { to: '/settings/profile', icon: User, label: 'Profile' },
+  { to: '/settings/profile', icon: User, label: 'Edit profile' },
   { to: '/settings/verification', icon: BadgeCheck, label: 'Verification' },
   { to: '/settings/security', icon: Lock, label: 'Security' },
   { to: '/settings/privacy', icon: Shield, label: 'Privacy & data' },
@@ -12,7 +12,7 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
       <h1 className="text-2xl font-bold text-ink-900">Settings</h1>
-      <p className="mt-1 text-sm text-ink-500">Manage your profile and account preferences.</p>
+      <p className="mt-1 text-sm text-ink-500">Manage your account and profile settings.</p>
 
       <div className="mt-6 overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-soft">
         {ROWS.map(({ to, icon: Icon, label }, index) => (

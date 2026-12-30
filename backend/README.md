@@ -587,9 +587,13 @@ Uploads validate the MP4/WebM signature and size; server-side video-duration
 transcoding/limits are not currently provided.
 Wallet top-ups and Paystack Transfers require valid Paystack credentials and a
 publicly reachable `/webhooks/paystack` endpoint configured in the Paystack
-dashboard. Bank account numbers are sent to Paystack for
-verification/recipient creation and are not stored by Flingra; only the bank,
-account name, last four digits, and provider recipient code are retained.
+dashboard. The supervised background worker also re-verifies up to ten pending
+wallet top-ups every minute, so successful payments can settle even when a
+customer closes checkout before the browser callback or webhook delivery is
+missed. Keep one worker process running for this recovery path. Bank account
+numbers are sent to Paystack for verification/recipient creation and are not
+stored by Flingra; only the bank, account name, last four digits, and provider
+recipient code are retained.
 Payouts debit the wallet idempotently and are completed or refunded only after
 a signed transfer webhook. If a network failure leaves a payout in
 `initiating`, reconcile it with Paystack before retrying; do not submit a

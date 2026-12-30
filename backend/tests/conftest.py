@@ -61,6 +61,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 id TEXT PRIMARY KEY, email TEXT UNIQUE, identifier TEXT UNIQUE NOT NULL,
                 identifier_type TEXT NOT NULL, password_hash TEXT NOT NULL,
                 date_of_birth DATE NOT NULL, gender TEXT NOT NULL, referred_by_code TEXT,
+                signup_idempotency_key TEXT UNIQUE,
                 emergency_contact_name TEXT, emergency_contact_phone_e164 TEXT,
                 terms_version TEXT NOT NULL, privacy_version TEXT NOT NULL,
                 email_verified BOOLEAN NOT NULL, account_state TEXT NOT NULL,
@@ -305,7 +306,17 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             """
             CREATE TABLE member_posts (
                 id TEXT PRIMARY KEY, author_id TEXT NOT NULL, photos TEXT NOT NULL,
-                video_url TEXT, caption TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                video_url TEXT, caption TEXT, visibility TEXT NOT NULL DEFAULT 'public',
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE post_likes (
+                post_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (post_id, account_id)
             )
             """
         )

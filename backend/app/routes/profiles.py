@@ -51,6 +51,7 @@ def _visible_profile_rows(
     min_age: int | None = None,
     max_age: int | None = None,
     target_identity: str | None = None,
+    opposite_gender_only: bool = False,
     interests: set[str] | list[str] | None = None,
     live_only: bool = False,
     origin_latitude: float | None = None,
@@ -68,6 +69,7 @@ def _visible_profile_rows(
     search_condition = ""
     age_condition = ""
     identity_condition = ""
+    gender_condition = ""
     interest_condition = ""
     live_condition = ""
     videos_condition = ""
@@ -123,6 +125,14 @@ def _visible_profile_rows(
     if target_identity is not None:
         parameters["target_identity"] = target_identity
         identity_condition = "AND p.identity = :target_identity"
+    if opposite_gender_only:
+        gender_condition = """
+                  AND a.gender = CASE viewer_account.gender
+                      WHEN 'man' THEN 'woman'
+                      WHEN 'woman' THEN 'man'
+                      ELSE ''
+                  END
+        """
     requested_interests = list(dict.fromkeys(interests or []))
     if requested_interests:
         dialect = db.get_bind().dialect.name
@@ -271,6 +281,7 @@ def _visible_profile_rows(
                           ELSE ''
                       END
                   )
+                  {gender_condition}
                   {age_condition}
                   {identity_condition}
                   {interest_condition}
@@ -907,6 +918,7 @@ def search_discoverable_profiles(
         min_age=max(min_age, 21),
         max_age=max_age,
         target_identity={"men": "man", "women": "woman"}.get(looking_for),
+        opposite_gender_only=True,
     )
     results = [
         ProfileSearchResult(
@@ -975,6 +987,7 @@ def get_discovery_feed(
             min_age=max(min_age, 21),
             max_age=max_age,
             target_identity=target_identity,
+            opposite_gender_only=True,
             interests=set(interests),
             live_only=live_only,
             origin_latitude=origin_latitude,
@@ -993,6 +1006,7 @@ def get_discovery_feed(
                 min_age=max(min_age, 21),
                 max_age=max_age,
                 target_identity=target_identity,
+                opposite_gender_only=True,
                 interests=set(interests),
                 live_only=live_only,
                 origin_latitude=origin_latitude,
@@ -1010,6 +1024,7 @@ def get_discovery_feed(
                 min_age=max(min_age, 21),
                 max_age=max_age,
                 target_identity=target_identity,
+                opposite_gender_only=True,
                 interests=set(interests),
                 live_only=live_only,
             )
@@ -1025,6 +1040,7 @@ def get_discovery_feed(
                     min_age=max(min_age, 21),
                     max_age=max_age,
                     target_identity=target_identity,
+                    opposite_gender_only=True,
                     interests=set(interests),
                     live_only=live_only,
                     origin_latitude=origin_latitude,
@@ -1043,6 +1059,7 @@ def get_discovery_feed(
             min_age=max(min_age, 21),
             max_age=max_age,
             target_identity=target_identity,
+            opposite_gender_only=True,
             interests=set(interests),
             live_only=live_only,
         )
@@ -1122,6 +1139,7 @@ def get_nearby_map_profiles(
         min_age=max(min_age, 21),
         max_age=max_age,
         target_identity={"men": "man", "women": "woman"}.get(looking_for),
+        opposite_gender_only=True,
         interests=set(interests),
         live_only=live_only,
         origin_latitude=latitude,
@@ -1182,6 +1200,7 @@ def get_discoverable_profile(
         viewer["identity"],
         settings.demo_profiles_enabled,
         profile_id,
+        opposite_gender_only=True,
     )
     if not visible_rows:
         raise ApiException("PROFILE_NOT_FOUND", "This profile is unavailable.", 404)
