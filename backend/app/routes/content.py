@@ -6,19 +6,35 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import bindparam, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit_event
+from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException
-from app.feature_schemas import PostCreateRequest, PostResponse, StatusResponse
-from app.routes.auth import IdentityVerifiedAccount, require_csrf
-from app.routes.profiles import _visible_profile_rows
+from app.feature_schemas import (
+    PostCreateRequest,
+    PostResponse,
+    PostVisibilityUpdateRequest,
+    StatusResponse,
+)
+from app.routes.auth import IdentityVerifiedAccount, SettingsDependency, require_csrf
+from app.routes.profiles import _viewer_profile, _visible_profile_rows
 
 router = APIRouter(tags=["content"])
 DbSession = Annotated[Session, Depends(db_session)]
 MEDIA_URL_PATTERN = re.compile(r"^/media/([0-9a-f]{32})$")
 STATUS_LIFETIME_HOURS = 24
+POST_SELECT = """
+    SELECT p.id, p.author_id, p.photos, p.video_url, p.caption, p.created_at, p.visibility,
+           (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
+           EXISTS(
+               SELECT 1 FROM post_likes l
+               WHERE l.post_id = p.id AND l.account_id = :viewer_id
+           ) AS liked_by_me
+    FROM member_posts p
+"""
 
 
 def _now() -> datetime:
@@ -30,6 +46,73 @@ def _require_ready(account: dict[str, Any]) -> None:
         raise ApiException("CONTACT_NOT_VERIFIED", "Verify your contact before posting.", 403)
     if not account["onboarding_complete"]:
         raise ApiException("ONBOARDING_REQUIRED", "Complete onboarding before posting.", 403)
+
+
+def _read_posts(
+    db: Session,
+    author_id: str,
+    viewer_id: str,
+    *,
+    include_private: bool,
+) -> list[PostResponse]:
+    visibility_condition = "" if include_private else "AND p.visibility = 'public'"
+    rows = db.execute(
+        text(f"{POST_SELECT} WHERE p.author_id = :author_id {visibility_condition} ORDER BY p.created_at DESC, p.id"),
+        {"author_id": author_id, "viewer_id": viewer_id},
+    ).mappings()
+    return [_post_from_row(row) for row in rows]
+
+
+def _post_from_row(row: Any) -> PostResponse:
+    return PostResponse(
+        id=str(row["id"]),
+        author_id=str(row["author_id"]),
+        photos=json.loads(row["photos"]) if isinstance(row["photos"], str) else row["photos"],
+        video=row["video_url"],
+        caption=row["caption"],
+        created_at=row["created_at"],
+        visibility=row["visibility"],
+        like_count=int(row["like_count"]),
+        liked_by_me=bool(row["liked_by_me"]),
+    )
+
+
+def _require_visible_post_author(
+    db: Session,
+    account: dict[str, Any],
+    profile_id: str,
+    settings: Settings,
+) -> None:
+    if profile_id == account["id"]:
+        return
+    viewer = _viewer_profile(db, str(account["id"]))
+    visible_rows = _visible_profile_rows(
+        db,
+        str(account["id"]),
+        viewer["identity"],
+        settings.demo_profiles_enabled,
+        profile_id=profile_id,
+        opposite_gender_only=True,
+    )
+    if not visible_rows:
+        raise ApiException("PROFILE_NOT_FOUND", "This profile is unavailable.", 404)
+
+
+def _post_response(db: Session, post_id: str, viewer_id: str) -> PostResponse:
+    posts = _read_post_by_id(db, post_id, viewer_id)
+    if posts is None:
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+    return posts
+
+
+def _read_post_by_id(db: Session, post_id: str, viewer_id: str) -> PostResponse | None:
+    row = db.execute(
+        text(f"{POST_SELECT} WHERE p.id = :post_id"),
+        {"post_id": post_id, "viewer_id": viewer_id},
+    ).mappings().first()
+    if row is None:
+        return None
+    return _post_from_row(row)
 
 
 def _owned_profile_photo_ids(db: Session, account_id: str, media_urls: list[str]) -> list[str]:
@@ -85,28 +168,7 @@ def list_my_posts(
     db: DbSession,
 ) -> list[PostResponse]:
     _require_ready(account)
-    rows = db.execute(
-        text(
-            """
-            SELECT id, author_id, photos, video_url, caption, created_at
-            FROM member_posts
-            WHERE author_id = :account_id
-            ORDER BY created_at DESC, id
-            """
-        ),
-        {"account_id": account.account_id},
-    ).mappings()
-    posts = [
-        PostResponse(
-            id=str(row["id"]),
-            author_id=str(row["author_id"]),
-            photos=json.loads(row["photos"]) if isinstance(row["photos"], str) else row["photos"],
-            video=row["video_url"],
-            caption=row["caption"],
-            created_at=row["created_at"],
-        )
-        for row in rows
-    ]
+    posts = _read_posts(db, account.account_id, account.account_id, include_private=True)
     record_audit_event(
         db,
         request,
@@ -115,6 +177,36 @@ def list_my_posts(
         actor_id=account.account_id,
         subject_account_id=account.account_id,
         outcome="success",
+    )
+    db.commit()
+    return posts
+
+
+@router.get("/posts/profile/{profile_id}", response_model=list[PostResponse])
+def list_profile_posts(
+    profile_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> list[PostResponse]:
+    _require_ready(account)
+    _require_visible_post_author(db, account, profile_id, settings)
+    posts = _read_posts(
+        db,
+        profile_id,
+        account.account_id,
+        include_private=profile_id == account.account_id,
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="content.profile_posts_viewed",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=profile_id,
+        outcome="success",
+        metadata={"resultCount": len(posts)},
     )
     db.commit()
     return posts
@@ -154,8 +246,8 @@ def create_post(
     db.execute(
         text(
             """
-            INSERT INTO member_posts (id, author_id, photos, video_url, caption, created_at)
-            VALUES (:id, :author_id, :photos, :video_url, :caption, :created_at)
+            INSERT INTO member_posts (id, author_id, photos, video_url, caption, visibility, created_at)
+            VALUES (:id, :author_id, :photos, :video_url, :caption, :visibility, :created_at)
             """
         ),
         {
@@ -164,6 +256,7 @@ def create_post(
             "photos": json.dumps(body.photos, separators=(",", ":")),
             "video_url": video_url,
             "caption": body.caption.strip() if body.caption else None,
+            "visibility": body.visibility,
             "created_at": created_at,
         },
     )
@@ -185,7 +278,165 @@ def create_post(
         video=video_url,
         caption=body.caption.strip() if body.caption else None,
         created_at=created_at,
+        visibility=body.visibility,
     )
+
+
+@router.patch(
+    "/posts/{post_id}/visibility",
+    response_model=PostResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def update_post_visibility(
+    post_id: str,
+    body: PostVisibilityUpdateRequest,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> PostResponse:
+    _require_ready(account)
+    result = db.execute(
+        text(
+            """
+            UPDATE member_posts
+            SET visibility = :visibility
+            WHERE id = :post_id AND author_id = :account_id
+            """
+        ),
+        {
+            "visibility": body.visibility,
+            "post_id": post_id,
+            "account_id": account.account_id,
+        },
+    )
+    if not result.rowcount:
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+    record_audit_event(
+        db,
+        request,
+        event_type="content.post_visibility_updated",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=account.account_id,
+        outcome="success",
+        metadata={"postId": post_id, "visibility": body.visibility},
+    )
+    db.commit()
+    return _post_response(db, post_id, account.account_id)
+
+
+@router.post(
+    "/posts/{post_id}/like",
+    response_model=PostResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def like_post(
+    post_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> PostResponse:
+    _require_ready(account)
+    post = db.execute(
+        text("SELECT author_id, visibility FROM member_posts WHERE id = :post_id"),
+        {"post_id": post_id},
+    ).mappings().first()
+    if post is None or post["visibility"] != "public":
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+    if post["author_id"] == account.account_id:
+        raise ApiException("SELF_LIKE_NOT_ALLOWED", "You cannot like your own post.", 400)
+    _require_visible_post_author(db, account, str(post["author_id"]), settings)
+    exists = db.execute(
+        text(
+            """
+            SELECT 1 FROM post_likes
+            WHERE post_id = :post_id AND account_id = :account_id
+            """
+        ),
+        {"post_id": post_id, "account_id": account.account_id},
+    ).first()
+    if exists is None:
+        try:
+            db.execute(
+                text(
+                    """
+                    INSERT INTO post_likes (post_id, account_id, created_at)
+                    VALUES (:post_id, :account_id, :created_at)
+                    """
+                ),
+                {"post_id": post_id, "account_id": account.account_id, "created_at": _now()},
+            )
+        except IntegrityError:
+            db.rollback()
+            exists = db.execute(
+                text(
+                    """
+                    SELECT 1 FROM post_likes
+                    WHERE post_id = :post_id AND account_id = :account_id
+                    """
+                ),
+                {"post_id": post_id, "account_id": account.account_id},
+            ).first()
+            if exists is None:
+                raise
+        else:
+            record_audit_event(
+                db,
+                request,
+                event_type="content.post_liked",
+                actor_type="user",
+                actor_id=account.account_id,
+                subject_account_id=str(post["author_id"]),
+                outcome="success",
+                metadata={"postId": post_id},
+            )
+    db.commit()
+    return _post_response(db, post_id, account.account_id)
+
+
+@router.delete(
+    "/posts/{post_id}/like",
+    response_model=PostResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def unlike_post(
+    post_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> PostResponse:
+    _require_ready(account)
+    post = db.execute(
+        text("SELECT author_id, visibility FROM member_posts WHERE id = :post_id"),
+        {"post_id": post_id},
+    ).mappings().first()
+    if post is None or post["visibility"] != "public":
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+    _require_visible_post_author(db, account, str(post["author_id"]), settings)
+    result = db.execute(
+        text(
+            """
+            DELETE FROM post_likes
+            WHERE post_id = :post_id AND account_id = :account_id
+            """
+        ),
+        {"post_id": post_id, "account_id": account.account_id},
+    )
+    if result.rowcount:
+        record_audit_event(
+            db,
+            request,
+            event_type="content.post_unliked",
+            actor_type="user",
+            actor_id=account.account_id,
+            subject_account_id=str(post["author_id"]),
+            outcome="success",
+            metadata={"postId": post_id},
+        )
+    db.commit()
+    return _post_response(db, post_id, account.account_id)
 
 
 @router.delete("/posts/{post_id}", status_code=204, dependencies=[Depends(require_csrf)])

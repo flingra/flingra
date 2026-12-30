@@ -2,6 +2,7 @@ import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import text
 
 from app.dependencies import db_session
@@ -13,12 +14,12 @@ def _session(client):
     return next(generator), generator
 
 
-def _create_viewer(client, monkeypatch, *, document_status="verified"):
+def _create_viewer(client, monkeypatch, *, document_status="verified", sex="man"):
     monkeypatch.setattr(auth, "send_verification_code", lambda *_: None)
     response = client.post(
         "/auth/signup",
         json={
-            "sex": "man",
+            "sex": sex,
             "username": "discoveryviewer",
             "identifier": "viewer@example.test",
             "password": "secure-password-123",
@@ -39,18 +40,67 @@ def _create_viewer(client, monkeypatch, *, document_status="verified"):
                 """
                 UPDATE profiles
                 SET display_name = 'Viewer', bio = '', photos = '[]', interests = '[]',
-                    identity = 'man', latitude = 6.5, longitude = 3.4,
+                    identity = :identity, latitude = 6.5, longitude = 3.4,
                     onboarding_complete = TRUE, moderation_status = 'approved',
                     document_verification = :document_status
                 WHERE account_id = :account_id
                 """
             ),
-            {"account_id": account_id, "document_status": document_status},
+            {
+                "account_id": account_id,
+                "document_status": document_status,
+                "identity": sex,
+            },
         )
         db.commit()
     finally:
         generator.close()
     return account_id
+
+
+@pytest.mark.parametrize(
+    ("viewer_gender", "opposite_gender"),
+    [("man", "woman"), ("woman", "man")],
+)
+def test_discovery_only_shows_opposite_gender_profiles(
+    api_client, monkeypatch, viewer_gender, opposite_gender
+) -> None:
+    client, _ = api_client
+    _create_viewer(client, monkeypatch, sex=viewer_gender)
+    opposite_id = _create_candidate(
+        client,
+        username="oppositecandidate",
+        identity=opposite_gender,
+        discoverable_by="everyone",
+        wants_to_discover="everyone",
+        show_on_map=True,
+    )
+    same_gender_id = _create_candidate(
+        client,
+        username="samecandidate",
+        identity=viewer_gender,
+        discoverable_by="everyone",
+        wants_to_discover="everyone",
+        show_on_map=True,
+    )
+
+    feed = client.get("/discovery")
+    assert feed.status_code == 200
+    assert {item["id"] for item in feed.json()["items"]} == {opposite_id}
+
+    search = client.get("/discovery/search?q=candidate")
+    assert search.status_code == 200
+    assert {item["id"] for item in search.json()} == {opposite_id}
+
+    map_response = client.get(
+        "/discovery/map",
+        params={"latitude": 6.5, "longitude": 3.4, "radiusKm": 25},
+    )
+    assert map_response.status_code == 200
+    assert {item["id"] for item in map_response.json()["items"]} == {opposite_id}
+
+    assert client.get(f"/profiles/{opposite_id}").status_code == 200
+    assert client.get(f"/profiles/{same_gender_id}").status_code == 404
 
 
 def _create_candidate(

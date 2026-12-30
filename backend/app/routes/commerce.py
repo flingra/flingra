@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -33,6 +34,7 @@ from app.routes.payouts import settle_paystack_transfer
 from app.wallet import credit_wallet, debit_wallet, get_wallet_balance_kobo, require_wallet_ready
 
 router = APIRouter(tags=["wallet"])
+logger = logging.getLogger("uvicorn.error")
 DbSession = Annotated[Session, Depends(db_session)]
 SettingsDependency = Annotated[Settings, Depends(get_app_settings)]
 KoboPerNaira = 100
@@ -89,6 +91,7 @@ def list_wallet_transactions(
     transactions = [
         WalletTransactionResponse(
             id=str(row["id"]),
+            reference=None,
             type=row["transaction_type"],
             amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
             description=row["description"],
@@ -113,6 +116,7 @@ def list_wallet_transactions(
     transactions.extend(
         WalletTransactionResponse(
             id=str(row["id"]),
+            reference=str(row["reference"]),
             type="wallet-top-up",
             amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
             description=(
@@ -396,6 +400,78 @@ def _settle_wallet_payment(
     )
     db.commit()
     return True
+
+
+def reconcile_pending_wallet_top_ups(
+    db: Session,
+    settings: Settings,
+    *,
+    limit: int = 10,
+) -> int:
+    if limit < 1:
+        raise ValueError("Wallet top-up reconciliation limit must be positive.")
+    intents = db.execute(
+        text(
+            """
+            SELECT id, reference
+            FROM wallet_payment_intents
+            WHERE status = 'pending'
+            ORDER BY updated_at ASC, id ASC
+            LIMIT :limit
+            """
+        ),
+        {"limit": limit},
+    ).mappings()
+    settled_count = 0
+    for intent in intents:
+        try:
+            verified_payment = verify_transaction(settings, str(intent["reference"]))
+        except ServiceUnavailable:
+            logger.warning(
+                "Could not verify pending wallet top-up reference %s; it will be retried.",
+                intent["reference"],
+            )
+            db.execute(
+                text(
+                    """
+                    UPDATE wallet_payment_intents
+                    SET updated_at = :now
+                    WHERE id = :id AND status = 'pending'
+                    """
+                ),
+                {"now": _now(), "id": intent["id"]},
+            )
+            db.commit()
+            continue
+        if verified_payment.get("status") == "success":
+            try:
+                settled = _settle_wallet_payment(
+                    db,
+                    None,
+                    reference=str(intent["reference"]),
+                    verified_payment=verified_payment,
+                )
+            except ApiException as exc:
+                logger.warning(
+                    "Pending wallet top-up reference %s needs review: %s.",
+                    intent["reference"],
+                    exc.code,
+                )
+            else:
+                settled_count += int(settled)
+            continue
+        db.execute(
+            text(
+                """
+                UPDATE wallet_payment_intents
+                SET updated_at = :now
+                WHERE id = :id AND status = 'pending'
+                """
+            ),
+            {"now": _now(), "id": intent["id"]},
+        )
+        db.commit()
+    return settled_count
 
 
 @router.post("/wallet/top-ups/verify", dependencies=[Depends(require_csrf)])

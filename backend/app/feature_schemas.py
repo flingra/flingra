@@ -272,6 +272,13 @@ class PostCreateRequest(BaseModel):
     photos: list[str] = Field(default_factory=list, max_length=10)
     video: str | None = Field(default=None, max_length=2048)
     caption: str | None = Field(default=None, max_length=2000)
+    visibility: Literal["public", "private"] = "public"
+
+
+class PostVisibilityUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    visibility: Literal["public", "private"]
 
 
 class PostResponse(BaseModel):
@@ -281,6 +288,9 @@ class PostResponse(BaseModel):
     video: str | None = None
     caption: str | None = None
     created_at: datetime = Field(serialization_alias="createdAt")
+    visibility: Literal["public", "private"] = "public"
+    like_count: int = Field(default=0, serialization_alias="likeCount")
+    liked_by_me: bool = Field(default=False, serialization_alias="likedByMe")
 
 
 class PostListResponse(BaseModel):
@@ -379,6 +389,7 @@ class ReceivedGiftResponse(BaseModel):
 
 class WalletTransactionResponse(BaseModel):
     id: str
+    reference: str | None = None
     type: str
     amount_naira: int = Field(serialization_alias="amountNaira")
     description: str

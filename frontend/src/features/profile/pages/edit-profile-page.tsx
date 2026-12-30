@@ -1,6 +1,6 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Camera, Crown, Images, Lock, Unlock, Video as VideoIcon, X } from 'lucide-react'
+import { Camera, Crown, Lock, Unlock, Video as VideoIcon, X } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
 import { Field } from '@/components/ui/field'
@@ -8,22 +8,19 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Button } from '@/components/ui/button'
 import { PageSpinner } from '@/components/ui/spinner'
-import { EmptyState, ErrorState } from '@/components/ui/state-message'
+import { ErrorState } from '@/components/ui/state-message'
 import { Badge } from '@/components/ui/badge'
 import { useToast } from '@/components/ui/toast'
 import { createBlurredVideoPreview, VideoThumbnail } from '@/components/ui/video-thumbnail'
 import { VideoPlayerDialog } from '@/components/ui/video-player-dialog'
 import { getOwnProfile, saveOwnProfile, uploadPhoto, uploadVideo } from '@/lib/api/profiles'
 import { resolveMediaUrl } from '@/lib/api/client'
-import { listMyPosts } from '@/lib/api/posts'
 import type { ProfileVideo } from '@/lib/api/types'
 
 export function EditProfilePage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
   const { data, isLoading, isError, refetch } = useQuery({ queryKey: ['own-profile'], queryFn: getOwnProfile })
-  const { data: myPosts } = useQuery({ queryKey: ['my-posts'], queryFn: listMyPosts })
-
   const [username, setUsername] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [bio, setBio] = useState('')
@@ -197,7 +194,7 @@ export function EditProfilePage() {
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
       <h1 className="flex items-center gap-2 text-2xl font-bold text-ink-900">
-        My profile
+        Edit profile
         {data?.subscriptionTier === 'vip' && (
           <span className="flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-700">
             <Crown className="size-3.5" aria-hidden="true" /> VIP
@@ -397,44 +394,6 @@ export function EditProfilePage() {
           </div>
         </div>
       </Card>
-
-      <div className="mt-8">
-        <h2 className="text-lg font-bold text-ink-900">My posts</h2>
-        {myPosts && myPosts.length === 0 && (
-          <div className="mt-3">
-            <EmptyState
-              title="No posts yet"
-              description="Use the create button to share at least 3 photos or a video."
-            />
-          </div>
-        )}
-        {myPosts && myPosts.length > 0 && (
-          <div className="mt-3 grid grid-cols-3 gap-2">
-            {myPosts.map((post) => (
-              <div key={post.id} className="relative aspect-square overflow-hidden rounded-2xl bg-ink-100">
-                {post.video ? (
-                  <>
-                    {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-                    <video src={post.video} className="size-full object-cover" muted />
-                    <span className="absolute right-2 top-2 flex size-6 items-center justify-center rounded-full bg-black/60 text-white">
-                      <VideoIcon className="size-3.5" aria-hidden="true" />
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <img src={resolveMediaUrl(post.photos[0])} alt="" className="size-full object-cover" />
-                    {post.photos.length > 1 && (
-                      <span className="absolute right-2 top-2 flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-xs font-medium text-white">
-                        <Images className="size-3" aria-hidden="true" /> {post.photos.length}
-                      </span>
-                    )}
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
 
       <VideoPlayerDialog src={playingVideo} onClose={() => setPlayingVideo(null)} />
     </div>

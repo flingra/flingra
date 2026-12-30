@@ -12,7 +12,7 @@ from sqlalchemy import text
 from app.routes import auth
 
 
-def signup(client, **overrides):
+def signup(client, *, headers=None, **overrides):
     payload = {
         "sex": "woman",
         "username": "testuser",
@@ -25,7 +25,7 @@ def signup(client, **overrides):
     if "username" not in overrides:
         local_part = payload["identifier"].split("@", 1)[0]
         payload["username"] = f"u_{re.sub(r'[^a-zA-Z0-9_]', '_', local_part).lower()}"[:30]
-    return client.post("/auth/signup", json=payload)
+    return client.post("/auth/signup", json=payload, headers=headers)
 
 
 def upload_profile_photo(client) -> str:
@@ -335,6 +335,34 @@ def test_signup_rejects_duplicate_identifier(api_client, monkeypatch) -> None:
     duplicate = signup(client)
     assert duplicate.status_code == 409
     assert duplicate.json()["error"]["code"] == "ACCOUNT_EXISTS"
+
+
+def test_signup_replays_same_idempotency_key_without_duplicate_account(api_client, monkeypatch) -> None:
+    client, delivered_codes = api_client
+    monkeypatch.setattr(auth, "send_verification_code", lambda _settings, _recipient, code: delivered_codes.append(code))
+    headers = {"Idempotency-Key": "signup-retry-key-001"}
+
+    first = signup(client, headers=headers)
+    replay = signup(client, headers=headers)
+
+    assert first.status_code == 201
+    assert replay.status_code == 201
+    assert replay.json() == first.json() == {"stage": "needs-verification"}
+    assert len(delivered_codes) == 1
+    with client.app.state.monitoring_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT COUNT(*) FROM accounts").scalar_one() == 1
+
+
+def test_signup_rejects_idempotency_key_reuse_with_different_details(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    monkeypatch.setattr(auth, "send_verification_code", lambda *_: None)
+    headers = {"Idempotency-Key": "signup-retry-key-002"}
+
+    assert signup(client, headers=headers).status_code == 201
+    replay = signup(client, headers=headers, password="another-password-123")
+
+    assert replay.status_code == 409
+    assert replay.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
 
 
 def test_profile_name_change_cooldowns_and_username_uniqueness(api_client, monkeypatch) -> None:

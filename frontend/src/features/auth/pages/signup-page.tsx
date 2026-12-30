@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -66,6 +66,8 @@ const STEP_FIELDS: Record<number, (keyof FormValues)[]> = {
 export function SignUpPage() {
   const navigate = useNavigate()
   const setSession = useSessionStore((state) => state.setSession)
+  const signupRequest = useRef<{ fingerprint: string; key: string } | null>(null)
+  const signupInFlight = useRef(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [step, setStep] = useState(1)
   const [googleLoading, setGoogleLoading] = useState(false)
@@ -96,19 +98,26 @@ export function SignUpPage() {
   }
 
   async function onSubmit(values: FormValues) {
+    if (signupInFlight.current) return
+    signupInFlight.current = true
     setFormError(null)
+    const input = {
+      sex: values.sex,
+      username: values.username,
+      identifier: values.identifier,
+      password: values.password,
+      dateOfBirth: values.dateOfBirth,
+      acceptedTerms: values.acceptedTerms,
+      referralCode: values.referralCode,
+    }
+    const fingerprint = JSON.stringify(input)
+    if (signupRequest.current?.fingerprint !== fingerprint) {
+      signupRequest.current = { fingerprint, key: crypto.randomUUID() }
+    }
     try {
-      await signUp({
-        sex: values.sex,
-        username: values.username,
-        identifier: values.identifier,
-        password: values.password,
-        dateOfBirth: values.dateOfBirth,
-        acceptedTerms: values.acceptedTerms,
-        referralCode: values.referralCode,
-      })
+      const result = await signUp(input, signupRequest.current.key)
       setSession(currentSession())
-      navigate('/verify-contact')
+      navigate(STAGE_ROUTE[result.stage])
     } catch (error) {
       if (error instanceof ApiError && error.code === 'USERNAME_TAKEN') {
         setError('username', { message: error.message })
@@ -119,8 +128,10 @@ export function SignUpPage() {
       } else if (error instanceof ApiError) {
         setFormError(error.message)
       } else {
-        setFormError('Something went wrong. Check your connection and try again.')
+        setFormError("We couldn't connect just now. Please try again; your account won't be created twice.")
       }
+    } finally {
+      signupInFlight.current = false
     }
   }
 

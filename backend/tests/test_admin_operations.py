@@ -82,7 +82,7 @@ def seed_user(client) -> str:
                 VALUES (:id, :account_id, :token_hash, '2099-01-01')
                 """
             ),
-            {"id": uuid.uuid4().hex, "account_id": account_id, "token_hash": b"x" * 32},
+            {"id": uuid.uuid4().hex, "account_id": account_id, "token_hash": uuid.uuid4().hex.encode("ascii")},
         )
         db.commit()
     finally:
@@ -138,6 +138,144 @@ def test_admin_revoke_sessions_invalidates_active_member_session(api_client) -> 
     assert revoked.json()["revokedCount"] == 2
     assert client.get("/auth/session").json() is None
 
+
+def test_super_admin_can_review_private_messages_without_marking_them_read(api_client) -> None:
+    client, _ = api_client
+    admin_id = seed_admin(client)
+    member_id = seed_user(client)
+    partner_id = seed_user(client)
+    thread_id = uuid.uuid4().hex
+    own_message_id = uuid.uuid4().hex
+    partner_message_id = uuid.uuid4().hex
+    attachment_id = uuid.uuid4().hex
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        db.execute(
+            text(
+                """
+                INSERT INTO chat_threads (id, participant_a_id, participant_b_id)
+                VALUES (:id, :member_id, :partner_id)
+                """
+            ),
+            {"id": thread_id, "member_id": member_id, "partner_id": partner_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO chat_messages (
+                    id, thread_id, author_id, message_text, attachment_json,
+                    attachment_media_id, created_at, read_at
+                )
+                VALUES (
+                    :id, :thread_id, :author_id, :message_text, :attachment_json,
+                    :attachment_media_id, '2025-01-01 10:00:00', NULL
+                )
+                """
+            ),
+            {
+                "id": own_message_id,
+                "thread_id": thread_id,
+                "author_id": member_id,
+                "message_text": "Please review this transaction.",
+                "attachment_json": json.dumps({"url": f"/media/{attachment_id}", "type": "image", "name": "receipt.png"}),
+                "attachment_media_id": attachment_id,
+            },
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO chat_messages (id, thread_id, author_id, message_text, created_at, read_at)
+                VALUES (:id, :thread_id, :author_id, :message_text, '2025-01-01 10:01:00', NULL)
+                """
+            ),
+            {
+                "id": partner_message_id,
+                "thread_id": thread_id,
+                "author_id": partner_id,
+                "message_text": "I never received the payment.",
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    headers = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    reason = "Reviewing a reported payment dispute."
+    no_reason = client.post(
+        f"/admin/users/{member_id}/message-review/conversations",
+        headers=headers,
+        json={"reason": "   "},
+    )
+    assert no_reason.status_code == 422
+
+    conversations = client.post(
+        f"/admin/users/{member_id}/message-review/conversations",
+        headers=headers,
+        json={"reason": reason},
+    )
+    assert conversations.status_code == 200
+    assert conversations.json()["items"][0]["threadId"] == thread_id
+    assert conversations.json()["items"][0]["messageCount"] == 2
+
+    messages = client.post(
+        f"/admin/users/{member_id}/message-review/conversations/{thread_id}",
+        headers=headers,
+        json={"reason": reason},
+    )
+    assert messages.status_code == 200
+    assert [item["text"] for item in messages.json()["items"]] == [
+        "Please review this transaction.",
+        "I never received the payment.",
+    ]
+    assert messages.json()["items"][0]["attachment"] == {
+        "type": "image",
+        "name": "receipt.png",
+        "mediaId": attachment_id,
+        "ownerAccountId": member_id,
+    }
+
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        assert db.execute(
+            text("SELECT COUNT(*) FROM chat_messages WHERE thread_id = :thread_id AND read_at IS NULL"),
+            {"thread_id": thread_id},
+        ).scalar_one() == 2
+        audits = db.execute(
+            text(
+                """
+                SELECT event_type, actor_id, subject_account_id, metadata
+                FROM platform_audit_events
+                WHERE event_type IN ('admin.user.conversation_listed', 'admin.user.messages_reviewed')
+                ORDER BY event_type
+                """
+            )
+        ).mappings().all()
+        assert {row["event_type"] for row in audits} == {
+            "admin.user.conversation_listed",
+            "admin.user.messages_reviewed",
+        }
+        assert all(row["actor_id"] == admin_id for row in audits)
+        assert all(row["subject_account_id"] == member_id for row in audits)
+        assert all(json.loads(row["metadata"])["reason"] == reason for row in audits)
+    finally:
+        generator.close()
+
+
+def test_private_message_review_is_super_admin_only_and_requires_a_reason(api_client) -> None:
+    client, _ = api_client
+    seed_admin(client, "reviewer")
+    member_id = seed_user(client)
+    headers = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+
+    denied = client.post(
+        f"/admin/users/{member_id}/message-review/conversations",
+        headers=headers,
+        json={"reason": "Fraud investigation requested."},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "ADMIN_FORBIDDEN"
 
 def test_super_admin_can_review_and_reconcile_mismatched_wallet_top_up_once(api_client) -> None:
     client, _ = api_client

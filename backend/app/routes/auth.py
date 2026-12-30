@@ -53,6 +53,7 @@ logger = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/auth", tags=["auth"])
 DbSession = Annotated[Session, Depends(db_session)]
 EMAIL_PATTERN = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+SIGNUP_IDEMPOTENCY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 PHONE_CLEANUP = re.compile(r"[\s().-]")
 PHONE_PATTERN = re.compile(r"^\+?\d{7,15}$")
 MAX_LOGIN_ATTEMPTS = 5
@@ -411,6 +412,57 @@ def _username_exists(db: Session, username: str) -> bool:
     ).first() is not None
 
 
+def _replay_signup(
+    db: Session,
+    request: Request,
+    response: Response,
+    body: SignUpRequest,
+    normalized_identifier: str,
+    identifier_type: str,
+    idempotency_key: str,
+) -> StageResponse | None:
+    existing = db.execute(
+        text(
+            """
+            SELECT a.id, a.identifier, a.identifier_type, a.password_hash, a.date_of_birth,
+                   a.gender, a.referred_by_code, a.email_verified, p.username, p.onboarding_complete
+            FROM accounts a
+            JOIN profiles p ON p.account_id = a.id
+            WHERE a.signup_idempotency_key = :idempotency_key
+            """
+        ),
+        {"idempotency_key": idempotency_key},
+    ).mappings().first()
+    if existing is None:
+        return None
+
+    same_request = (
+        existing["identifier"] == normalized_identifier
+        and existing["identifier_type"] == identifier_type
+        and existing["username"] == body.username
+        and str(existing["date_of_birth"]) == body.date_of_birth.isoformat()
+        and existing["gender"] == body.sex
+        and existing["referred_by_code"] == normalize_referral_code(body.referral_code)
+        and verify_password(str(existing["password_hash"]), body.password)
+    )
+    if not same_request:
+        raise ApiException(
+            "IDEMPOTENCY_KEY_REUSED",
+            "This signup request was already completed with different details.",
+            409,
+        )
+
+    account_id = str(existing["id"])
+    _create_session(db, account_id, request, response)
+    db.commit()
+    stage = (
+        "active"
+        if existing["onboarding_complete"]
+        else "needs-onboarding" if existing["email_verified"] else "needs-verification"
+    )
+    return StageResponse(stage=stage)
+
+
 def _stage(account: AuthenticatedAccount) -> str:
     return account.stage
 
@@ -709,8 +761,11 @@ def sign_up(
     response: Response,
     db: DbSession,
     settings: SettingsDependency,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> StageResponse:
     _check_public_origin(request, settings)
+    if idempotency_key and not SIGNUP_IDEMPOTENCY_PATTERN.fullmatch(idempotency_key):
+        raise ApiException("INVALID_IDEMPOTENCY_KEY", "Provide a valid Idempotency-Key header.", 400)
     if not body.accepted_terms:
         _record_rejected_signup(db, request, "terms_not_accepted")
         raise ApiException("TERMS_REQUIRED", "Accept the terms and privacy notice to continue.")
@@ -726,6 +781,19 @@ def sign_up(
         raise ApiException("INELIGIBLE_AGE", "Flingra is only available to adults 21 and older.")
 
     referral_code = normalize_referral_code(body.referral_code)
+
+    if idempotency_key:
+        replay = _replay_signup(
+            db,
+            request,
+            response,
+            body,
+            normalized,
+            identifier_type,
+            idempotency_key,
+        )
+        if replay is not None:
+            return replay
 
     if identifier_type != "email":
         _record_rejected_signup(db, request, "sms_provider_unavailable", outcome="failure")
@@ -761,12 +829,12 @@ def sign_up(
                 INSERT INTO accounts (
                     id, email, identifier, identifier_type, password_hash, date_of_birth,
                     gender, referred_by_code, terms_version, privacy_version,
-                    email_verified, account_state
+                    email_verified, account_state, signup_idempotency_key
                 )
                 VALUES (
                     :id, :email, :identifier, :identifier_type, :password_hash, :date_of_birth,
                     :gender, :referred_by_code, :terms_version, :privacy_version,
-                    FALSE, 'needs-verification'
+                    FALSE, 'needs-verification', :signup_idempotency_key
                 )
                 """
             ),
@@ -781,6 +849,7 @@ def sign_up(
                 "referred_by_code": referral_code,
                 "terms_version": settings.terms_version,
                 "privacy_version": settings.privacy_version,
+                "signup_idempotency_key": idempotency_key,
             },
         )
         db.execute(
@@ -833,6 +902,18 @@ def sign_up(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        if idempotency_key:
+            replay = _replay_signup(
+                db,
+                request,
+                response,
+                body,
+                normalized,
+                identifier_type,
+                idempotency_key,
+            )
+            if replay is not None:
+                return replay
         if _username_exists(db, body.username):
             raise ApiException("USERNAME_TAKEN", "That username is already in use.", 409) from exc
         raise ApiException(

@@ -1,6 +1,6 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { ImagePlus, Video as VideoIcon, X } from 'lucide-react'
+import { Globe2, ImagePlus, Lock, Video as VideoIcon, X } from 'lucide-react'
 import { Drawer } from '@/components/ui/drawer'
 import { MediaUploadOverlay, type MediaUploadState } from '@/components/ui/media-upload-overlay'
 import { Field } from '@/components/ui/field'
@@ -23,6 +23,7 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
   const [mode, setMode] = useState<Mode>('photos')
   const [photos, setPhotos] = useState<string[]>([])
   const [video, setVideo] = useState<string | null>(null)
+  const [visibility, setVisibility] = useState<'public' | 'private'>('public')
   const [photoPreviews, setPhotoPreviews] = useState<PendingPreview[]>([])
   const [videoPreview, setVideoPreview] = useState<PendingPreview | null>(null)
   const [caption, setCaption] = useState('')
@@ -48,6 +49,7 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
     localPreviewUrls.current.clear()
     setPhotos([])
     setVideo(null)
+    setVisibility('public')
     setPhotoPreviews([])
     setVideoPreview(null)
     setCaption('')
@@ -143,7 +145,7 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
     setError(null)
     setSubmitting(true)
     try {
-      await createPost({ photos, video: video ?? undefined, caption: caption || undefined })
+      await createPost({ photos, video: video ?? undefined, caption: caption || undefined, visibility })
       await queryClient.invalidateQueries({ queryKey: ['my-posts'] })
       showToast({ title: 'Posted', description: 'Your post is now visible on your profile.', variant: 'success' })
       handleClose()
@@ -256,6 +258,25 @@ export function CreatePostDrawer({ open, onClose }: { open: boolean; onClose: ()
             placeholder="Say something about this post"
           />
         </Field>
+
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-ink-50 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2 text-sm font-medium text-ink-700">
+            {visibility === 'public' ? (
+              <Globe2 className="size-4 shrink-0 text-primary-600" aria-hidden="true" />
+            ) : (
+              <Lock className="size-4 shrink-0 text-primary-600" aria-hidden="true" />
+            )}
+            <span>{visibility === 'public' ? 'Everyone can see this post' : 'Only you can see this post'}</span>
+          </div>
+          <button
+            type="button"
+            className="shrink-0 cursor-pointer text-sm font-semibold text-primary-700 hover:text-primary-800"
+            onClick={() => setVisibility((current) => current === 'public' ? 'private' : 'public')}
+            aria-label={`Change post privacy to ${visibility === 'public' ? 'only you' : 'everyone'}`}
+          >
+            Change
+          </button>
+        </div>
 
         {error && (
           <p role="alert" className="rounded-xl bg-danger/10 px-4 py-3 text-sm font-medium text-danger">

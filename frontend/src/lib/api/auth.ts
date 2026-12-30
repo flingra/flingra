@@ -42,10 +42,10 @@ export interface SignUpInput {
   referralCode?: string
 }
 
-export async function signUp(input: SignUpInput): Promise<{ stage: AccountStage }> {
+export async function signUp(input: SignUpInput, idempotencyKey: string): Promise<{ stage: AccountStage }> {
   const result = await apiRequest<{ stage: AccountStage }>('/auth/signup', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({
       sex: input.sex,
       username: input.username,

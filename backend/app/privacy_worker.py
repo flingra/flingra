@@ -15,6 +15,7 @@ from app.database import get_engine
 from app.errors import ServiceUnavailable
 from app.routes.calls import process_call_lifecycle
 from app.routes.chat import expire_pending_meetup_payments
+from app.routes.commerce import reconcile_pending_wallet_top_ups
 from app.routes.livestreams import process_live_stream_lifecycle
 from app.routes.payouts import reconcile_initiating_payouts
 from app.storage import CloudinaryObjectStorage, ObjectStorage
@@ -27,7 +28,8 @@ EXPORT_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "account_id",
         ("id", "message", "location_link", "status", "notified_contacts_json", "created_at"),
     ),
-    "member_posts": ("author_id", ("id", "photos", "video_url", "caption", "created_at")),
+    "member_posts": ("author_id", ("id", "photos", "video_url", "caption", "visibility", "created_at")),
+    "post_likes": ("account_id", ("post_id", "created_at")),
     "member_statuses": ("author_id", ("id", "media_url", "media_kind", "created_at", "expires_at")),
     "media_objects": ("account_id", ("id", "purpose", "content_type", "size_bytes", "created_at")),
     "dojah_verifications": (
@@ -353,6 +355,7 @@ def _process_deletion(
             {"account_id": account_id},
         )
     for table in (
+        "post_likes",
         "member_posts",
         "member_statuses",
         "emergency_contacts",
@@ -361,6 +364,19 @@ def _process_deletion(
         "live_stream_messages",
     ):
         if table not in tables:
+            continue
+        if table == "post_likes":
+            db.execute(
+                text(
+                    """
+                    DELETE FROM post_likes
+                    WHERE account_id = :account_id OR post_id IN (
+                        SELECT id FROM member_posts WHERE author_id = :account_id
+                    )
+                    """
+                ),
+                {"account_id": account_id},
+            )
             continue
         owner_column = {
             "member_posts": "author_id",
@@ -682,8 +698,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.interval <= 0:
         parser.error("--interval must be greater than zero.")
+    if args.limit < 1:
+        parser.error("--limit must be greater than zero.")
     settings = get_settings()
     engine = get_engine(settings)
+    last_wallet_top_up_reconciliation = 0.0
     while True:
         with Session(engine, expire_on_commit=False) as db:
             processed = process_privacy_requests(db, settings, limit=args.limit)
@@ -700,11 +719,26 @@ def main() -> None:
                 calls_processed = process_call_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
                 logger.error("Call lifecycle worker failed: %s", exc.message)
+            wallet_top_ups_reconciled = 0
             try:
                 streams_processed = process_live_stream_lifecycle(db, limit=args.limit)
             except ServiceUnavailable as exc:
                 logger.error("Livestream lifecycle worker failed: %s", exc.message)
             if settings.payment_provider == "paystack" and settings.paystack_secret_key is not None:
+                if time.monotonic() - last_wallet_top_up_reconciliation >= 60:
+                    try:
+                        wallet_top_ups_reconciled = reconcile_pending_wallet_top_ups(
+                            db,
+                            settings,
+                            limit=min(args.limit, 10),
+                        )
+                    except ServiceUnavailable as exc:
+                        logger.error("Wallet top-up reconciliation worker failed: %s", exc.message)
+                    except SQLAlchemyError:
+                        db.rollback()
+                        logger.exception("Wallet top-up reconciliation worker failed.")
+                    finally:
+                        last_wallet_top_up_reconciliation = time.monotonic()
                 try:
                     payouts_reconciled = reconcile_initiating_payouts(db, settings, limit=args.limit)
                 except ServiceUnavailable as exc:
@@ -713,11 +747,12 @@ def main() -> None:
                     db.rollback()
                     logger.exception("Payout reconciliation worker failed.")
         logger.info(
-            "Background worker completed: privacy_requests=%d meetup_proposals_expired=%d calls=%d livestreams=%d payouts_reconciled=%d",
+            "Background worker completed: privacy_requests=%d meetup_proposals_expired=%d calls=%d livestreams=%d wallet_top_ups_reconciled=%d payouts_reconciled=%d",
             processed,
             expired_meetup_payments,
             calls_processed,
             streams_processed,
+            wallet_top_ups_reconciled,
             payouts_reconciled,
         )
         if not args.watch:

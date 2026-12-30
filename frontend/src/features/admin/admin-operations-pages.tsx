@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminPayout, type AdminPrivacyRequest, type AdminSafetyReport, type AdminUser, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpIssue } from '@/lib/api/admin'
+import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminPayout, type AdminPrivacyRequest, type AdminReviewedMessage, type AdminSafetyReport, type AdminUser, type AdminUserConversation, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpIssue } from '@/lib/api/admin'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import {
   Async, Badge, CopyButton, EmptyState, Field, PageHeader, Panel, Segmented, Select, StatusBadge, Table, Td,
@@ -45,8 +45,17 @@ export function AdminUsersPage() {
   const [supportAmount, setSupportAmount] = useState('')
   const [supportReason, setSupportReason] = useState('')
   const [supportBusy, setSupportBusy] = useState(false)
+  const [messageReviewReason, setMessageReviewReason] = useState('')
+  const [messageReviewBusy, setMessageReviewBusy] = useState(false)
+  const [messageReviewError, setMessageReviewError] = useState<string | null>(null)
+  const [messageReviewConversations, setMessageReviewConversations] = useState<AdminUserConversation[]>([])
+  const [messageReviewNextOffset, setMessageReviewNextOffset] = useState<number | null>(null)
+  const [selectedMessageThread, setSelectedMessageThread] = useState<string | null>(null)
+  const [reviewedMessages, setReviewedMessages] = useState<AdminReviewedMessage[]>([])
+  const [reviewedMessagesNextOffset, setReviewedMessagesNextOffset] = useState<number | null>(null)
   const supportActionInProgress = useRef(false)
   const detailsRequest = useRef(0)
+  const messageReviewRequest = useRef(0)
   const { error, clear, notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
 
@@ -65,6 +74,7 @@ export function AdminUsersPage() {
 
   async function viewDetails(user: AdminUser) {
     const requestId = ++detailsRequest.current
+    messageReviewRequest.current += 1
     setSelectedUser(user)
     setMemberDetails(null)
     setWallet(null)
@@ -76,6 +86,14 @@ export function AdminUsersPage() {
     setSupportWorkspaceOpen(false)
     setSupportAmount('')
     setSupportReason('')
+    setMessageReviewReason('')
+    setMessageReviewBusy(false)
+    setMessageReviewError(null)
+    setMessageReviewConversations([])
+    setMessageReviewNextOffset(null)
+    setSelectedMessageThread(null)
+    setReviewedMessages([])
+    setReviewedMessagesNextOffset(null)
     setDetailsLoading(true)
     try {
       const [details, walletResult, mediaResult] = await Promise.all([
@@ -98,6 +116,7 @@ export function AdminUsersPage() {
 
   function closeDetails() {
     detailsRequest.current += 1
+    messageReviewRequest.current += 1
     setSelectedUser(null)
     setDetailsLoading(false)
     setSupportWorkspaceOpen(false)
@@ -148,6 +167,70 @@ export function AdminUsersPage() {
     } finally {
       setSupportBusy(false)
       supportActionInProgress.current = false
+    }
+  }
+
+  async function loadMessageReviewConversations(offset = 0, append = false) {
+    if (!memberDetails || role !== 'super_admin') return
+    const reason = messageReviewReason.trim()
+    if (reason.length < 10) {
+      setMessageReviewError('Enter a fraud or dispute review reason of at least 10 characters.')
+      return
+    }
+    const requestId = ++messageReviewRequest.current
+    setMessageReviewBusy(true)
+    setMessageReviewError(null)
+    if (!append) {
+      setSelectedMessageThread(null)
+      setReviewedMessages([])
+      setReviewedMessagesNextOffset(null)
+    }
+    try {
+      const result = await adminApi.reviewUserConversations(memberDetails.accountId, reason, offset)
+      if (requestId !== messageReviewRequest.current) return
+      setMessageReviewConversations((current) => append ? [...current, ...result.items] : result.items)
+      setMessageReviewNextOffset(result.nextOffset)
+    } catch (e) {
+      if (requestId === messageReviewRequest.current) {
+        setMessageReviewError(e instanceof Error ? e.message : 'Unable to load private conversations.')
+      }
+    } finally {
+      if (requestId === messageReviewRequest.current) setMessageReviewBusy(false)
+    }
+  }
+
+  function submitMessageReview(event: FormEvent) {
+    event.preventDefault()
+    void loadMessageReviewConversations()
+  }
+
+  async function loadReviewedMessages(threadId: string, offset = 0, append = false) {
+    if (!memberDetails || role !== 'super_admin') return
+    const reason = messageReviewReason.trim()
+    if (reason.length < 10) {
+      setMessageReviewError('Enter a fraud or dispute review reason of at least 10 characters.')
+      return
+    }
+    const requestId = ++messageReviewRequest.current
+    setMessageReviewBusy(true)
+    setMessageReviewError(null)
+    if (!append) {
+      setSelectedMessageThread(threadId)
+      setReviewedMessages([])
+      setReviewedMessagesNextOffset(null)
+    }
+    try {
+      const result = await adminApi.reviewUserConversationMessages(memberDetails.accountId, threadId, reason, offset)
+      if (requestId !== messageReviewRequest.current) return
+      setSelectedMessageThread(threadId)
+      setReviewedMessages((current) => append ? [...current, ...result.items] : result.items)
+      setReviewedMessagesNextOffset(result.nextOffset)
+    } catch (e) {
+      if (requestId === messageReviewRequest.current) {
+        setMessageReviewError(e instanceof Error ? e.message : 'Unable to load private messages.')
+      }
+    } finally {
+      if (requestId === messageReviewRequest.current) setMessageReviewBusy(false)
     }
   }
 
@@ -288,7 +371,7 @@ export function AdminUsersPage() {
         onClose={closeDetails}
         title={supportWorkspaceOpen ? 'Member support workspace' : memberDetails?.displayName || selectedUser?.displayName || 'Member details'}
         description={supportWorkspaceOpen
-          ? 'Use audited admin actions to assist this member. This does not sign in as the member or expose their private messages.'
+          ? 'Use audited admin actions to assist this member. This does not sign in as the member.'
           : 'Account, profile, wallet history, and moderation context.'}
         className="max-w-6xl"
       >
@@ -313,6 +396,84 @@ export function AdminUsersPage() {
                 <Button className="mt-3" variant="outline" loading={supportBusy} disabled={supportBusy} onClick={() => void revokeMemberSessions()}>Revoke all sessions</Button>
               </div>
             )}
+            {role === 'super_admin' && (
+              <section className="space-y-4 rounded-xl border border-ink-100 p-4">
+                <div>
+                  <h3 className="font-semibold text-ink-900">Private message review</h3>
+                  <p className="mt-1 text-sm text-ink-500">Read-only access for fraud detection and dispute escalation. Each conversation or message view is audit logged with your reason and does not change read receipts.</p>
+                </div>
+                <form className="space-y-3" onSubmit={submitMessageReview}>
+                  <Field label="Fraud or dispute review reason" hint="At least 10 characters; saved in the admin audit event.">
+                    <Input value={messageReviewReason} onChange={(event) => setMessageReviewReason(event.target.value)} minLength={10} maxLength={500} required />
+                  </Field>
+                  <Button type="submit" variant="outline" loading={messageReviewBusy} disabled={messageReviewBusy}>Load conversations</Button>
+                </form>
+                {messageReviewError && <p role="alert" className="text-sm text-danger">{messageReviewError}</p>}
+                {messageReviewConversations.length > 0 && (
+                  <div className="space-y-3">
+                    <h4 className="text-sm font-medium text-ink-800">Conversations</h4>
+                    <ul className="divide-y divide-ink-100 rounded-lg border border-ink-100">
+                      {messageReviewConversations.map((conversation) => (
+                        <li key={conversation.threadId}>
+                          <button
+                            type="button"
+                            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-ink-50 disabled:opacity-50"
+                            disabled={messageReviewBusy}
+                            aria-pressed={selectedMessageThread === conversation.threadId}
+                            onClick={() => void loadReviewedMessages(conversation.threadId)}
+                          >
+                            <span className="min-w-0">
+                              <span className="block truncate font-medium text-ink-900">{conversation.otherDisplayName}</span>
+                              <span className="block text-xs text-ink-500">{conversation.messageCount} messages · {formatDate(conversation.lastMessageAt)}</span>
+                            </span>
+                            <span className="shrink-0 text-xs text-primary-700">{selectedMessageThread === conversation.threadId ? 'Selected' : 'Review'}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {messageReviewNextOffset !== null && (
+                      <Button size="sm" variant="outline" loading={messageReviewBusy} disabled={messageReviewBusy} onClick={() => void loadMessageReviewConversations(messageReviewNextOffset, true)}>Load more conversations</Button>
+                    )}
+                  </div>
+                )}
+                {selectedMessageThread && (
+                  <div className="space-y-3">
+                    <h4 className="text-sm font-medium text-ink-800">Messages</h4>
+                    {reviewedMessages.length > 0 ? (
+                      <ol className="max-h-96 space-y-3 overflow-y-auto rounded-lg border border-ink-100 p-3">
+                        {reviewedMessages.map((message) => (
+                          <li key={message.id} className="rounded-lg bg-ink-50 p-3">
+                            <p className="text-xs text-ink-500">
+                              {message.authorDisplayName} · {message.authorId === memberDetails.accountId ? 'member account' : 'conversation partner'} · {formatDate(message.createdAt)}
+                            </p>
+                            {message.text && <p className="mt-2 whitespace-pre-wrap break-words text-sm text-ink-900">{message.text}</p>}
+                            {message.attachment && (
+                              <div className="mt-2 text-xs text-ink-700">
+                                <p>Attachment: {message.attachment.name} ({message.attachment.type})</p>
+                                {message.attachment.mediaId ? (
+                                  <a
+                                    className="mt-1 inline-block font-medium text-primary-700 underline"
+                                    href={adminApi.userMediaUrl(message.attachment.ownerAccountId, message.attachment.mediaId)}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    Open attachment
+                                  </a>
+                                ) : <p className="mt-1 text-ink-500">Attachment content is unavailable.</p>}
+                              </div>
+                            )}
+                            {message.paymentId && <p className="mt-2 text-xs text-ink-500">Related payment: {message.paymentId}</p>}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : !messageReviewBusy && <p className="text-sm text-ink-500">No messages in this conversation.</p>}
+                    {reviewedMessagesNextOffset !== null && (
+                      <Button size="sm" variant="outline" loading={messageReviewBusy} disabled={messageReviewBusy} onClick={() => void loadReviewedMessages(selectedMessageThread, reviewedMessagesNextOffset, true)}>Load more messages</Button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
             {!permissions.includes('finance_manage') && !permissions.includes('members') && (
               <p className="text-sm text-ink-500">Your permissions do not include support actions for this member.</p>
             )}
@@ -321,11 +482,13 @@ export function AdminUsersPage() {
         )}
         {detailsLoading && <p className="text-sm text-ink-500">Loading member details…</p>}
         {detailsError && <p role="alert" className="text-sm text-danger">{detailsError}</p>}
-        {!supportWorkspaceOpen && memberDetails && (
+        {memberDetails && (
           <div className="space-y-6">
-            <div className="flex justify-end">
-              <Button variant="accent" onClick={() => setSupportWorkspaceOpen(true)}>Open support workspace</Button>
-            </div>
+            {!supportWorkspaceOpen && (
+              <div className="flex justify-end">
+                <Button variant="accent" onClick={() => setSupportWorkspaceOpen(true)}>Open support workspace</Button>
+              </div>
+            )}
             <section>
               <h3 className="mb-3 text-sm font-semibold text-ink-900">Account and profile</h3>
               <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">

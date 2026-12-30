@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit_event
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
+from app.feature_schemas import ChatAttachment
 from app.routes.admin import AdminAccount, require_admin_csrf, require_admin_roles
 from app.routes.livestreams import _broadcast_stream_event
 from app.agora import create_rtc_token
@@ -38,6 +39,19 @@ def _now() -> datetime:
 class AccountStatusRequest(BaseModel):
     status: Literal["active", "suspended", "banned"]
     reason: str = Field(min_length=1, max_length=1000)
+
+
+class PrivateMessageReviewRequest(BaseModel):
+    reason: str = Field(min_length=10, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 10:
+            raise ValueError("Provide a review reason of at least 10 characters.")
+        return normalized
+
 
 
 class SafetyReportDecisionRequest(BaseModel):
@@ -386,6 +400,176 @@ def get_user(
         "vipExpiresAt": row["vip_expires_at"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
+    }
+
+
+@router.post(
+    "/users/{account_id}/message-review/conversations",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def review_user_conversations(
+    account_id: str,
+    body: PrivateMessageReviewRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, object]:
+    if db.execute(text("SELECT 1 FROM accounts WHERE id = :id"), {"id": account_id}).first() is None:
+        raise ApiException("USER_NOT_FOUND", "This member is unavailable.", 404)
+
+    rows = db.execute(
+        text(
+            """
+            SELECT t.id,
+                   CASE WHEN t.participant_a_id = :account_id
+                        THEN t.participant_b_id ELSE t.participant_a_id END AS other_account_id,
+                   p.display_name AS other_display_name,
+                   t.created_at,
+                   t.last_message_at,
+                   (SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = t.id) AS message_count
+            FROM chat_threads t
+            LEFT JOIN profiles p
+              ON p.account_id = CASE WHEN t.participant_a_id = :account_id
+                                     THEN t.participant_b_id ELSE t.participant_a_id END
+            WHERE t.participant_a_id = :account_id OR t.participant_b_id = :account_id
+            ORDER BY t.last_message_at DESC, t.id DESC
+            LIMIT :fetch_limit OFFSET :offset
+            """
+        ),
+        {"account_id": account_id, "fetch_limit": limit + 1, "offset": offset},
+    ).mappings().all()
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.user.conversation_listed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={
+            "reason": body.reason,
+            "offset": offset,
+            "limit": limit,
+            "conversationCount": len(items),
+        },
+    )
+    db.commit()
+    return {
+        "items": [
+            {
+                "threadId": str(row["id"]),
+                "otherDisplayName": row["other_display_name"] or "Member",
+                "lastMessageAt": row["last_message_at"],
+                "messageCount": int(row["message_count"]),
+            }
+            for row in items
+        ],
+        "nextOffset": offset + len(items) if has_more else None,
+    }
+
+
+@router.post(
+    "/users/{account_id}/message-review/conversations/{thread_id}",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def review_user_conversation_messages(
+    account_id: str,
+    thread_id: str,
+    body: PrivateMessageReviewRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> dict[str, object]:
+    thread = db.execute(
+        text(
+            """
+            SELECT id FROM chat_threads
+            WHERE id = :thread_id
+              AND (participant_a_id = :account_id OR participant_b_id = :account_id)
+            """
+        ),
+        {"thread_id": thread_id, "account_id": account_id},
+    ).scalar_one_or_none()
+    if thread is None:
+        raise ApiException("THREAD_NOT_FOUND", "This conversation is unavailable.", 404)
+
+    rows = db.execute(
+        text(
+            """
+            SELECT m.id, m.author_id, p.display_name AS author_display_name,
+                   m.message_text, m.attachment_json, m.attachment_media_id,
+                   m.payment_id, m.created_at
+            FROM chat_messages m
+            LEFT JOIN profiles p ON p.account_id = m.author_id
+            WHERE m.thread_id = :thread_id
+            ORDER BY m.created_at, m.id
+            LIMIT :fetch_limit OFFSET :offset
+            """
+        ),
+        {"thread_id": thread_id, "fetch_limit": limit + 1, "offset": offset},
+    ).mappings().all()
+    has_more = len(rows) > limit
+    items = rows[:limit]
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.user.messages_reviewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={
+            "reason": body.reason,
+            "threadId": thread_id,
+            "offset": offset,
+            "limit": limit,
+            "messageCount": len(items),
+        },
+    )
+    message_items: list[dict[str, object]] = []
+    for row in items:
+        attachment = (
+            ChatAttachment.model_validate(
+                json.loads(row["attachment_json"])
+                if isinstance(row["attachment_json"], str)
+                else row["attachment_json"]
+            )
+            if row["attachment_json"]
+            else None
+        )
+        message_items.append(
+            {
+                "id": str(row["id"]),
+                "authorId": str(row["author_id"]),
+                "authorDisplayName": row["author_display_name"] or "Member",
+                "text": row["message_text"],
+                "attachment": (
+                    {
+                        "type": attachment.type,
+                        "name": attachment.name,
+                        "mediaId": str(row["attachment_media_id"])
+                        if row["attachment_media_id"]
+                        else None,
+                        "ownerAccountId": str(row["author_id"]),
+                    }
+                    if attachment
+                    else None
+                ),
+                "paymentId": str(row["payment_id"]) if row["payment_id"] else None,
+                "createdAt": row["created_at"],
+            }
+        )
+    db.commit()
+    return {
+        "threadId": thread_id,
+        "items": message_items,
+        "nextOffset": offset + len(items) if has_more else None,
     }
 
 

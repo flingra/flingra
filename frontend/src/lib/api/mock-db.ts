@@ -140,6 +140,7 @@ export const PROFILES: OwnProfile[] = NAMES.map((person, index) => ({
   interests: pick(INTEREST_POOL, 3, index),
   discoverableBy: 'everyone',
   wantsToDiscover: person.identity === 'woman' ? 'men' : 'women',
+  gender: person.identity === 'woman' ? 'woman' : 'man',
   identity: person.identity,
   canCreateContent: person.identity === 'woman',
   showIdentity: index % 3 !== 0,

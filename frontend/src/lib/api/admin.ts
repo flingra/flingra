@@ -118,6 +118,28 @@ export interface AdminUserWallet {
   }>
 }
 
+export interface AdminUserConversation {
+  threadId: string
+  otherDisplayName: string
+  lastMessageAt: string
+  messageCount: number
+}
+
+export interface AdminReviewedMessage {
+  id: string
+  authorId: string
+  authorDisplayName: string
+  text: string
+  attachment: {
+    type: 'image' | 'video' | 'file'
+    name: string
+    mediaId: string | null
+    ownerAccountId: string
+  } | null
+  paymentId: string | null
+  createdAt: string
+}
+
 export interface AdminUserMedia {
   mediaId: string
   purpose: string
@@ -310,6 +332,16 @@ export const adminApi = {
     adminRequest(`/admin/meetup-payments/${id}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resolution, reason }) }),
   users: (search = '') => adminRequest<{ items: AdminUser[]; nextOffset: number | null }>(`/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   userDetails: (accountId: string) => adminRequest<AdminUserDetails>(`/admin/users/${encodeURIComponent(accountId)}`),
+  reviewUserConversations: (accountId: string, reason: string, offset = 0) =>
+    adminRequest<{ items: AdminUserConversation[]; nextOffset: number | null }>(
+      `/admin/users/${encodeURIComponent(accountId)}/message-review/conversations?offset=${offset}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    ),
+  reviewUserConversationMessages: (accountId: string, threadId: string, reason: string, offset = 0) =>
+    adminRequest<{ threadId: string; items: AdminReviewedMessage[]; nextOffset: number | null }>(
+      `/admin/users/${encodeURIComponent(accountId)}/message-review/conversations/${encodeURIComponent(threadId)}?offset=${offset}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason }) },
+    ),
   monitoredAccounts: () =>
     adminRequest<{ items: AdminMonitoredAccount[] }>('/admin/monitored-accounts'),
   setAccountMonitoring: (accountId: string, enabled: boolean, reason: string) =>
