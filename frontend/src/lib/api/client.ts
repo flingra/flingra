@@ -7,6 +7,40 @@ let csrfToken: string | null = null
 export const IDENTITY_VERIFICATION_REQUIRED_EVENT = 'flingra:identity-verification-required'
 export const SESSION_INVALIDATED_EVENT = 'flingra:session-invalidated'
 
+function canReplayBody(body: BodyInit | null | undefined): boolean {
+  if (body == null || typeof body === 'string') return true
+  return (
+    (typeof Blob !== 'undefined' && body instanceof Blob) ||
+    (typeof FormData !== 'undefined' && body instanceof FormData) ||
+    (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) ||
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body)
+  )
+}
+
+export async function fetchWithNetworkRetry(url: string, init: RequestInit): Promise<Response> {
+  const method = (init.method ?? 'GET').toUpperCase()
+  const headers = new Headers(init.headers)
+  const idempotentMethod = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PUT'].includes(method)
+  const canRetry = (idempotentMethod || Boolean(headers.get('Idempotency-Key')?.trim())) &&
+    canReplayBody(init.body)
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fetch(url, init)
+    } catch (error) {
+      if (
+        attempt > 0 ||
+        !canRetry ||
+        init.signal?.aborted ||
+        !(error instanceof TypeError)
+      ) {
+        throw error
+      }
+    }
+  }
+}
+
 export function csrfHeaders(): HeadersInit {
   if (csrfToken) return { 'X-CSRF-Token': csrfToken }
   const sameOriginToken = document.cookie
@@ -26,7 +60,7 @@ export async function ensureCsrfHeaders(): Promise<HeadersInit> {
 async function request<T>(baseUrl: string, path: string, init: RequestInit): Promise<T> {
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
-  const response = await fetch(`${baseUrl}${path}`, {
+  const response = await fetchWithNetworkRetry(`${baseUrl}${path}`, {
     ...init,
     credentials: 'include',
     headers,
@@ -65,7 +99,12 @@ async function request<T>(baseUrl: string, path: string, init: RequestInit): Pro
     ) {
       window.dispatchEvent(new Event(IDENTITY_VERIFICATION_REQUIRED_EVENT))
     }
-    throw new ApiError(body?.error?.code ?? 'REQUEST_FAILED', body?.error?.message ?? 'The request could not be completed.')
+    throw new ApiError(
+      body?.error?.code ?? 'REQUEST_FAILED',
+      body?.error?.code === 'IDENTITY_VERIFICATION_REQUIRED'
+        ? 'Your identity verification has not been approved yet. Please complete verification to use this feature.'
+        : body?.error?.message ?? 'The request could not be completed.',
+    )
   }
 
   try {

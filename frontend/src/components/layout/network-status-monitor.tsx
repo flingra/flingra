@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { CircleAlert, WifiOff } from 'lucide-react'
-import { API_BASE_URL } from '@/lib/api/client'
+import { API_BASE_URL, fetchWithNetworkRetry } from '@/lib/api/client'
 
 const HEALTH_CHECK_INTERVAL_MS = 8_000
 const HEALTH_CHECK_TIMEOUT_MS = 4_000
@@ -40,7 +40,7 @@ export function NetworkStatusMonitor() {
       const timeout = window.setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS)
 
       try {
-        const response = await fetch(`${API_BASE_URL}/health/live`, {
+        const response = await fetchWithNetworkRetry(`${API_BASE_URL}/health/live`, {
           method: 'GET',
           cache: 'no-store',
           credentials: 'omit',

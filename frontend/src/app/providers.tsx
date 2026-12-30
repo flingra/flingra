@@ -5,6 +5,7 @@ import { ToastProvider } from '@/components/ui/toast'
 import { AppErrorBoundary } from './error-boundary'
 import { SessionRevocationListener } from '@/components/session-revocation-listener'
 import { NetworkStatusMonitor } from '@/components/layout/network-status-monitor'
+import { ApiError } from '@/lib/api/types'
 
 function RouteErrorBoundary({ children }: { children: ReactNode }) {
   const { pathname } = useLocation()
@@ -17,7 +18,14 @@ export function AppProviders({ children }: { children: ReactNode }) {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 30_000 },
+          queries: {
+            retry: (failureCount, error) =>
+              failureCount < 1 &&
+              !(error instanceof TypeError) &&
+              !(error instanceof ApiError && error.code === 'IDENTITY_VERIFICATION_REQUIRED'),
+            refetchOnWindowFocus: false,
+            staleTime: 30_000,
+          },
         },
       }),
   )

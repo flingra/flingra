@@ -1,5 +1,5 @@
 import { ApiError } from './types'
-import { API_BASE_URL, pollingApiUrl } from './client'
+import { API_BASE_URL, fetchWithNetworkRetry, pollingApiUrl } from './client'
 
 let csrfToken: string | null = null
 
@@ -261,7 +261,7 @@ export async function adminRequest<T>(
   headers.set('Accept', 'application/json')
   if (init.method && init.method !== 'GET') Object.entries(csrfHeaders()).forEach(([key, value]) => headers.set(key, value))
   const requestUrl = polling ? pollingApiUrl(path) : `${API_BASE_URL}${path}`
-  const response = await fetch(requestUrl, { ...init, credentials: 'include', headers })
+  const response = await fetchWithNetworkRetry(requestUrl, { ...init, credentials: 'include', headers })
   const responseCsrfToken = response.headers.get('X-CSRF-Token')
   if (responseCsrfToken) csrfToken = responseCsrfToken
   if (!response.ok) {
