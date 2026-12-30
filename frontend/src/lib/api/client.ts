@@ -6,6 +6,8 @@ export const API_BASE_URL = import.meta.env.DEV
 let csrfToken: string | null = null
 export const IDENTITY_VERIFICATION_REQUIRED_EVENT = 'flingra:identity-verification-required'
 export const SESSION_INVALIDATED_EVENT = 'flingra:session-invalidated'
+const MAX_NETWORK_RETRIES = 3
+const NETWORK_RETRY_DELAYS_MS = [250, 500, 1_000]
 
 function canReplayBody(body: BodyInit | null | undefined): boolean {
   if (body == null || typeof body === 'string') return true
@@ -30,13 +32,14 @@ export async function fetchWithNetworkRetry(url: string, init: RequestInit): Pro
       return await fetch(url, init)
     } catch (error) {
       if (
-        attempt > 0 ||
+        attempt >= MAX_NETWORK_RETRIES ||
         !canRetry ||
         init.signal?.aborted ||
         !(error instanceof TypeError)
       ) {
         throw error
       }
+      await new Promise((resolve) => setTimeout(resolve, NETWORK_RETRY_DELAYS_MS[attempt]))
     }
   }
 }
