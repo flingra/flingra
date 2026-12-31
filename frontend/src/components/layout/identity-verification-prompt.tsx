@@ -64,6 +64,7 @@ export function IdentityVerificationPrompt() {
 
   useEffect(() => {
     const showPrompt = () => {
+      if (pathname === '/settings/verification') return
       if (!lockedPath.current) {
         lockedPath.current = pathname
       }
@@ -76,7 +77,7 @@ export function IdentityVerificationPrompt() {
   useEffect(() => {
     if (!lockedPath.current || verified) return
     if (isVerificationPage) {
-      setOpen(profile?.documentVerification === 'pending' && (preparingSubmission || countdownStarted))
+      setOpen(false)
       return
     }
     const pathToKeep = lockedPath.current
@@ -90,9 +91,6 @@ export function IdentityVerificationPrompt() {
     isVerificationPage,
     navigate,
     verified,
-    profile?.documentVerification,
-    preparingSubmission,
-    countdownStarted,
   ])
 
   useEffect(() => {
@@ -165,7 +163,7 @@ export function IdentityVerificationPrompt() {
 
   return (
     <Dialog
-      open={open && !verified}
+      open={open && !verified && !isVerificationPage}
       title="Identity verification required"
       description="This feature is available after your identity has been approved."
       dismissible={false}
@@ -189,7 +187,7 @@ export function IdentityVerificationPrompt() {
           {preparingSubmission
             ? PREPARATION_MESSAGES[preparationMessageIndex]
             : !countdownStarted
-            ? 'Please submit your identity document on the Verification page. The 120-second countdown starts after submission.'
+            ? 'Please submit your identity document on the Verification page.'
             : secondsRemaining > 0
             ? <>Please hold on while we check your verification. Estimated time remaining: <strong>{secondsRemaining} {secondsRemaining === 1 ? 'second' : 'seconds'}</strong>.</>
             : 'Verification is taking longer than expected. Please keep this page open while we continue checking.'}
