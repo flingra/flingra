@@ -9,6 +9,12 @@ import { IDENTITY_VERIFICATION_REQUIRED_EVENT } from '@/lib/api/client'
 import type { VerificationStatus } from '@/lib/api/types'
 
 const VERIFICATION_COUNTDOWN_SECONDS = 120
+const PREPARATION_DURATION_SECONDS = 20
+const PREPARATION_MESSAGES = [
+  'Submission received.',
+  'Preparing your verification status check.',
+  'Your 120-second status check is about to begin.',
+]
 
 const STATUS_CONTENT: Record<VerificationStatus, { title: string; description: string; icon: typeof ShieldAlert }> = {
   unverified: {
@@ -35,8 +41,12 @@ const STATUS_CONTENT: Record<VerificationStatus, { title: string; description: s
 
 export function IdentityVerificationPrompt() {
   const [open, setOpen] = useState(false)
+  const [preparingSubmission, setPreparingSubmission] = useState(false)
+  const [preparationMessageIndex, setPreparationMessageIndex] = useState(0)
+  const [countdownStarted, setCountdownStarted] = useState(false)
   const [secondsRemaining, setSecondsRemaining] = useState(VERIFICATION_COUNTDOWN_SECONDS)
   const lockedPath = useRef<string | null>(null)
+  const submissionReceivedAt = useRef<number | null>(null)
   const countdownDeadline = useRef<number | null>(null)
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -56,8 +66,6 @@ export function IdentityVerificationPrompt() {
     const showPrompt = () => {
       if (!lockedPath.current) {
         lockedPath.current = pathname
-        countdownDeadline.current = Date.now() + VERIFICATION_COUNTDOWN_SECONDS * 1_000
-        setSecondsRemaining(VERIFICATION_COUNTDOWN_SECONDS)
       }
       setOpen(true)
     }
@@ -68,7 +76,7 @@ export function IdentityVerificationPrompt() {
   useEffect(() => {
     if (!lockedPath.current || verified) return
     if (isVerificationPage) {
-      setOpen(false)
+      setOpen(profile?.documentVerification === 'pending' && (preparingSubmission || countdownStarted))
       return
     }
     const pathToKeep = lockedPath.current
@@ -77,18 +85,71 @@ export function IdentityVerificationPrompt() {
       return
     }
     setOpen(true)
-  }, [pathname, isVerificationPage, navigate, verified])
+  }, [
+    pathname,
+    isVerificationPage,
+    navigate,
+    verified,
+    profile?.documentVerification,
+    preparingSubmission,
+    countdownStarted,
+  ])
 
   useEffect(() => {
     if (!verified) return
     setOpen(false)
     lockedPath.current = null
+    submissionReceivedAt.current = null
     countdownDeadline.current = null
+    setPreparingSubmission(false)
+    setCountdownStarted(false)
   }, [verified])
 
   useEffect(() => {
+    if (!lockedPath.current) return
+    if (profile?.documentVerification === 'pending') {
+      if (submissionReceivedAt.current === null && countdownDeadline.current === null) {
+        submissionReceivedAt.current = Date.now()
+        setPreparationMessageIndex(0)
+        setPreparingSubmission(true)
+      }
+      return
+    }
+    submissionReceivedAt.current = null
+    countdownDeadline.current = null
+    setPreparingSubmission(false)
+    setCountdownStarted(false)
+  }, [profile?.documentVerification, open, isVerificationPage])
+
+  useEffect(() => {
+    const receivedAt = submissionReceivedAt.current
+    if (!open || verified || !preparingSubmission || receivedAt === null) return
+
+    const updatePreparation = () => {
+      const elapsedSeconds = (Date.now() - receivedAt) / 1_000
+      if (elapsedSeconds >= PREPARATION_DURATION_SECONDS) {
+        countdownDeadline.current = receivedAt + PREPARATION_DURATION_SECONDS * 1_000
+        setSecondsRemaining(VERIFICATION_COUNTDOWN_SECONDS)
+        setPreparingSubmission(false)
+        setCountdownStarted(true)
+        return
+      }
+      setPreparationMessageIndex(
+        Math.min(
+          PREPARATION_MESSAGES.length - 1,
+          Math.floor(elapsedSeconds / (PREPARATION_DURATION_SECONDS / PREPARATION_MESSAGES.length)),
+        ),
+      )
+    }
+
+    updatePreparation()
+    const interval = window.setInterval(updatePreparation, 500)
+    return () => window.clearInterval(interval)
+  }, [open, verified, preparingSubmission])
+
+  useEffect(() => {
     const deadline = countdownDeadline.current
-    if (!open || verified || deadline === null) return
+    if (!open || verified || !countdownStarted || deadline === null) return
 
     const updateCountdown = () => {
       setSecondsRemaining(Math.max(0, Math.ceil((deadline - Date.now()) / 1_000)))
@@ -96,7 +157,7 @@ export function IdentityVerificationPrompt() {
     updateCountdown()
     const interval = window.setInterval(updateCountdown, 1_000)
     return () => window.clearInterval(interval)
-  }, [open, verified])
+  }, [open, verified, countdownStarted])
 
   const status = profile?.documentVerification ?? (isLoading || isError ? null : 'unverified')
   const content = status ? STATUS_CONTENT[status] : null
@@ -125,21 +186,27 @@ export function IdentityVerificationPrompt() {
       <div className="mt-4 flex items-center gap-3 rounded-2xl border border-ink-100 p-4" role="status" aria-live="polite">
         <Clock3 className="size-5 shrink-0 text-primary-700" aria-hidden="true" />
         <p className="text-sm text-ink-700">
-          {secondsRemaining > 0
+          {preparingSubmission
+            ? PREPARATION_MESSAGES[preparationMessageIndex]
+            : !countdownStarted
+            ? 'Please submit your identity document on the Verification page. The 120-second countdown starts after submission.'
+            : secondsRemaining > 0
             ? <>Please hold on while we check your verification. Estimated time remaining: <strong>{secondsRemaining} {secondsRemaining === 1 ? 'second' : 'seconds'}</strong>.</>
             : 'Verification is taking longer than expected. Please keep this page open while we continue checking.'}
         </p>
       </div>
 
-      <Button
-        className="mt-5 w-full"
-        onClick={() => {
-          setOpen(false)
-          navigate('/settings/verification')
-        }}
-      >
-        {status === 'pending' ? 'View verification status' : 'Go to verification'}
-      </Button>
+      {!isVerificationPage && (
+        <Button
+          className="mt-5 w-full"
+          onClick={() => {
+            setOpen(false)
+            navigate('/settings/verification')
+          }}
+        >
+          {status === 'pending' ? 'View verification status' : 'Go to verification'}
+        </Button>
+      )}
     </Dialog>
   )
 }
