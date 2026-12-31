@@ -12,6 +12,7 @@ interface DialogProps {
   children: ReactNode
   className?: string
   dismissible?: boolean
+  blurBackdrop?: boolean
 }
 
 export function Dialog({
@@ -22,6 +23,7 @@ export function Dialog({
   children,
   className,
   dismissible = true,
+  blurBackdrop = false,
 }: DialogProps) {
   const containerRef = useFocusTrap(open)
 
@@ -49,7 +51,10 @@ export function Dialog({
   return createPortal(
     <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4">
       <div
-        className="absolute inset-0 bg-ink-900/40"
+        className={cn(
+          'absolute inset-0 bg-ink-900/40',
+          blurBackdrop && 'bg-ink-900/60 backdrop-blur-md',
+        )}
         onClick={dismissible ? onClose : undefined}
         aria-hidden="true"
       />

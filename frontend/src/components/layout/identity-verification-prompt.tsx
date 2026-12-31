@@ -97,6 +97,7 @@ export function IdentityVerificationPrompt() {
       title="Identity verification required"
       description="This feature is available after your identity has been approved."
       dismissible={false}
+      blurBackdrop
     >
       <div className="flex items-start gap-3 rounded-2xl bg-primary-50 p-4">
         <StatusIcon className="mt-0.5 size-5 shrink-0 text-primary-700" aria-hidden="true" />
