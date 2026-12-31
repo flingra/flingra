@@ -189,7 +189,7 @@ export function IdentityVerificationPrompt() {
           {preparingSubmission
             ? PREPARATION_MESSAGES[preparationMessageIndex]
             : !countdownStarted
-            ? 'Please submit your identity document on the Verification page. The 120-second countdown starts after submission.'
+            ? 'Please submit your identity document on the Verification page.'
             : secondsRemaining > 0
             ? <>Please hold on while we check your verification. Estimated time remaining: <strong>{secondsRemaining} {secondsRemaining === 1 ? 'second' : 'seconds'}</strong>.</>
             : 'Verification is taking longer than expected. Please keep this page open while we continue checking.'}
