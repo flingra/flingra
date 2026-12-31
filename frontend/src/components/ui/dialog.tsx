@@ -6,34 +6,58 @@ import { cn } from '@/lib/utils'
 
 interface DialogProps {
   open: boolean
-  onClose: () => void
+  onClose?: () => void
   title: string
   description?: string
   children: ReactNode
   className?: string
+  dismissible?: boolean
+  blurBackdrop?: boolean
 }
 
-export function Dialog({ open, onClose, title, description, children, className }: DialogProps) {
+export function Dialog({
+  open,
+  onClose,
+  title,
+  description,
+  children,
+  className,
+  dismissible = true,
+  blurBackdrop = false,
+}: DialogProps) {
   const containerRef = useFocusTrap(open)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || !dismissible || !onClose) return
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') onClose?.()
     }
     document.addEventListener('keydown', onKeyDown)
-    document.body.style.overflow = 'hidden'
     return () => {
       document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open, dismissible, onClose])
+
+  useEffect(() => {
+    if (!open) return
+    document.body.style.overflow = 'hidden'
+    return () => {
       document.body.style.overflow = ''
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 
   return createPortal(
     <div className="fixed inset-0 z-[3000] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-ink-900/40" onClick={onClose} aria-hidden="true" />
+      <div
+        className={cn(
+          'absolute inset-0 bg-ink-900/40',
+          blurBackdrop && 'bg-ink-900/60 backdrop-blur-md',
+        )}
+        onClick={dismissible ? onClose : undefined}
+        aria-hidden="true"
+      />
       <div
         ref={containerRef}
         role="dialog"
@@ -56,14 +80,16 @@ export function Dialog({ open, onClose, title, description, children, className 
               </p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="shrink-0 cursor-pointer rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700"
-          >
-            <X className="size-5" aria-hidden="true" />
-          </button>
+          {dismissible && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close dialog"
+              className="shrink-0 cursor-pointer rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700"
+            >
+              <X className="size-5" aria-hidden="true" />
+            </button>
+          )}
         </div>
         {children}
       </div>
