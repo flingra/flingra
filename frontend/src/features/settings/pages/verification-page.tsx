@@ -75,7 +75,7 @@ export function VerificationPage() {
 
   useEffect(() => {
     const status = dojahStatus?.verification?.status
-    if (status === 'verified' || status === 'rejected' || status === 'failed') {
+    if (status === 'pending' || status === 'verified' || status === 'rejected' || status === 'failed') {
       void queryClient.invalidateQueries({ queryKey: ['own-profile'] })
     }
   }, [dojahStatus?.verification?.status, queryClient])
