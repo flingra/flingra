@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { BadgeCheck, Clock3, FileText, ShieldAlert } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { getOwnProfile } from '@/lib/api/profiles'
 import { IDENTITY_VERIFICATION_REQUIRED_EVENT } from '@/lib/api/client'
@@ -39,13 +40,15 @@ export function IdentityVerificationPrompt() {
   const countdownDeadline = useRef<number | null>(null)
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  const isVerificationPage = pathname === '/settings/verification'
+  const shouldCheckStatus = open || (isVerificationPage && lockedPath.current !== null)
   const { data: profile, isError, isLoading } = useQuery({
     queryKey: ['own-profile'],
     queryFn: getOwnProfile,
-    enabled: open,
+    enabled: shouldCheckStatus,
     staleTime: 0,
     refetchOnMount: 'always',
-    refetchInterval: open ? 3_000 : false,
+    refetchInterval: shouldCheckStatus ? 3_000 : false,
   })
   const verified = profile?.documentVerification === 'verified'
 
@@ -63,10 +66,18 @@ export function IdentityVerificationPrompt() {
   }, [pathname])
 
   useEffect(() => {
-    if (!open || verified) return
+    if (!lockedPath.current || verified) return
+    if (isVerificationPage) {
+      setOpen(false)
+      return
+    }
     const pathToKeep = lockedPath.current
-    if (pathToKeep && pathname !== pathToKeep) navigate(pathToKeep, { replace: true })
-  }, [open, pathname, navigate, verified])
+    if (pathname !== pathToKeep) {
+      navigate(pathToKeep, { replace: true })
+      return
+    }
+    setOpen(true)
+  }, [pathname, isVerificationPage, navigate, verified])
 
   useEffect(() => {
     if (!verified) return
@@ -119,6 +130,16 @@ export function IdentityVerificationPrompt() {
             : 'Verification is taking longer than expected. Please keep this page open while we continue checking.'}
         </p>
       </div>
+
+      <Button
+        className="mt-5 w-full"
+        onClick={() => {
+          setOpen(false)
+          navigate('/settings/verification')
+        }}
+      >
+        {status === 'pending' ? 'View verification status' : 'Go to verification'}
+      </Button>
     </Dialog>
   )
 }
