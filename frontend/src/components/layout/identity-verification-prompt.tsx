@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { BadgeCheck, Clock3, FileText, ShieldAlert } from 'lucide-react'
-import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { getOwnProfile } from '@/lib/api/profiles'
 import { IDENTITY_VERIFICATION_REQUIRED_EVENT } from '@/lib/api/client'
 import type { VerificationStatus } from '@/lib/api/types'
+
+const VERIFICATION_COUNTDOWN_SECONDS = 120
 
 const STATUS_CONTENT: Record<VerificationStatus, { title: string; description: string; icon: typeof ShieldAlert }> = {
   unverified: {
@@ -33,26 +34,58 @@ const STATUS_CONTENT: Record<VerificationStatus, { title: string; description: s
 
 export function IdentityVerificationPrompt() {
   const [open, setOpen] = useState(false)
+  const [secondsRemaining, setSecondsRemaining] = useState(VERIFICATION_COUNTDOWN_SECONDS)
+  const lockedPath = useRef<string | null>(null)
+  const countdownDeadline = useRef<number | null>(null)
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const isVerificationPage = pathname === '/settings/verification'
   const { data: profile, isError, isLoading } = useQuery({
     queryKey: ['own-profile'],
     queryFn: getOwnProfile,
     enabled: open,
     staleTime: 0,
     refetchOnMount: 'always',
+    refetchInterval: open ? 3_000 : false,
   })
+  const verified = profile?.documentVerification === 'verified'
 
   useEffect(() => {
-    if (isVerificationPage) {
-      setOpen(false)
-      return
+    const showPrompt = () => {
+      if (!lockedPath.current) {
+        lockedPath.current = pathname
+        countdownDeadline.current = Date.now() + VERIFICATION_COUNTDOWN_SECONDS * 1_000
+        setSecondsRemaining(VERIFICATION_COUNTDOWN_SECONDS)
+      }
+      setOpen(true)
     }
-    const showPrompt = () => setOpen(true)
     window.addEventListener(IDENTITY_VERIFICATION_REQUIRED_EVENT, showPrompt)
     return () => window.removeEventListener(IDENTITY_VERIFICATION_REQUIRED_EVENT, showPrompt)
-  }, [isVerificationPage])
+  }, [pathname])
+
+  useEffect(() => {
+    if (!open || verified) return
+    const pathToKeep = lockedPath.current
+    if (pathToKeep && pathname !== pathToKeep) navigate(pathToKeep, { replace: true })
+  }, [open, pathname, navigate, verified])
+
+  useEffect(() => {
+    if (!verified) return
+    setOpen(false)
+    lockedPath.current = null
+    countdownDeadline.current = null
+  }, [verified])
+
+  useEffect(() => {
+    const deadline = countdownDeadline.current
+    if (!open || verified || deadline === null) return
+
+    const updateCountdown = () => {
+      setSecondsRemaining(Math.max(0, Math.ceil((deadline - Date.now()) / 1_000)))
+    }
+    updateCountdown()
+    const interval = window.setInterval(updateCountdown, 1_000)
+    return () => window.clearInterval(interval)
+  }, [open, verified])
 
   const status = profile?.documentVerification ?? (isLoading || isError ? null : 'unverified')
   const content = status ? STATUS_CONTENT[status] : null
@@ -60,10 +93,10 @@ export function IdentityVerificationPrompt() {
 
   return (
     <Dialog
-      open={open && !isVerificationPage}
-      onClose={() => setOpen(false)}
+      open={open && !verified}
       title="Identity verification required"
       description="This feature is available after your identity has been approved."
+      dismissible={false}
     >
       <div className="flex items-start gap-3 rounded-2xl bg-primary-50 p-4">
         <StatusIcon className="mt-0.5 size-5 shrink-0 text-primary-700" aria-hidden="true" />
@@ -77,26 +110,13 @@ export function IdentityVerificationPrompt() {
         </div>
       </div>
 
-      {(status === 'unverified' || status === 'rejected') && (
-        <ol className="mt-4 list-decimal space-y-2 pl-5 text-sm text-ink-600">
-          <li>Open your Verification page.</li>
-          <li>Select NIN, BVN, or voter’s card and upload a clear photo where the details are readable.</li>
-          <li>Wait for the safety team to review it; the feature unlocks after approval.</li>
-        </ol>
-      )}
-
-      <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <Button variant="secondary" onClick={() => setOpen(false)}>
-          Not now
-        </Button>
-        <Button
-          onClick={() => {
-            setOpen(false)
-            navigate('/settings/verification')
-          }}
-        >
-          Go to verification
-        </Button>
+      <div className="mt-4 flex items-center gap-3 rounded-2xl border border-ink-100 p-4" role="status" aria-live="polite">
+        <Clock3 className="size-5 shrink-0 text-primary-700" aria-hidden="true" />
+        <p className="text-sm text-ink-700">
+          {secondsRemaining > 0
+            ? <>Please hold on while we check your verification. Estimated time remaining: <strong>{secondsRemaining} {secondsRemaining === 1 ? 'second' : 'seconds'}</strong>.</>
+            : 'Verification is taking longer than expected. Please keep this page open while we continue checking.'}
+        </p>
       </div>
     </Dialog>
   )
