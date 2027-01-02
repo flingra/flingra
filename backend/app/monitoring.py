@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from http.cookies import SimpleCookie
 from typing import Any
@@ -6,12 +7,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from app.audit import record_audit_event
 from app.config import Settings
 from app.database import get_engine
 from app.errors import ServiceUnavailable
+from app.middleware import trusted_client_address
 from app.security import hash_token
 
 logger = logging.getLogger("uvicorn.error")
@@ -31,6 +34,7 @@ class MonitoredActionAuditMiddleware:
             return
 
         status_code = 500
+        started_at = time.perf_counter()
 
         async def capture_status(message: ASGIMessage) -> None:
             nonlocal status_code
@@ -41,9 +45,16 @@ class MonitoredActionAuditMiddleware:
         try:
             await self.app(scope, receive, capture_status)
         finally:
-            await self._record_action(scope, receive, status_code)
+            duration_ms = round((time.perf_counter() - started_at) * 1000)
+            await run_in_threadpool(self._record_action, scope, receive, status_code, duration_ms)
 
-    async def _record_action(self, scope: dict[str, Any], receive: ASGIReceive, status_code: int) -> None:
+    def _record_action(
+        self,
+        scope: dict[str, Any],
+        receive: ASGIReceive,
+        status_code: int,
+        duration_ms: int,
+    ) -> None:
         if str(scope.get("path", "")).startswith("/admin/"):
             return
         headers = {
@@ -59,10 +70,10 @@ class MonitoredActionAuditMiddleware:
         try:
             engine = getattr(scope["app"].state, "monitoring_engine", None) or get_engine(self.settings)
             with Session(engine) as db:
-                account_id = db.execute(
+                session = db.execute(
                     text(
                         """
-                        SELECT s.account_id
+                        SELECT s.account_id, s.id AS session_id, s.device_label
                         FROM sessions s
                         JOIN monitored_accounts m ON m.account_id = s.account_id
                         WHERE s.session_token_hash = :token_hash
@@ -72,9 +83,10 @@ class MonitoredActionAuditMiddleware:
                         """
                     ),
                     {"token_hash": hash_token(morsel.value)},
-                ).scalar_one_or_none()
-                if account_id is None:
+                ).mappings().first()
+                if session is None:
                     return
+                account_id = str(session["account_id"])
                 route = scope.get("route")
                 route_template = getattr(route, "path", None) or scope.get("path", "/")
                 request = Request(scope, receive)
@@ -90,6 +102,14 @@ class MonitoredActionAuditMiddleware:
                         "method": scope.get("method", "UNKNOWN"),
                         "route": str(route_template)[:200],
                         "statusCode": status_code,
+                        "durationMs": duration_ms,
+                        "clientIp": trusted_client_address(
+                            scope,
+                            self.settings.trusted_proxy_cidrs,
+                        )[:64],
+                        "userAgent": headers.get("user-agent", "")[:255] or None,
+                        "sessionId": str(session["session_id"]),
+                        "deviceLabel": str(session["device_label"] or "Unknown device"),
                     },
                 )
                 db.commit()

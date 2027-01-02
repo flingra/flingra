@@ -141,12 +141,21 @@ export interface Post {
   id: string
   authorId: string
   photos: string[]
+  locked?: boolean
+  unlocked?: boolean
+  priceNaira?: number | null
+  photoCount?: number
   video?: string
   caption?: string
   createdAt: string
   visibility: 'public' | 'private'
   likeCount: number
   likedByMe: boolean
+}
+
+export interface PhotoPostPricing {
+  minPriceNaira: number
+  maxPriceNaira: number
 }
 
 export interface Status {
@@ -225,6 +234,7 @@ export type WalletTransactionType =
   | 'referral-bonus'
   | 'call-bonus'
   | 'payout'
+  | 'payout-fee'
   | 'payout-refund'
   | 'admin-adjustment'
   | 'meetup-payment-reserved'
@@ -234,6 +244,8 @@ export type WalletTransactionType =
   | 'meetup-payment-refunded'
   | 'video-unlock'
   | 'video-sale'
+  | 'photo-post-unlock'
+  | 'photo-post-sale'
   | 'vip-subscription'
   | 'coin-purchase'
   | 'call-credit-spend'
@@ -271,8 +283,8 @@ export interface PayoutRequest {
 /**
  * A payment a male member proposes toward meeting a female member in person.
  * Funds are reserved from the payer when proposed. Acceptance moves the reservation
- * into escrow; decline, cancellation, or expiry returns the reservation to the payer.
- * While held, either side can release it once the meetup happened, or the payer can ask for a refund.
+ * into Flingra-held funds; decline, cancellation, or expiry returns the reservation to the payer.
+ * Both participants confirm meetup completion before an admin releases the funds.
  * The server derives payer and recipient identity from the signed-in account.
  */
 export interface MeetupPayment {
@@ -286,6 +298,8 @@ export interface MeetupPayment {
   createdAt: string
   resolvedAt?: string
   expiresAt?: string | null
+  payerConfirmedAt?: string | null
+  recipientConfirmedAt?: string | null
   schedule?: MeetupSchedule | null
 }
 
@@ -354,6 +368,7 @@ export interface SafetyCheckIn {
   id: string
   message: string
   notifiedContacts: string[]
+  status: 'sending' | 'sent' | 'partially_sent' | 'failed'
   locationLink?: string
   createdAt: string
 }

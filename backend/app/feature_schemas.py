@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 ReportReason = Literal["fake-profile", "harassment", "inappropriate-content", "underage", "other"]
@@ -126,6 +126,56 @@ class MeetupPaymentResolutionRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class MeetupPaymentAdminReleaseRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class MeetupScheduleProposalRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    scheduled_at: datetime = Field(alias="scheduledAt")
+    venue: str = Field(min_length=3, max_length=240)
+    public_venue_confirmed: bool = Field(alias="publicVenueConfirmed")
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Provide the meetup time with a timezone.")
+        return value
+
+    @field_validator("venue")
+    @classmethod
+    def normalize_venue(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 3:
+            raise ValueError("Enter a public meeting place.")
+        if any(ord(character) < 32 or ord(character) == 127 for character in normalized):
+            raise ValueError("The meeting place cannot contain control characters.")
+        return normalized
+
+    @field_validator("public_venue_confirmed")
+    @classmethod
+    def require_public_venue_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Confirm that the meeting place is public.")
+        return value
+
+
+class MeetupArrivalCheckInRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    location_link: str | None = Field(default=None, alias="locationLink", max_length=2048)
+
+
+class MeetupScheduleResponse(BaseModel):
+    id: str
+    status: Literal["proposed", "confirmed"]
+    proposed_by_id: str = Field(serialization_alias="proposedById")
+    scheduled_at: datetime = Field(serialization_alias="scheduledAt")
+    venue: str
+
+
 class MeetupPaymentResponse(BaseModel):
     id: str
     from_id: str = Field(serialization_alias="fromId")
@@ -146,6 +196,13 @@ class MeetupPaymentResponse(BaseModel):
     created_at: datetime = Field(serialization_alias="createdAt")
     resolved_at: datetime | None = Field(default=None, serialization_alias="resolvedAt")
     expires_at: datetime | None = Field(default=None, serialization_alias="expiresAt")
+    payer_confirmed_at: datetime | None = Field(
+        default=None, serialization_alias="payerConfirmedAt"
+    )
+    recipient_confirmed_at: datetime | None = Field(
+        default=None, serialization_alias="recipientConfirmedAt"
+    )
+    schedule: MeetupScheduleResponse | None = None
 
 
 class LiveStreamStartRequest(BaseModel):
@@ -273,6 +330,26 @@ class PostCreateRequest(BaseModel):
     video: str | None = Field(default=None, max_length=2048)
     caption: str | None = Field(default=None, max_length=2000)
     visibility: Literal["public", "private"] = "public"
+    price_naira: int | None = Field(
+        default=None,
+        alias="priceNaira",
+        strict=True,
+        ge=1,
+        le=1_000_000,
+    )
+
+
+class PhotoPostPricingRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    min_price_naira: int = Field(alias="minPriceNaira", strict=True, ge=1, le=1_000_000)
+    max_price_naira: int = Field(alias="maxPriceNaira", strict=True, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "PhotoPostPricingRequest":
+        if self.max_price_naira < self.min_price_naira:
+            raise ValueError("Maximum photo-post price must be at least the minimum.")
+        return self
 
 
 class PostVisibilityUpdateRequest(BaseModel):
@@ -291,6 +368,10 @@ class PostResponse(BaseModel):
     visibility: Literal["public", "private"] = "public"
     like_count: int = Field(default=0, serialization_alias="likeCount")
     liked_by_me: bool = Field(default=False, serialization_alias="likedByMe")
+    locked: bool = False
+    unlocked: bool = True
+    price_naira: int | None = Field(default=None, serialization_alias="priceNaira")
+    photo_count: int = Field(default=0, serialization_alias="photoCount")
 
 
 class PostListResponse(BaseModel):
@@ -391,7 +472,7 @@ class WalletTransactionResponse(BaseModel):
     id: str
     reference: str | None = None
     type: str
-    amount_naira: int = Field(serialization_alias="amountNaira")
+    amount_naira: float = Field(serialization_alias="amountNaira")
     description: str
     status: Literal["completed", "pending", "needs_review"]
     created_at: datetime = Field(serialization_alias="createdAt")

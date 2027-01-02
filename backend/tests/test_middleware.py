@@ -1,4 +1,6 @@
+import asyncio
 from collections import defaultdict
+from threading import get_ident
 
 from fastapi.testclient import TestClient
 from starlette.requests import Request
@@ -7,6 +9,7 @@ from app.config import Settings
 from app.errors import ApiException
 from app.main import create_app
 from app.middleware import _trusted_client_address
+from app.monitoring import MonitoredActionAuditMiddleware
 from app.routes.admin import _check_admin_origin
 
 
@@ -23,6 +26,44 @@ class FakeRedis:
 
     async def aclose(self) -> None:
         return None
+
+
+def test_monitored_action_audit_runs_database_work_off_event_loop(monkeypatch) -> None:
+    event_loop_thread: list[int] = []
+    audit_thread: list[int] = []
+
+    async def app(scope, _receive, send) -> None:
+        event_loop_thread.append(get_ident())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    middleware = MonitoredActionAuditMiddleware(
+        app,
+        Settings(_env_file=None, database_url="sqlite://"),
+    )
+    monkeypatch.setattr(
+        middleware,
+        "_record_action",
+        lambda *_args: audit_thread.append(get_ident()),
+    )
+
+    async def invoke() -> None:
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_message) -> None:
+            return None
+
+        await middleware(
+            {"type": "http", "method": "GET", "path": "/"},
+            receive,
+            send,
+        )
+
+    asyncio.run(invoke())
+
+    assert audit_thread
+    assert audit_thread[0] != event_loop_thread[0]
 
 
 def test_sensitive_routes_are_rate_limited_before_body_validation(monkeypatch) -> None:
@@ -91,6 +132,37 @@ def test_direct_upload_finalization_is_rate_limited(monkeypatch) -> None:
     assert response.status_code == 429
     assert response.json()["error"]["code"] == "RATE_LIMITED"
     assert seen_keys and "/media/direct-uploads/{media_id}/complete" in seen_keys[0]
+
+
+def test_meetup_arrival_check_ins_keep_safety_rate_limit(monkeypatch) -> None:
+    redis_client = FakeRedis()
+    seen_keys: list[str] = []
+
+    async def deny_rate_limit(
+        _script: str,
+        _key_count: int,
+        key: str,
+        _limit: int,
+        _window: int,
+    ) -> int:
+        seen_keys.append(key)
+        return 0
+
+    redis_client.eval = deny_rate_limit
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis_client)
+    application = create_app(
+        Settings(
+            database_url="sqlite://",
+            rate_limit_redis_url="redis://localhost",
+        )
+    )
+
+    with TestClient(application) as client:
+        response = client.post(f"/chat/meetup-payments/{'a' * 32}/arrival-check-ins")
+
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "RATE_LIMITED"
+    assert seen_keys and "/chat/meetup-payments/{payment_id}/arrival-check-ins" in seen_keys[0]
 
 
 def test_sensitive_routes_fail_closed_without_redis() -> None:

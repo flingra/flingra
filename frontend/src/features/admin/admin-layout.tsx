@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowLeftRight, BadgePercent, ChevronRight, ClipboardCheck, Coins, CreditCard, Eye, FileText, Gift, HeartHandshake,
-  History, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Newspaper, Radio, ScrollText,
+  History, Image, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Newspaper, Radio, ScrollText,
   ShieldAlert, ShieldCheck, UserRound, Users, Wallet, X, type LucideIcon,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -33,7 +33,7 @@ const NAV: NavGroup[] = [
       { to: '/admin/safety-reports', label: 'Safety reports', icon: FileText, roles: SAFETY, permission: 'safety_reports' },
       { to: '/admin/content', label: 'Content', icon: Newspaper, roles: SAFETY, permission: 'content_moderation' },
       { to: '/admin/live-streams', label: 'Live streams', icon: Radio, roles: SAFETY, permission: 'live_stream_moderation' },
-      { to: '/admin/meetup-disputes', label: 'Meetup disputes', icon: HeartHandshake, roles: SUPER, permission: 'meetup_disputes' },
+      { to: '/admin/meetup-disputes', label: 'Meetup escrow & disputes', icon: HeartHandshake, roles: SUPER, permission: 'meetup_disputes' },
     ],
   },
   {
@@ -54,6 +54,7 @@ const NAV: NavGroup[] = [
       { to: '/admin/wallet-adjustments', label: 'Wallet adjustments', icon: ArrowLeftRight, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/coin-pricing', label: 'Coin pricing', icon: Coins, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/payout-deductions', label: 'Payout deductions', icon: BadgePercent, roles: SUPER, permission: 'finance_manage' },
+      { to: '/admin/photo-pricing', label: 'Photo-post pricing', icon: Image, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/subscriptions', label: 'Subscriptions', icon: CreditCard, roles: SUPER, permission: 'subscriptions' },
       { to: '/admin/gifts', label: 'Gift catalog', icon: Gift, roles: SUPER, permission: 'gift_catalog' },
     ],

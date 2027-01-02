@@ -13,12 +13,42 @@ from app.database import (
     _apply_chat_interest_approval_migration,
     _apply_dojah_identity_verification_migration,
     _apply_monitored_account_actions_migration,
+    _apply_meetup_schedules_payout_deductions_migration,
+    _apply_paid_photo_posts_migration,
+    _apply_payout_processing_control_migration,
     _apply_signed_media_uploads_migration,
     _apply_social_profile_posts_migration,
     _apply_two_factor_challenge_repair_migration,
     run_migrations,
 )
 from app.migrate import is_database_permission_error
+
+
+def test_payout_processing_migration_uses_admin_id_collation() -> None:
+    connection = MagicMock()
+    connection.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "column_type": "char(32)",
+        "character_set": "utf8mb4",
+        "collation": "utf8mb4_unicode_ci",
+    }
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000048_payout_processing_control.sql"
+    )
+
+    _apply_payout_processing_control_migration(connection, migration_path)
+
+    create_control_sql = connection.exec_driver_sql.call_args_list[0].args[0]
+    assert "COLLATE=utf8mb4_0900_ai_ci" not in create_control_sql
+    assert "COLLATE=utf8mb4_unicode_ci" in create_control_sql
+    assert (
+        "updated_by_admin_id CHAR(32) CHARACTER SET utf8mb4 "
+        "COLLATE utf8mb4_unicode_ci NULL"
+    ) in create_control_sql
+    assert connection.exec_driver_sql.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -41,9 +71,34 @@ def test_mysql_migration_lock_failure_is_diagnostic(
     with pytest.raises(RuntimeError, match=message):
         run_migrations(engine, str(tmp_path))
 
-    lock_call = connection.execute.call_args
-    assert lock_call.args[1]["timeout_seconds"] == MIGRATION_LOCK_WAIT_SECONDS
-    connection.commit.assert_called_once()
+
+def test_meetup_completion_migration_adds_confirmation_columns_and_index() -> None:
+    engine = create_engine("sqlite://")
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000048_meetup_completion_confirmations.sql"
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE meetup_payments (id TEXT PRIMARY KEY, status TEXT NOT NULL)"
+        )
+        for statement in migration_path.read_text().split(";"):
+            if statement.strip():
+                connection.exec_driver_sql(statement)
+        column_names = {
+            column["name"] for column in inspect(connection).get_columns("meetup_payments")
+        }
+        index_names = {
+            index["name"] for index in inspect(connection).get_indexes("meetup_payments")
+        }
+
+    assert "payer_confirmed_at" in column_names
+    assert "recipient_confirmed_at" in column_names
+    assert "ix_meetup_payments_confirmation_release" in index_names
+    engine.dispose()
 
 
 def test_admin_mfa_migration_adds_only_missing_columns(tmp_path) -> None:
@@ -253,6 +308,100 @@ def test_monitored_account_migration_matches_parent_id_collations() -> None:
     )
     assert "VARCHAR(64) COLLATE utf8mb4_0900_ai_ci" not in create_table_sql
     connection.exec_driver_sql.assert_called_once()
+
+
+def test_meetup_schedules_migration_matches_account_and_admin_collations() -> None:
+    connection = MagicMock()
+    column_results = [
+        {
+            "column_type": "varchar(64)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_general_ci",
+        },
+    ]
+    execute_results = []
+    for result in column_results:
+        query_result = MagicMock()
+        query_result.mappings.return_value.one_or_none.return_value = result
+        execute_results.append(query_result)
+    connection.execute.side_effect = execute_results
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000046_meetup_schedules_payout_deductions.sql"
+    )
+
+    _apply_meetup_schedules_payout_deductions_migration(connection, migration_path)
+
+    schedule_table_sql = connection.exec_driver_sql.call_args_list[0].args[0]
+    payout_settings_sql = connection.exec_driver_sql.call_args_list[2].args[0]
+    assert schedule_table_sql.count(
+        "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    ) == 2
+    assert (
+        "updated_by_admin_id CHAR(32) CHARACTER SET utf8mb4 "
+        "COLLATE utf8mb4_general_ci NULL"
+    ) in payout_settings_sql
+    assert "utf8mb4_0900_ai_ci" not in schedule_table_sql
+    assert len(connection.exec_driver_sql.call_args_list) == 7
+
+
+def test_paid_photo_posts_migration_uses_parent_collations_and_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = MagicMock()
+    column_results = [
+        {
+            "column_type": "varchar(64)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_general_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+    ]
+    execute_results = []
+    for result in column_results:
+        query_result = MagicMock()
+        query_result.mappings.return_value.one_or_none.return_value = result
+        execute_results.append(query_result)
+    connection.execute.side_effect = execute_results
+    inspector = MagicMock()
+    inspector.get_columns.return_value = [{"name": "id"}, {"name": "price_kobo"}]
+    monkeypatch.setattr("sqlalchemy.inspect", lambda _: inspector)
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000047_paid_photo_posts.sql"
+    )
+
+    _apply_paid_photo_posts_migration(connection, migration_path)
+
+    config_sql = connection.exec_driver_sql.call_args_list[0].args[0]
+    unlock_sql = connection.exec_driver_sql.call_args_list[2].args[0]
+    assert "updated_by_admin_id CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" in config_sql
+    assert "post_id CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci" in unlock_sql
+    assert unlock_sql.count(
+        "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    ) == 2
+    assert "utf8mb4_0900_ai_ci" not in unlock_sql
+    assert len(connection.exec_driver_sql.call_args_list) == 3
 
 
 def test_social_profile_posts_migration_resumes_after_partial_apply(

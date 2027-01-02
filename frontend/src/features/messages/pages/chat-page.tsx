@@ -16,14 +16,15 @@ import { getOwnProfile, getProfile } from '@/lib/api/profiles'
 import {
   acceptMeetupPayment,
   acceptMeetupSchedule,
+  cancelMeetupSchedule,
   cancelMeetupPayment,
   declineMeetupPayment,
   listMeetupPayments,
   proposeMeetupSchedule,
 } from '@/lib/api/wallet'
-import { getCurrentLocationLink, listEmergencyContacts, notifyEmergencyContacts } from '@/lib/api/safety'
+import { getCurrentLocationLink, listEmergencyContacts, notifyMeetupArrival } from '@/lib/api/safety'
 import { useSessionStore } from '@/lib/stores/session-store'
-import { ApiError, type DirectMessage } from '@/lib/api/types'
+import { ApiError, type DirectMessage, type MeetupPayment } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
 import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
 import { Textarea } from '@/components/ui/textarea'
@@ -65,8 +66,11 @@ export function ChatPage() {
   const [scheduleFormPaymentId, setScheduleFormPaymentId] = useState<string | null>(null)
   const [scheduleDateTime, setScheduleDateTime] = useState(defaultMeetupDateTime)
   const [scheduleVenue, setScheduleVenue] = useState('')
+  const [publicVenueConfirmed, setPublicVenueConfirmed] = useState(false)
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [acceptingScheduleId, setAcceptingScheduleId] = useState<string | null>(null)
+  const acceptingScheduleRef = useRef(false)
+  const [cancellingScheduleId, setCancellingScheduleId] = useState<string | null>(null)
   const [checkingInPaymentId, setCheckingInPaymentId] = useState<string | null>(null)
   const [checkedInPaymentIds, setCheckedInPaymentIds] = useState<Set<string>>(() => new Set())
   const [responding, setResponding] = useState<{
@@ -284,9 +288,10 @@ export function ChatPage() {
 
     setSavingSchedule(true)
     try {
-      await proposeMeetupSchedule(paymentId, date.toISOString(), scheduleVenue.trim())
+      await proposeMeetupSchedule(paymentId, date.toISOString(), scheduleVenue.trim(), publicVenueConfirmed)
       setScheduleFormPaymentId(null)
       setScheduleVenue('')
+      setPublicVenueConfirmed(false)
       await refreshPayments()
       showToast({ title: 'Time and place proposed', description: 'The other person must agree before it is confirmed.', variant: 'success' })
     } catch (error) {
@@ -301,10 +306,14 @@ export function ChatPage() {
   }
 
   async function handleAcceptSchedule(paymentId: string, scheduleId: string) {
+    if (acceptingScheduleRef.current) return
+    acceptingScheduleRef.current = true
     setAcceptingScheduleId(scheduleId)
     try {
-      await acceptMeetupSchedule(paymentId, scheduleId)
-      await refreshPayments()
+      const acceptedPayment = await acceptMeetupSchedule(paymentId, scheduleId)
+      queryClient.setQueryData<MeetupPayment[]>(['meetup-payments'], (current) =>
+        current?.map((payment) => payment.id === acceptedPayment.id ? acceptedPayment : payment),
+      )
       showToast({ title: 'Meetup time confirmed', variant: 'success' })
     } catch (error) {
       showToast({
@@ -313,7 +322,25 @@ export function ChatPage() {
         variant: 'error',
       })
     } finally {
+      acceptingScheduleRef.current = false
       setAcceptingScheduleId(null)
+    }
+  }
+
+  async function handleCancelSchedule(paymentId: string, scheduleId: string) {
+    setCancellingScheduleId(scheduleId)
+    try {
+      await cancelMeetupSchedule(paymentId, scheduleId)
+      await refreshPayments()
+      showToast({ title: 'Meetup time cancelled', description: 'You can propose another public time and place.', variant: 'info' })
+    } catch (error) {
+      showToast({
+        title: 'Could not cancel this time',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setCancellingScheduleId(null)
     }
   }
 
@@ -322,17 +349,18 @@ export function ChatPage() {
     setCheckingInPaymentId(payment.id)
     try {
       const locationLink = await getCurrentLocationLink()
-      await notifyEmergencyContacts(
-        `I have arrived for my meetup with ${payment.fromName} at ${payment.schedule.venue}.`,
-        locationLink ?? undefined,
-      )
+      const checkIn = await notifyMeetupArrival(payment.id, locationLink ?? undefined)
       setCheckedInPaymentIds((current) => new Set(current).add(payment.id))
       showToast({
-        title: 'Emergency contacts notified',
-        description: locationLink
-          ? 'The agreed venue and your current location were shared.'
-          : 'The agreed venue was shared. Your current location was unavailable.',
-        variant: 'success',
+        title: checkIn.status === 'partially_sent'
+          ? 'Some emergency contacts were notified'
+          : 'Emergency contacts notified',
+        description: checkIn.status === 'partially_sent'
+          ? 'Some deliveries failed. This check-in will not be sent again to avoid duplicate alerts.'
+          : locationLink
+            ? 'The agreed venue and your current location were shared.'
+            : 'The agreed venue was shared. Your current location was unavailable.',
+        variant: checkIn.status === 'partially_sent' ? 'info' : 'success',
       })
     } catch (error) {
       showToast({
@@ -453,7 +481,7 @@ export function ChatPage() {
               type="button"
               onClick={() => navigate('/messages')}
               aria-label="Back to messages"
-              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-600 transition-colors hover:bg-ink-100 lg:hidden"
+              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-600 transition-colors hover:bg-ink-100"
             >
               <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
@@ -536,6 +564,16 @@ export function ChatPage() {
                               ) : (
                                 <p className="mt-2 text-xs font-medium text-success">Both of you agreed to this meetup.</p>
                               )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="mt-3"
+                                loading={cancellingScheduleId === payment.schedule.id}
+                                disabled={cancellingScheduleId !== null || acceptingScheduleId !== null || savingSchedule}
+                                onClick={() => handleCancelSchedule(payment.id, payment.schedule!.id)}
+                              >
+                                Cancel this time
+                              </Button>
                             </div>
                           )}
                           {scheduleFormPaymentId === payment.id ? (
@@ -562,11 +600,20 @@ export function ChatPage() {
                                   placeholder="e.g. A café in Victoria Island"
                                 />
                               </Field>
+                              <label className="flex items-start gap-2 text-xs leading-relaxed text-ink-600">
+                                <input
+                                  type="checkbox"
+                                  checked={publicVenueConfirmed}
+                                  onChange={(event) => setPublicVenueConfirmed(event.target.checked)}
+                                  className="mt-0.5 size-4 shrink-0 accent-primary-600"
+                                />
+                                I confirm this is a public meeting place, not a private residence.
+                              </label>
                               <div className="flex gap-2">
                                 <Button
                                   size="sm"
                                   loading={savingSchedule}
-                                  disabled={!scheduleVenue.trim() || acceptingScheduleId !== null}
+                                  disabled={!scheduleVenue.trim() || !publicVenueConfirmed || acceptingScheduleId !== null}
                                   onClick={() => void handleProposeSchedule(payment.id)}
                                 >
                                   Propose time
@@ -575,7 +622,10 @@ export function ChatPage() {
                                   size="sm"
                                   variant="outline"
                                   disabled={savingSchedule}
-                                  onClick={() => setScheduleFormPaymentId(null)}
+                                  onClick={() => {
+                                    setScheduleFormPaymentId(null)
+                                    setPublicVenueConfirmed(false)
+                                  }}
                                 >
                                   Cancel
                                 </Button>
@@ -590,6 +640,7 @@ export function ChatPage() {
                               onClick={() => {
                                 setScheduleDateTime(defaultMeetupDateTime())
                                 setScheduleVenue('')
+                                setPublicVenueConfirmed(false)
                                 setScheduleFormPaymentId(payment.id)
                               }}
                             >
@@ -812,10 +863,31 @@ export function ChatPage() {
           </div>
 
           <div className="shrink-0 border-t border-ink-100 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 lg:px-8">
-            <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-[11px] leading-4 text-ink-400">
-              <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
-              Keep it comfortable. Avoid sharing personal contact details.
-            </p>
+            {canProposePayment ? (
+              <div className="mx-auto mb-2 max-w-3xl">
+                <div
+                  id="meetup-payment-hint"
+                  role="note"
+                  className="relative ml-12 w-64 max-w-[calc(100vw-6rem)] rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-5 text-ink-700 shadow-soft"
+                >
+                  Propose a meetup payment here. Accepted funds stay in Flingra until you both confirm; an admin releases them.
+                  <span
+                    className="absolute -bottom-1 left-4 size-2 rotate-45 border-b border-r border-amber-200 bg-amber-50"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ) : ownProfile?.gender === 'woman' ? (
+              <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-sm leading-5 text-ink-600">
+                <LockKeyhole className="size-4 shrink-0 text-primary-600" aria-hidden="true" />
+                For your safety, keep meetup payments in Flingra. Off-app payments aren’t held in escrow or covered by in-app dispute review.
+              </p>
+            ) : (
+              <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-[11px] leading-4 text-ink-400">
+                <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
+                Keep it comfortable. Avoid sharing personal contact details.
+              </p>
+            )}
             <form onSubmit={handleSubmit} className="mx-auto flex max-w-3xl items-center gap-2">
           <input
             ref={fileInputRef}
@@ -838,6 +910,7 @@ export function ChatPage() {
                     type="button"
                     onClick={() => setPaymentDialogOpen(true)}
                     aria-label="Propose a meetup payment"
+                    aria-describedby="meetup-payment-hint"
                     className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-amber-700 transition-colors hover:bg-amber-100"
                   >
                     <HeartHandshake className="size-4" aria-hidden="true" />

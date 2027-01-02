@@ -271,6 +271,12 @@ def _apply_migrations(connection: Connection, files: list[Path]) -> list[str]:
                 _apply_monitored_account_actions_migration(connection, path)
             elif path.name == "000045_social_profile_posts.sql":
                 _apply_social_profile_posts_migration(connection, path)
+            elif path.name == "000046_meetup_schedules_payout_deductions.sql":
+                _apply_meetup_schedules_payout_deductions_migration(connection, path)
+            elif path.name == "000047_paid_photo_posts.sql":
+                _apply_paid_photo_posts_migration(connection, path)
+            elif path.name == "000048_payout_processing_control.sql":
+                _apply_payout_processing_control_migration(connection, path)
             else:
                 statements = [
                     statement.strip()
@@ -493,6 +499,149 @@ def _apply_social_profile_posts_migration(
         elif normalized_statement.startswith("CREATE TABLE POST_LIKES"):
             if post_likes_exists:
                 continue
+        connection.exec_driver_sql(statement)
+
+
+def _apply_meetup_schedules_payout_deductions_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000046",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    admin_character_set, admin_collation = _get_column_character_set_and_collation(
+        connection,
+        "000046",
+        table_name="admin_users",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql, account_replacements = re.subn(
+        r"VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"VARCHAR(64) CHARACTER SET {account_character_set} COLLATE {account_collation}",
+        migration_path.read_text(),
+        flags=re.IGNORECASE,
+    )
+    migration_sql, admin_replacements = re.subn(
+        r"updated_by_admin_id\s+CHAR\(32\)\s+NULL",
+        f"updated_by_admin_id CHAR(32) CHARACTER SET {admin_character_set} "
+        f"COLLATE {admin_collation} NULL",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 2 or admin_replacements != 1:
+        raise RuntimeError(
+            "Migration 000046 expected two account IDs and one admin ID collation definition."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        connection.exec_driver_sql(statement)
+
+
+def _apply_paid_photo_posts_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    from sqlalchemy import inspect
+
+    account_character_set, account_collation = _get_column_character_set_and_collation(
+        connection,
+        "000047",
+        table_name="accounts",
+        column_name="id",
+        expected_column_type="varchar(64)",
+    )
+    post_character_set, post_collation = _get_column_character_set_and_collation(
+        connection,
+        "000047",
+        table_name="member_posts",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+    admin_character_set, admin_collation = _get_column_character_set_and_collation(
+        connection,
+        "000047",
+        table_name="admin_users",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, account_replacements = re.subn(
+        r"(buyer_id|creator_id)\s+VARCHAR\(64\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        lambda match: (
+            f"{match.group(1)} VARCHAR(64) CHARACTER SET "
+            f"{account_character_set} COLLATE {account_collation}"
+        ),
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, post_replacements = re.subn(
+        r"post_id\s+CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"post_id CHAR(32) CHARACTER SET {post_character_set} COLLATE {post_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, admin_replacements = re.subn(
+        r"updated_by_admin_id\s+CHAR\(32\)\s+COLLATE\s+utf8mb4_0900_ai_ci",
+        f"updated_by_admin_id CHAR(32) CHARACTER SET {admin_character_set} "
+        f"COLLATE {admin_collation}",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    if account_replacements != 2 or post_replacements != 1 or admin_replacements != 1:
+        raise RuntimeError(
+            "Migration 000047 expected two account IDs, one post ID, and one admin ID collation definition."
+        )
+
+    member_post_columns = {
+        column["name"] for column in inspect(connection).get_columns("member_posts")
+    }
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
+        if statement.lstrip().upper().startswith("ALTER TABLE MEMBER_POSTS"):
+            if "price_kobo" in member_post_columns:
+                continue
+        connection.exec_driver_sql(statement)
+
+
+def _apply_payout_processing_control_migration(
+    connection: Connection, migration_path: Path
+) -> None:
+    admin_character_set, admin_collation = _get_column_character_set_and_collation(
+        connection,
+        "000048",
+        table_name="admin_users",
+        column_name="id",
+        expected_column_type="char(32)",
+    )
+
+    migration_sql = migration_path.read_text()
+    migration_sql, admin_replacements = re.subn(
+        r"updated_by_admin_id\s+CHAR\(32\)\s+NULL",
+        f"updated_by_admin_id CHAR(32) CHARACTER SET {admin_character_set} "
+        f"COLLATE {admin_collation} NULL",
+        migration_sql,
+        flags=re.IGNORECASE,
+    )
+    migration_sql, table_replacements = re.subn(
+        r"DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+        f"DEFAULT CHARSET={admin_character_set} COLLATE={admin_collation}",
+        migration_sql,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    if admin_replacements != 1 or table_replacements != 1:
+        raise RuntimeError(
+            "Migration 000048 expected one admin ID and one payout control table collation definition."
+        )
+
+    statements = [statement.strip() for statement in migration_sql.split(";") if statement.strip()]
+    for statement in statements:
         connection.exec_driver_sql(statement)
 
 

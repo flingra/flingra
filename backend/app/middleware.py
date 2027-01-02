@@ -133,6 +133,13 @@ def _trusted_client_address(
     return direct_address
 
 
+def trusted_client_address(
+    scope: dict[str, Any],
+    trusted_proxy_cidrs: list[str],
+) -> str:
+    return _trusted_client_address(scope, trusted_proxy_cidrs)
+
+
 class RequestTooLarge(Exception):
     pass
 
@@ -285,6 +292,14 @@ class RedisRateLimitMiddleware:
             elif route[0] == "PATCH" and len(route[1].split("/")) == 5:
                 limits = (60, 60 * 60)
                 route_key = "/live-streams/{stream_id}/join-requests/{request_id}"
+        if (
+            limits is None
+            and route[0] == "POST"
+            and route[1].startswith("/chat/meetup-payments/")
+            and route[1].endswith("/arrival-check-ins")
+        ):
+            limits = (5, 60 * 60)
+            route_key = "/chat/meetup-payments/{payment_id}/arrival-check-ins"
         if limits is None and route[0] == "POST" and route[1].startswith("/chat/meetup-payments/"):
             limits = (20, 60 * 60)
             route_key = "/chat/meetup-payments/{payment_id}"
@@ -301,7 +316,7 @@ class RedisRateLimitMiddleware:
             return
 
         limit, window_seconds = limits
-        remote_address = _trusted_client_address(
+        remote_address = trusted_client_address(
             scope,
             settings.trusted_proxy_cidrs,
         )

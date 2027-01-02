@@ -1,4 +1,5 @@
 import { ApiError } from './types'
+import type { PhotoPostPricing } from './types'
 import { API_BASE_URL, fetchWithNetworkRetry, pollingApiUrl } from './client'
 
 let csrfToken: string | null = null
@@ -64,6 +65,22 @@ export interface MeetupDisputeItem {
   openedBy: string
   createdAt: string
   updatedAt: string
+  payerConfirmedAt: string | null
+  recipientConfirmedAt: string | null
+  scheduledAt: string | null
+  venue: string | null
+}
+
+export interface MeetupEscrowReleaseItem {
+  id: string
+  payerName: string
+  recipientName: string
+  amountNaira: number
+  createdAt: string
+  payerConfirmedAt: string
+  recipientConfirmedAt: string
+  scheduledAt: string
+  venue: string
 }
 
 export type PayoutDeductionId = 'vat' | 'transfer_fee' | 'app_fee' | 'other'
@@ -196,6 +213,14 @@ export interface AdminPayout {
   updatedAt: string
 }
 
+export interface AdminPayoutProcessingControl {
+  enabled: boolean
+  reason: string | null
+  updatedByAdminId: string | null
+  updatedAt: string
+  deferredWebhookCount: number
+}
+
 export interface AdminWalletTopUpIssue {
   reference: string
   accountId: string
@@ -209,6 +234,52 @@ export interface AdminWalletTopUpIssue {
   providerCurrency: string | null
   providerReference: string | null
   createdAt: string
+}
+
+export interface AdminWalletTopUpAudit {
+  payment: {
+    id: string
+    reference: string
+    accountId: string
+    email: string | null
+    displayName: string | null
+    amountKobo: number
+    currency: string
+    status: string
+    createdAt: string
+    updatedAt: string
+    settledAt: string | null
+    verificationDetails: Record<string, unknown> | null
+  }
+  currentBalanceKobo: number
+  ledgerEntries: Array<{
+    id: string
+    amountKobo: number
+    description: string
+    status: string
+    createdAt: string
+    matchType: 'intent_id' | 'legacy_amount_and_time_candidate'
+  }>
+  events: Array<{
+    id: string
+    eventType: string
+    actorType: string
+    actorId: string | null
+    actorEmail: string | null
+    outcome: string
+    requestId: string
+    metadata: Record<string, unknown>
+    createdAt: string
+  }>
+  sessions: Array<{
+    id: string
+    deviceLabel: string
+    createdAt: string
+    lastActiveAt: string | null
+    expiresAt: string
+    revokedAt: string | null
+    linkedToPaymentEvent: boolean
+  }>
 }
 
 export interface AdminAuditEvent {
@@ -244,8 +315,34 @@ export interface AdminMonitoredAccount {
   reason: string
   setByAdminId: string
   startedAt: string
-  lastAction: { method?: string; route?: string; statusCode?: number } | null
+  lastAction: {
+    method?: string
+    route?: string
+    statusCode?: number
+    durationMs?: number
+    clientIp?: string
+    userAgent?: string | null
+    sessionId?: string
+    deviceLabel?: string
+  } | null
   lastActionAt: string | null
+}
+
+export interface AdminMonitoredAction {
+  id: string
+  outcome: string
+  requestId: string
+  createdAt: string
+  metadata: {
+    method?: string
+    route?: string
+    statusCode?: number
+    durationMs?: number
+    clientIp?: string
+    userAgent?: string | null
+    sessionId?: string
+    deviceLabel?: string
+  }
 }
 
 export interface AdminSignupDay {
@@ -304,6 +401,20 @@ export async function savePayoutDeductionSettings(
   })
 }
 
+export async function getAdminPhotoPostPricing(): Promise<PhotoPostPricing> {
+  return adminRequest<PhotoPostPricing>('/admin/photo-post-pricing')
+}
+
+export async function saveAdminPhotoPostPricing(
+  pricing: PhotoPostPricing,
+): Promise<PhotoPostPricing> {
+  return adminRequest<PhotoPostPricing>('/admin/photo-post-pricing', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pricing),
+  })
+}
+
 export function adminMediaUrl(path: string): string {
   if (!API_BASE_URL) throw new ApiError('API_NOT_CONFIGURED', 'The frontend API URL is not configured.')
   return `${API_BASE_URL}${path}`
@@ -356,6 +467,16 @@ export const adminApi = {
     const response = await adminRequest<{ items: MeetupDisputeItem[] }>('/admin/meetup-payments/disputes')
     return response.items
   },
+  meetupPaymentsReadyForRelease: async () => {
+    const response = await adminRequest<{ items: MeetupEscrowReleaseItem[] }>('/admin/meetup-payments/ready-for-release')
+    return response.items
+  },
+  releaseConfirmedMeetup: (id: string, reason: string) =>
+    adminRequest(`/admin/meetup-payments/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }),
   resolveMeetupDispute: (id: string, resolution: 'release' | 'refund', reason: string) =>
     adminRequest(`/admin/meetup-payments/${id}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resolution, reason }) }),
   users: (search = '') => adminRequest<{ items: AdminUser[]; nextOffset: number | null }>(`/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),
@@ -372,6 +493,10 @@ export const adminApi = {
     ),
   monitoredAccounts: () =>
     adminRequest<{ items: AdminMonitoredAccount[] }>('/admin/monitored-accounts'),
+  monitoredAccountActions: (accountId: string, offset = 0) =>
+    adminRequest<{ accountId: string; items: AdminMonitoredAction[]; nextOffset: number | null }>(
+      `/admin/monitored-accounts/${encodeURIComponent(accountId)}/actions?offset=${offset}`,
+    ),
   setAccountMonitoring: (accountId: string, enabled: boolean, reason: string) =>
     adminRequest<{ accountId: string; enabled: boolean; reason: string }>(
       `/admin/users/${encodeURIComponent(accountId)}/monitoring`,
@@ -403,8 +528,20 @@ export const adminApi = {
     adminRequest(`/admin/privacy/requests/${requestId}/retry`, { method: 'POST' }),
   payouts: (status = '') =>
     adminRequest<{ items: AdminPayout[]; nextOffset: number | null }>(`/admin/payouts${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  payoutProcessing: () =>
+    adminRequest<AdminPayoutProcessingControl>('/admin/payouts/processing'),
+  setPayoutProcessing: (enabled: boolean, reason: string) =>
+    adminRequest<AdminPayoutProcessingControl>('/admin/payouts/processing', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, reason }),
+    }),
   walletTopUpIssues: () =>
     adminRequest<{ items: AdminWalletTopUpIssue[]; nextOffset: number | null }>('/admin/wallet-top-up-issues'),
+  walletTopUpAudit: (reference: string) =>
+    adminRequest<AdminWalletTopUpAudit>(
+      `/admin/wallet-top-up-issues/${encodeURIComponent(reference)}/audit`,
+    ),
   reconcileWalletTopUp: (reference: string, reason: string) =>
     adminRequest<{ accountId: string; balanceKobo: number; status: string }>(
       `/admin/wallet-top-up-issues/${encodeURIComponent(reference)}/reconcile`,

@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Coins, Gift, Share2, Wallet as WalletIcon, Landmark, HeartHandshake, RefreshCw } from 'lucide-react'
+import { ChevronRight, Coins, Gift, PhoneCall, Share2, Wallet as WalletIcon, Landmark, HeartHandshake, RefreshCw } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -16,7 +16,7 @@ import { getOwnProfile } from '@/lib/api/profiles'
 import {
   acceptMeetupPayment,
   cancelMeetupPayment,
-  confirmMeetupPayment,
+  confirmMeetupCompletion,
   declineMeetupPayment,
   disputeMeetupPayment,
   fundWallet,
@@ -26,7 +26,7 @@ import {
   verifyWalletTopUp,
 } from '@/lib/api/wallet'
 import { getCallCreditBalance } from '@/lib/api/calls'
-import { ApiError, type WalletTransactionType } from '@/lib/api/types'
+import { ApiError, type MeetupPayment, type WalletTransactionType } from '@/lib/api/types'
 import { useSessionStore } from '@/lib/stores/session-store'
 
 const QUICK_AMOUNTS = [500, 1000, 5000, 10000]
@@ -39,6 +39,7 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
   'referral-bonus': 'Referral bonus',
   'call-bonus': 'Call bonus',
   payout: 'Payout',
+  'payout-fee': 'Payout charges',
   'payout-refund': 'Payout refund',
   'admin-adjustment': 'Account adjustment',
   'meetup-payment-reserved': 'Meetup payment reserved',
@@ -48,6 +49,8 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
   'meetup-payment-refunded': 'Meetup payment refunded',
   'video-unlock': 'Video unlocked',
   'video-sale': 'Video unlock earnings',
+  'photo-post-unlock': 'Photo post unlocked',
+  'photo-post-sale': 'Photo post earnings',
   'vip-subscription': 'VIP subscription',
   'coin-purchase': 'Call credit coins bought',
   'call-credit-spend': 'Call credit coins spent',
@@ -55,9 +58,10 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
 
 const LINKS = [
   { to: '/gifts/shop', icon: Gift, label: 'Gift shop', description: 'Buy gifts and view your collection' },
-  { to: '/gifts/redeem', icon: WalletIcon, label: 'Redeem gifts', description: 'Trade received gifts for cash' },
+  { to: '/gifts/redeem', icon: WalletIcon, label: 'Redeem gifts', description: 'Trade received gifts for cash', womenOnly: true },
   { to: '/referrals', icon: Share2, label: 'Referrals', description: 'Invite friends, track referrals' },
-  { to: '/payout', icon: Landmark, label: 'Payout', description: 'Withdraw to your bank account' },
+  { to: '/payout', icon: Landmark, label: 'Payout', description: 'Withdraw to your bank account', womenOnly: true },
+  { to: '/offers', icon: PhoneCall, label: 'Call rewards & offers', description: 'See upcoming rewards for women', womenOnly: true },
 ]
 
 export function WalletPage() {
@@ -80,6 +84,7 @@ export function WalletPage() {
     id: string
     action: 'accept' | 'decline' | 'cancel' | 'confirm' | 'dispute'
   } | null>(null)
+  const confirmingMeetupRef = useRef(false)
   const [disputePaymentId, setDisputePaymentId] = useState<string | null>(null)
   const [disputeReason, setDisputeReason] = useState('')
 
@@ -178,12 +183,29 @@ export function WalletPage() {
   }
 
   async function handleConfirmMeetup(paymentId: string) {
+    if (confirmingMeetupRef.current) return
+    confirmingMeetupRef.current = true
     setResolving({ id: paymentId, action: 'confirm' })
     try {
-      await confirmMeetupPayment(paymentId)
-      await refreshWallet()
-      showToast({ title: 'Meetup confirmed', description: 'The held payment has been released.', variant: 'success' })
+      const updatedPayment = await confirmMeetupCompletion(paymentId)
+      queryClient.setQueryData<MeetupPayment[]>(['meetup-payments'], (current) =>
+        current?.map((payment) => payment.id === updatedPayment.id ? updatedPayment : payment),
+      )
+      showToast({
+        title: 'Meetup confirmation recorded',
+        description: updatedPayment.payerConfirmedAt && updatedPayment.recipientConfirmedAt
+          ? 'Both participants confirmed. An administrator will review and release the held funds.'
+          : 'Funds remain held until the other participant confirms and an administrator releases them.',
+        variant: 'success',
+      })
+    } catch (error) {
+      showToast({
+        title: 'Could not confirm the meetup',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
     } finally {
+      confirmingMeetupRef.current = false
       setResolving(null)
     }
   }
@@ -392,7 +414,7 @@ export function WalletPage() {
             </span>
             <ChevronRight className="size-4 shrink-0 text-ink-300" aria-hidden="true" />
           </Link>
-          {LINKS.filter(({ to }) => ownProfile?.canCreateContent || (to !== '/gifts/redeem' && to !== '/payout')).map(({ to, icon: Icon, label }) => (
+          {LINKS.filter(({ womenOnly }) => !womenOnly || ownProfile?.canCreateContent).map(({ to, icon: Icon, label }) => (
             <Link
               key={to}
               to={to}
@@ -413,13 +435,22 @@ export function WalletPage() {
           <h2 className="text-lg font-bold text-ink-900">Meetup payments</h2>
           <p className="mt-1 text-sm text-ink-500">
             Proposed amounts are reserved immediately and returned if declined, cancelled, or expired. Accepted amounts
-            stay held until the meetup is confirmed or disputed.
+            stay held until both participants confirm and an administrator releases them, or an administrator resolves
+            a dispute.
           </p>
           <ul className="mt-3 flex flex-col gap-3">
             {meetupPayments.map((payment) => {
               const amIRecipient = payment.toId === accountId
               const counterpart = amIRecipient ? payment.fromName : payment.toName
               const isResolvingPayment = resolving?.id === payment.id
+              const hasConfirmedMeetup = amIRecipient
+                ? Boolean(payment.recipientConfirmedAt)
+                : Boolean(payment.payerConfirmedAt)
+              const otherParticipantConfirmed = amIRecipient
+                ? Boolean(payment.payerConfirmedAt)
+                : Boolean(payment.recipientConfirmedAt)
+              const meetupTimeReached = payment.schedule?.status === 'confirmed'
+                && new Date(payment.schedule.scheduledAt).getTime() <= Date.now()
               return (
                 <li key={payment.id} className="rounded-2xl border border-ink-100 bg-white p-4 shadow-soft">
                   <div className="flex items-start justify-between gap-3">
@@ -486,20 +517,23 @@ export function WalletPage() {
                     </div>
                   )}
                   {payment.status === 'held' && (
-                    <div className="mt-3 flex gap-2">
-                      <Button
-                        size="sm"
-                        className="flex-1"
-                        loading={isResolvingPayment && resolving?.action === 'confirm'}
-                        disabled={isResolvingPayment}
-                        onClick={() => handleConfirmMeetup(payment.id)}
-                      >
-                        Confirm meetup &amp; release
-                      </Button>
-                      {!amIRecipient && (
+                    <>
+                      <div className="mt-3 flex gap-2">
+                        {payment.schedule?.status === 'confirmed' && !hasConfirmedMeetup && (
+                          <Button
+                            size="sm"
+                            className="flex-1"
+                            loading={isResolvingPayment && resolving?.action === 'confirm'}
+                            disabled={isResolvingPayment || !meetupTimeReached}
+                            onClick={() => handleConfirmMeetup(payment.id)}
+                          >
+                            Confirm meetup happened
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"
+                          className="flex-1"
                           loading={isResolvingPayment && resolving?.action === 'dispute'}
                           disabled={isResolvingPayment}
                           onClick={() => {
@@ -509,8 +543,19 @@ export function WalletPage() {
                         >
                           Open dispute
                         </Button>
-                      )}
-                    </div>
+                      </div>
+                      <p className="mt-2 text-xs leading-5 text-ink-500">
+                        {!payment.schedule || payment.schedule.status !== 'confirmed'
+                          ? 'Funds are held by Flingra. Agree on a date and time in Messages before confirming that the meetup happened.'
+                          : hasConfirmedMeetup && otherParticipantConfirmed
+                            ? 'Both of you confirmed the meetup. Funds remain held until a Flingra administrator releases them.'
+                            : hasConfirmedMeetup
+                              ? `Your confirmation is saved. Funds remain held while waiting for ${counterpart} to confirm.`
+                              : !meetupTimeReached
+                                ? 'You can confirm the meetup after its agreed date and time. Only an administrator can release the held funds.'
+                                : 'Funds are held by Flingra. Confirm only if the meetup happened; an administrator releases funds after both participants confirm.'}
+                      </p>
+                    </>
                   )}
                 </li>
               )

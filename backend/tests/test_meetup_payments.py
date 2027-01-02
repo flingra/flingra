@@ -105,6 +105,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
     finally:
         generator.close()
 
+
     interest = client.post(
         "/chat/interests",
         headers={"X-CSRF-Token": csrf},
@@ -325,12 +326,12 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
     finally:
         generator.close()
 
-    released = client.post(
+    payer_release = client.post(
         f"/chat/meetup-payments/{release_payment_id}/release",
         headers={"X-CSRF-Token": csrf},
     )
-    assert released.status_code == 200
-    assert released.json()["status"] == "released"
+    assert payer_release.status_code == 403
+    assert payer_release.json()["error"]["code"] == "ADMIN_RELEASE_REQUIRED"
 
     db, generator = _session(client)
     try:
@@ -341,7 +342,7 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
         assert db.execute(
             text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
             {"id": recipient_id},
-        ).scalar_one() == 50000
+        ).scalar_one_or_none() in (None, 0)
         assert db.execute(
             text(
                 """
@@ -359,13 +360,385 @@ def test_meetup_payment_dispute_is_admin_resolved_and_ledger_safe(api_client, mo
                 SELECT amount_kobo FROM wallet_transactions
                 WHERE account_id = :account_id
                   AND transaction_type = 'meetup-payment-released'
-                  AND amount_kobo = 50000
                 """
             ),
             {"account_id": recipient_id},
-        ).scalar_one() == 50000
+        ).scalar_one_or_none() is None
     finally:
         generator.close()
+
+
+def test_meetup_funds_release_only_after_both_confirm_and_admin_releases(
+    api_client, monkeypatch
+) -> None:
+    client, _ = api_client
+    payer_id, recipient_id, csrf, session_id, thread_id = _create_payment_context(
+        client, monkeypatch, balance_kobo=200000
+    )
+    headers = {"X-CSRF-Token": csrf}
+    proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers=headers,
+        json={"amountNaira": 500},
+    )
+    assert proposal.status_code == 201
+    payment_id = proposal.json()["id"]
+
+    _set_session_account(client, session_id, recipient_id)
+    held = client.post(f"/chat/meetup-payments/{payment_id}/accept", headers=headers)
+    assert held.status_code == 200
+    assert held.json()["status"] == "held"
+
+    _set_session_account(client, session_id, payer_id)
+    confirmation_without_schedule = client.post(
+        f"/chat/meetup-payments/{payment_id}/completion-confirmation",
+        headers=headers,
+    )
+    assert confirmation_without_schedule.status_code == 409
+    assert confirmation_without_schedule.json()["error"]["code"] == "MEETUP_SCHEDULE_NOT_CONFIRMED"
+    schedule_response = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "venue": "A busy public cafe",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert schedule_response.status_code == 200
+    schedule_id = schedule_response.json()["schedule"]["id"]
+    _set_session_account(client, session_id, recipient_id)
+    agreed_schedule = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule_id}/accept",
+        headers=headers,
+    )
+    assert agreed_schedule.status_code == 200
+    assert agreed_schedule.json()["schedule"]["status"] == "confirmed"
+
+    early_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/completion-confirmation",
+        headers=headers,
+    )
+    assert early_confirmation.status_code == 409
+    assert early_confirmation.json()["error"]["code"] == "MEETUP_TIME_NOT_REACHED"
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE meetup_payment_schedules SET scheduled_at = :scheduled_at WHERE id = :id"),
+            {
+                "id": schedule_id,
+                "scheduled_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    _set_session_account(client, session_id, payer_id)
+    payer_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/completion-confirmation",
+        headers=headers,
+    )
+    assert payer_confirmation.status_code == 200
+    assert payer_confirmation.json()["payerConfirmedAt"] is not None
+    assert payer_confirmation.json()["recipientConfirmedAt"] is None
+    assert payer_confirmation.json()["status"] == "held"
+    schedule_change_after_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=2)).isoformat(),
+            "venue": "A different public cafe",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert schedule_change_after_confirmation.status_code == 409
+    assert schedule_change_after_confirmation.json()["error"]["code"] == (
+        "MEETUP_COMPLETION_ALREADY_CONFIRMED"
+    )
+    schedule_cancel_after_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule_id}/cancel",
+        headers=headers,
+    )
+    assert schedule_cancel_after_confirmation.status_code == 409
+    assert schedule_cancel_after_confirmation.json()["error"]["code"] == (
+        "MEETUP_COMPLETION_ALREADY_CONFIRMED"
+    )
+    assert client.post(
+        f"/chat/meetup-payments/{payment_id}/release",
+        headers=headers,
+    ).status_code == 403
+
+    admin_id = seed_admin(client)
+    set_admin_role(client, admin_id, "super_admin")
+    assert admin_login(client).status_code == 200
+    admin_csrf = client.cookies["flingra_admin_csrf"]
+    ready_url = "/admin/meetup-payments/ready-for-release"
+    assert client.get(ready_url).json()["items"] == []
+    not_ready = client.post(
+        f"/admin/meetup-payments/{payment_id}/release",
+        headers={"X-CSRF-Token": admin_csrf},
+        json={"reason": "Attempt before both confirmations."},
+    )
+    assert not_ready.status_code == 409
+    assert not_ready.json()["error"]["code"] == "BOTH_CONFIRMATIONS_REQUIRED"
+
+    _set_session_account(client, session_id, recipient_id)
+    recipient_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/completion-confirmation",
+        headers=headers,
+    )
+    assert recipient_confirmation.status_code == 200
+    assert recipient_confirmation.json()["payerConfirmedAt"] is not None
+    assert recipient_confirmation.json()["recipientConfirmedAt"] is not None
+    repeated_confirmation = client.post(
+        f"/chat/meetup-payments/{payment_id}/completion-confirmation",
+        headers=headers,
+    )
+    assert repeated_confirmation.status_code == 200
+    assert repeated_confirmation.json()["recipientConfirmedAt"] == recipient_confirmation.json()[
+        "recipientConfirmedAt"
+    ]
+
+    ready_items = client.get(ready_url).json()["items"]
+    assert [item["id"] for item in ready_items] == [payment_id]
+    assert ready_items[0]["venue"] == "A busy public cafe"
+    released = client.post(
+        f"/admin/meetup-payments/{payment_id}/release",
+        headers={"X-CSRF-Token": admin_csrf},
+        json={"reason": "Both participants confirmed completion."},
+    )
+    assert released.status_code == 200
+    assert released.json()["status"] == "released"
+    duplicate_release = client.post(
+        f"/admin/meetup-payments/{payment_id}/release",
+        headers={"X-CSRF-Token": admin_csrf},
+        json={"reason": "Duplicate release attempt."},
+    )
+    assert duplicate_release.status_code == 409
+
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": payer_id},
+        ).scalar_one() == 150000
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": recipient_id},
+        ).scalar_one() == 50000
+        assert db.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM wallet_transactions
+                WHERE account_id = :account_id
+                  AND transaction_type = 'meetup-payment-released'
+                """
+            ),
+            {"account_id": recipient_id},
+        ).scalar_one() == 1
+    finally:
+        generator.close()
+
+
+def test_meetup_schedule_replacement_mutual_acceptance_and_arrival_idempotency(
+    api_client, monkeypatch
+) -> None:
+    client, _ = api_client
+    payer_id, recipient_id, csrf, session_id, thread_id = _create_payment_context(
+        client, monkeypatch, balance_kobo=200000
+    )
+    headers = {"X-CSRF-Token": csrf}
+    proposal = client.post(
+        f"/chat/threads/{thread_id}/payment-proposals",
+        headers=headers,
+        json={"amountNaira": 500},
+    )
+    assert proposal.status_code == 201
+    payment_id = proposal.json()["id"]
+    outsider_id = _create_candidate(client, username="schedule-outsider")
+    _set_session_account(client, session_id, outsider_id)
+    inaccessible_payment = client.get(f"/chat/meetup-payments/{payment_id}")
+    assert inaccessible_payment.status_code == 404
+    _set_session_account(client, session_id, payer_id)
+
+    not_held = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "venue": "A busy public cafe",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert not_held.status_code == 409
+
+    _set_session_account(client, session_id, recipient_id)
+    held = client.post(f"/chat/meetup-payments/{payment_id}/accept", headers=headers)
+    assert held.status_code == 200
+    _set_session_account(client, session_id, payer_id)
+
+    past_schedule = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+            "venue": "A busy public cafe",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert past_schedule.status_code == 400
+    unconfirmed_public_venue = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "venue": "A busy public cafe",
+            "publicVenueConfirmed": False,
+        },
+    )
+    assert unconfirmed_public_venue.status_code == 422
+
+    first_schedule_response = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "venue": "A busy public cafe",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert first_schedule_response.status_code == 200
+    first_schedule_id = first_schedule_response.json()["schedule"]["id"]
+    replacement_response = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=2)).isoformat(),
+            "venue": "A public museum entrance",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert replacement_response.status_code == 200
+    schedule = replacement_response.json()["schedule"]
+    assert schedule["venue"] == "A public museum entrance"
+    assert schedule["scheduledAt"].endswith("Z")
+    cancelled_before_check_in = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule['id']}/cancel",
+        headers=headers,
+    )
+    assert cancelled_before_check_in.status_code == 200
+    assert cancelled_before_check_in.json()["schedule"] is None
+    new_schedule_response = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=3)).isoformat(),
+            "venue": "A public museum entrance",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert new_schedule_response.status_code == 200
+    schedule = new_schedule_response.json()["schedule"]
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                "UPDATE meetup_payment_schedules SET scheduled_at = :scheduled_at WHERE id = :id"
+            ),
+            {
+                "id": schedule["id"],
+                "scheduled_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1),
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    _set_session_account(client, session_id, recipient_id)
+    stale_acceptance = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{first_schedule_id}/accept",
+        headers=headers,
+    )
+    assert stale_acceptance.status_code == 409
+    expired_acceptance = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule['id']}/accept",
+        headers=headers,
+    )
+    assert expired_acceptance.status_code == 409
+    assert expired_acceptance.json()["error"]["code"] == "SCHEDULE_TIME_EXPIRED"
+    assert client.get(f"/chat/meetup-payments/{payment_id}").json()["schedule"] is None
+
+    _set_session_account(client, session_id, payer_id)
+    active_schedule_response = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals",
+        headers=headers,
+        json={
+            "scheduledAt": (datetime.now(UTC) + timedelta(days=4)).isoformat(),
+            "venue": "A public museum entrance",
+            "publicVenueConfirmed": True,
+        },
+    )
+    assert active_schedule_response.status_code == 200
+    schedule = active_schedule_response.json()["schedule"]
+    _set_session_account(client, session_id, recipient_id)
+    accepted = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule['id']}/accept",
+        headers=headers,
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["schedule"]["status"] == "confirmed"
+
+    _set_session_account(client, session_id, payer_id)
+    forbidden_check_in = client.post(
+        f"/chat/meetup-payments/{payment_id}/arrival-check-ins",
+        headers=headers,
+        json={},
+    )
+    assert forbidden_check_in.status_code == 403
+    _set_session_account(client, session_id, recipient_id)
+    no_contacts = client.post(
+        f"/chat/meetup-payments/{payment_id}/arrival-check-ins",
+        headers=headers,
+        json={},
+    )
+    assert no_contacts.status_code == 400
+
+    contact = client.post(
+        "/safety/emergency-contacts",
+        headers=headers,
+        json={"name": "Trusted contact", "phone": "08012345678", "relationship": "Friend"},
+    )
+    assert contact.status_code == 201
+    sent_messages: list[str] = []
+    monkeypatch.setattr(
+        "app.routes.safety.send_sms",
+        lambda settings, phone, message: sent_messages.append(message),
+    )
+    check_in_path = f"/chat/meetup-payments/{payment_id}/arrival-check-ins"
+    first_check_in = client.post(
+        check_in_path,
+        headers=headers,
+        json={"locationLink": "https://maps.example.test/location"},
+    )
+    duplicate_check_in = client.post(
+        check_in_path,
+        headers=headers,
+        json={"locationLink": "https://maps.example.test/location"},
+    )
+    assert first_check_in.status_code == 201
+    assert first_check_in.json()["status"] == "sent"
+    assert duplicate_check_in.json()["id"] == first_check_in.json()["id"]
+    assert len(sent_messages) == 1
+    assert "A public museum entrance" in sent_messages[0]
+    assert "https://maps.example.test/location" in sent_messages[0]
+
+    cancelled = client.post(
+        f"/chat/meetup-payments/{payment_id}/schedule-proposals/{schedule['id']}/cancel",
+        headers=headers,
+    )
+    assert cancelled.status_code == 409
 
 
 def test_meetup_proposal_reservation_fails_atomically_without_enough_funds(api_client, monkeypatch) -> None:

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy import bindparam, text
 from sqlalchemy.orm import Session
 
-from app.audit import record_audit_event
+from app.audit import record_audit_event, request_audit_context
 from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
@@ -93,7 +93,7 @@ def list_wallet_transactions(
             id=str(row["id"]),
             reference=None,
             type=row["transaction_type"],
-            amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
+            amount_naira=int(row["amount_kobo"]) / KoboPerNaira,
             description=row["description"],
             status=row["status"],
             created_at=row["created_at"],
@@ -118,7 +118,7 @@ def list_wallet_transactions(
             id=str(row["id"]),
             reference=str(row["reference"]),
             type="wallet-top-up",
-            amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
+            amount_naira=int(row["amount_kobo"]) / KoboPerNaira,
             description=(
                 f"Wallet top-up needs support review · reference {row['reference']}"
                 if row["status"] == "needs_review"
@@ -242,7 +242,15 @@ def create_wallet_top_up(
         actor_id=account.account_id,
         subject_account_id=account.account_id,
         outcome="success",
-        metadata={"reference": reference, "amount_kobo": amount_kobo},
+        metadata={
+            "reference": reference,
+            "amount_kobo": amount_kobo,
+            "source": "user_initialization",
+            "requestContext": request_audit_context(
+                request,
+                session_id=str(account["session_id"]),
+            ),
+        },
     )
     db.commit()
     return {
@@ -258,6 +266,8 @@ def _settle_wallet_payment(
     *,
     reference: str,
     verified_payment: dict[str, Any],
+    source: str,
+    session_id: str | None = None,
 ) -> bool:
     suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
     intent = db.execute(
@@ -315,6 +325,7 @@ def _settle_wallet_payment(
         verification_details = {
             "reference": reference,
             "mismatches": mismatches,
+            "source": source,
             "expectedAmountKobo": expected_amount,
             "providerAmountKobo": (
                 provider_amount
@@ -338,6 +349,11 @@ def _settle_wallet_payment(
                 provider_reference[:100] if isinstance(provider_reference, str) else None
             ),
         }
+        if request is not None:
+            verification_details["requestContext"] = request_audit_context(
+                request,
+                session_id=session_id,
+            )
         db.execute(
             text(
                 """
@@ -370,15 +386,8 @@ def _settle_wallet_payment(
             409,
         )
 
-    credit_wallet(
-        db,
-        str(intent["account_id"]),
-        int(intent["amount_kobo"]),
-        transaction_type="wallet-top-up",
-        description="Wallet funded via Paystack",
-    )
     now = _now()
-    db.execute(
+    settled = db.execute(
         text(
             """
             UPDATE wallet_payment_intents
@@ -388,6 +397,16 @@ def _settle_wallet_payment(
         ),
         {"id": intent["id"], "now": now},
     )
+    if settled.rowcount != 1:
+        return False
+    credit_wallet(
+        db,
+        str(intent["account_id"]),
+        int(intent["amount_kobo"]),
+        transaction_type="wallet-top-up",
+        description="Wallet funded via Paystack",
+        transaction_id=str(intent["id"]),
+    )
     record_audit_event(
         db,
         request,
@@ -396,7 +415,21 @@ def _settle_wallet_payment(
         actor_id=None,
         subject_account_id=str(intent["account_id"]),
         outcome="success",
-        metadata={"reference": reference, "amount_kobo": int(intent["amount_kobo"])},
+        metadata={
+            "reference": reference,
+            "amount_kobo": int(intent["amount_kobo"]),
+            "source": source,
+            "providerAmountKobo": provider_amount,
+            "providerRequestedAmountKobo": provider_requested_amount,
+            "providerFeesKobo": provider_fees,
+            "providerCurrency": provider_currency,
+            "providerReference": provider_reference,
+            "requestContext": (
+                request_audit_context(request, session_id=session_id)
+                if request is not None
+                else None
+            ),
+        },
     )
     db.commit()
     return True
@@ -450,6 +483,7 @@ def reconcile_pending_wallet_top_ups(
                     None,
                     reference=str(intent["reference"]),
                     verified_payment=verified_payment,
+                    source="background_reconciliation",
                 )
             except ApiException as exc:
                 logger.warning(
@@ -513,7 +547,14 @@ def verify_wallet_top_up(
     verified = verify_transaction(settings, body.reference)
     if verified.get("status") != "success":
         return {"status": "pending", "reference": body.reference}
-    _settle_wallet_payment(db, request, reference=body.reference, verified_payment=verified)
+    _settle_wallet_payment(
+        db,
+        request,
+        reference=body.reference,
+        verified_payment=verified,
+        source="user_verification",
+        session_id=str(account["session_id"]),
+    )
     return {
         "status": "success",
         "balanceNaira": get_wallet_balance_kobo(db, account.account_id) // KoboPerNaira,
@@ -538,8 +579,7 @@ async def paystack_webhook(request: Request, db: DbSession, settings: SettingsDe
         return {"status": "ignored"}
     reference = data["reference"]
     if event_type in {"transfer.success", "transfer.failed", "transfer.reversed"}:
-        settled = settle_paystack_transfer(db, request, str(event_type), data)
-        return {"status": "processed" if settled else "ignored"}
+        return {"status": settle_paystack_transfer(db, request, str(event_type), data)}
     if event_type != "charge.success":
         return {"status": "ignored"}
     intent = db.execute(
@@ -557,6 +597,7 @@ async def paystack_webhook(request: Request, db: DbSession, settings: SettingsDe
         request,
         reference=reference,
         verified_payment=verified,
+        source="paystack_webhook",
     )
     return {"status": "processed" if settled else "ignored"}
 

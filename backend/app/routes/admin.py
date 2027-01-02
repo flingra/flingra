@@ -145,6 +145,10 @@ def _admin_capability_for_path(path: str) -> str | None:
         return "finance_manage"
     if path.startswith("/admin/wallet") or path.startswith("/admin/payouts") or path.endswith("/wallet"):
         return "finance_read"
+    if path.startswith("/admin/payout-deductions"):
+        return "finance_manage"
+    if path.startswith("/admin/photo-post-pricing"):
+        return "finance_manage"
     if path.startswith("/admin/call-credits/price"):
         return "finance_manage"
     if path.startswith("/admin/subscription") or path.startswith("/admin/subscriptions") or path.endswith("/subscription"):
@@ -313,6 +317,30 @@ def require_admin_roles(*roles: AdminRole):
             db.commit()
             raise ApiException("ADMIN_FORBIDDEN", "You do not have permission to perform this action.", 403)
         return admin
+
+    return dependency
+
+
+def require_admin_capability(capability: AdminPermission):
+    def dependency(
+        request: Request,
+        db: DbSession,
+        admin: CurrentAdmin,
+    ) -> AdminAccount:
+        if capability in _effective_admin_permissions(admin):
+            return admin
+        record_audit_event(
+            db,
+            request,
+            event_type="admin.authorization.denied",
+            actor_type="admin",
+            actor_id=admin.admin_id,
+            subject_account_id=None,
+            outcome="denied",
+            metadata={"role": admin.role, "requiredCapability": capability},
+        )
+        db.commit()
+        raise ApiException("ADMIN_FORBIDDEN", "You do not have permission to perform this action.", 403)
 
     return dependency
 

@@ -47,6 +47,7 @@ const GiftShopPage = lazyPage(() => import('@/features/wallet/pages/gift-shop-pa
 const RedeemGiftsPage = lazyPage(() => import('@/features/wallet/pages/redeem-gifts-page'), 'RedeemGiftsPage')
 const ReferralsPage = lazyPage(() => import('@/features/wallet/pages/referrals-page'), 'ReferralsPage')
 const PayoutPage = lazyPage(() => import('@/features/wallet/pages/payout-page'), 'PayoutPage')
+const OffersPage = lazyPage(() => import('@/features/wallet/pages/offers-page'), 'OffersPage')
 const CreditStorePage = lazyPage(() => import('@/features/wallet/pages/credit-store-page'), 'CreditStorePage')
 const AdminAccountsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAccountsPage')
 const AdminAuditPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAuditPage')
@@ -58,6 +59,10 @@ const AdminCoinPricingPage = lazyPage(() => import('@/features/admin/pages/admin
 const AdminPayoutDeductionsPage = lazyPage(
   () => import('@/features/admin/pages/admin-payout-deductions-page'),
   'AdminPayoutDeductionsPage',
+)
+const AdminPhotoPricingPage = lazyPage(
+  () => import('@/features/admin/pages/admin-photo-pricing-page'),
+  'AdminPhotoPricingPage',
 )
 const AdminAuditEventsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminAuditEventsPage')
 const AdminContentPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminContentPage')
@@ -281,6 +286,16 @@ export function AppRouter() {
           }
         />
         <Route
+          path="offers"
+          element={
+            <ProtectedRoute allow={['active']}>
+              <WomanEarningsRoute>
+                <OffersPage />
+              </WomanEarningsRoute>
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="credits/shop"
           element={
             <ProtectedRoute allow={['active']}>
@@ -323,6 +338,7 @@ export function AppRouter() {
           <Route path="admin/audit" element={<AdminAuditPage />} />
           <Route path="admin/coin-pricing" element={<AdminCoinPricingPage />} />
           <Route path="admin/payout-deductions" element={<AdminPayoutDeductionsPage />} />
+          <Route path="admin/photo-pricing" element={<AdminPhotoPricingPage />} />
           <Route path="admin/safety-reviews" element={<AdminSafetyReviewsPage />} />
           <Route path="admin/safety-reports" element={<AdminSafetyReportsPage />} />
           <Route path="admin/meetup-disputes" element={<AdminMeetupDisputesPage />} />

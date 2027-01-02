@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminPayout, type AdminPrivacyRequest, type AdminReviewedMessage, type AdminSafetyReport, type AdminUser, type AdminUserConversation, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpIssue } from '@/lib/api/admin'
+import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminMonitoredAction, type AdminPayout, type AdminPayoutProcessingControl, type AdminPrivacyRequest, type AdminReviewedMessage, type AdminSafetyReport, type AdminUser, type AdminUserConversation, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpAudit, type AdminWalletTopUpIssue } from '@/lib/api/admin'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import {
   Async, Badge, CopyButton, EmptyState, Field, PageHeader, Panel, Segmented, Select, StatusBadge, Table, Td,
@@ -630,6 +630,10 @@ export function AdminUsersPage() {
 export function AdminMonitoredAccountsPage() {
   const [items, setItems] = useState<AdminMonitoredAccount[]>([])
   const [busyAccount, setBusyAccount] = useState<string | null>(null)
+  const [expandedAccount, setExpandedAccount] = useState<string | null>(null)
+  const [actionItems, setActionItems] = useState<Record<string, AdminMonitoredAction[]>>({})
+  const [actionOffsets, setActionOffsets] = useState<Record<string, number | null>>({})
+  const [loadingActions, setLoadingActions] = useState<string | null>(null)
   const inProgress = useRef(false)
   const { clear, notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
@@ -644,6 +648,33 @@ export function AdminMonitoredAccountsPage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  async function loadActions(accountId: string, offset = 0) {
+    try {
+      setLoadingActions(accountId)
+      const page = await adminApi.monitoredAccountActions(accountId, offset)
+      setActionItems((current) => ({
+        ...current,
+        [accountId]: offset === 0
+          ? page.items
+          : [...(current[accountId] ?? []), ...page.items],
+      }))
+      setActionOffsets((current) => ({ ...current, [accountId]: page.nextOffset }))
+    } catch (e) {
+      fail(e, 'Unable to load monitored action history.')
+    } finally {
+      setLoadingActions(null)
+    }
+  }
+
+  function toggleActions(accountId: string) {
+    if (expandedAccount === accountId) {
+      setExpandedAccount(null)
+      return
+    }
+    setExpandedAccount(accountId)
+    if (!actionItems[accountId]) void loadActions(accountId)
+  }
 
   async function decide(item: AdminMonitoredAccount, status: 'suspended' | 'banned') {
     if (inProgress.current) return
@@ -706,9 +737,18 @@ export function AdminMonitoredAccountsPage() {
                 <p className="mt-1 text-xs text-ink-500">Monitoring since {formatDate(item.startedAt)}</p>
                 {item.lastAction ? (
                   <p className="mt-3 rounded-lg bg-ink-50 p-3 font-mono text-xs text-ink-700">
-                    Last action: {item.lastAction.method || '—'} {item.lastAction.route || '—'} · HTTP {item.lastAction.statusCode ?? '—'} · {formatDate(item.lastActionAt)}
+                    Last action: {item.lastAction.method || '—'} {item.lastAction.route || '—'} · HTTP {item.lastAction.statusCode ?? '—'} · {item.lastAction.durationMs ?? '—'} ms · {formatDate(item.lastActionAt)}
                   </p>
                 ) : <p className="mt-3 text-xs text-ink-500">No monitored API actions recorded yet.</p>}
+                <Button
+                  className="mt-3"
+                  size="sm"
+                  variant="outline"
+                  loading={loadingActions === item.accountId}
+                  onClick={() => toggleActions(item.accountId)}
+                >
+                  {expandedAccount === item.accountId ? 'Hide action history' : 'View action history'}
+                </Button>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" loading={busyAccount === item.accountId} disabled={busyAccount !== null} onClick={() => void decide(item, 'suspended')}>Suspend</Button>
@@ -716,6 +756,48 @@ export function AdminMonitoredAccountsPage() {
                 <Button variant="outline" disabled={busyAccount !== null} onClick={() => void stopMonitoring(item)}>Stop monitoring</Button>
               </div>
             </div>
+            {expandedAccount === item.accountId && (
+              <div className="mt-4 border-t border-ink-100 pt-4">
+                <h3 className="font-semibold text-ink-900">Recent monitored actions</h3>
+                <p className="mt-1 text-xs text-ink-500">
+                  Request bodies and private content are excluded. IP and device details are based on request headers and trusted proxy configuration.
+                </p>
+                <div className="mt-3 space-y-2">
+                  {(actionItems[item.accountId] ?? []).map((action) => (
+                    <details key={action.id} className="rounded-lg border border-ink-100 p-3">
+                      <summary className="cursor-pointer text-sm">
+                        <span className="font-mono">{action.metadata.method || '—'} {action.metadata.route || '—'}</span>
+                        {' · '}HTTP {action.metadata.statusCode ?? '—'}
+                        {' · '}{action.metadata.durationMs ?? '—'} ms
+                        {' · '}{formatDate(action.createdAt)}
+                      </summary>
+                      <div className="mt-2 grid gap-1 break-all text-xs text-ink-600 sm:grid-cols-2">
+                        <p>Result: {humanize(action.outcome)}</p>
+                        <p>IP address: {action.metadata.clientIp || 'Not recorded'}</p>
+                        <p>Device: {action.metadata.deviceLabel || action.metadata.userAgent || 'Unknown device'}</p>
+                        <p>Session: <span className="font-mono">{action.metadata.sessionId || 'Not recorded'}</span></p>
+                        <p>Request ID: <span className="font-mono">{action.requestId}</span></p>
+                      </div>
+                    </details>
+                  ))}
+                  {loadingActions !== item.accountId && !actionItems[item.accountId]?.length && (
+                    <p className="text-sm text-ink-500">No actions recorded for this account.</p>
+                  )}
+                </div>
+                {actionOffsets[item.accountId] !== null && actionItems[item.accountId]?.length > 0 && (
+                  <Button
+                    className="mt-3"
+                    size="sm"
+                    variant="outline"
+                    loading={loadingActions === item.accountId}
+                    disabled={loadingActions !== null}
+                    onClick={() => void loadActions(item.accountId, actionOffsets[item.accountId] ?? 0)}
+                  >
+                    Load older actions
+                  </Button>
+                )}
+              </div>
+            )}
           </Panel>
         )) : <Panel>No accounts are currently monitored.</Panel>}
       </div>
@@ -845,6 +927,9 @@ export function AdminPrivacyRequestsPage() {
 
 export function AdminPayoutsPage() {
   const [payouts, setPayouts] = useState<AdminPayout[]>([])
+  const [processingControl, setProcessingControl] = useState<AdminPayoutProcessingControl | null>(null)
+  const [processingReason, setProcessingReason] = useState('')
+  const [processingBusy, setProcessingBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [accountId, setAccountId] = useState('')
   const [creditAmount, setCreditAmount] = useState('')
@@ -858,7 +943,12 @@ export function AdminPayoutsPage() {
   async function load(filter = status) {
     try {
       clear()
-      setPayouts((await adminApi.payouts(filter)).items)
+      const [result, control] = await Promise.all([
+        adminApi.payouts(filter),
+        adminApi.payoutProcessing(),
+      ])
+      setPayouts(result.items)
+      setProcessingControl(control)
     } catch (e) {
       fail(e, 'Unable to load payouts.')
     } finally {
@@ -898,6 +988,34 @@ export function AdminPayoutsPage() {
     }
   }
 
+  async function updateProcessing(enabled: boolean) {
+    const reason = processingReason.trim()
+    if (reason.length < 10) {
+      fail(null, 'Enter a reason of at least 10 characters for this payout control change.')
+      return
+    }
+    try {
+      const approved = await confirm({
+        title: enabled ? 'Resume payout processing?' : 'Pause all payout processing?',
+        description: enabled
+          ? <>New payouts and reconciliation will resume. {processingControl?.deferredWebhookCount ?? 0} deferred Paystack transfer event(s) will be picked up by the worker.</>
+          : <>This blocks new member payout requests and pauses automatic reconciliation. Incoming Paystack transfer events will be queued and handled after payouts are resumed. Transfers already sent to Paystack cannot be recalled.</>,
+        confirmLabel: enabled ? 'Resume payouts' : 'Pause payouts',
+        tone: enabled ? 'default' : 'danger',
+      })
+      if (!approved) return
+      setProcessingBusy(true)
+      const control = await adminApi.setPayoutProcessing(enabled, reason)
+      setProcessingControl(control)
+      setProcessingReason('')
+      notify(enabled ? 'Payout processing resumed.' : 'Payout processing paused.')
+    } catch (e) {
+      fail(e, 'Unable to update payout processing.')
+    } finally {
+      setProcessingBusy(false)
+    }
+  }
+
   return (
     <section className="space-y-6">
       <PageHeader
@@ -915,6 +1033,44 @@ export function AdminPayoutsPage() {
         }
       />
       {banner}
+      <Panel
+        title="Payout processing control"
+        description="Pausing blocks new payouts and stops local settlement/reconciliation. Provider transfers already sent may still complete; their signed webhook events are deferred until processing resumes."
+      >
+        {processingControl && (
+          <div className="mb-4 text-sm">
+            <p className="font-medium">
+              Status: {processingControl.enabled ? 'Enabled' : 'Paused'}
+              {processingControl.deferredWebhookCount > 0
+                ? ` · ${processingControl.deferredWebhookCount} deferred transfer event(s)`
+                : ''}
+            </p>
+            {processingControl.reason && <p className="mt-1 text-ink-500">Last reason: {processingControl.reason}</p>}
+            <p className="mt-1 text-xs text-ink-400">
+              Updated {formatDate(processingControl.updatedAt)}
+              {processingControl.updatedByAdminId ? ` · Admin ${processingControl.updatedByAdminId}` : ''}
+            </p>
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <Field label="Reason" hint="Saved in the admin audit trail; at least 10 characters.">
+            <Input
+              value={processingReason}
+              onChange={(event) => setProcessingReason(event.target.value)}
+              maxLength={500}
+              required
+            />
+          </Field>
+          <Button
+            variant={processingControl?.enabled ? 'destructive' : 'accent'}
+            loading={processingBusy}
+            disabled={!processingControl || processingBusy || processingReason.trim().length < 10}
+            onClick={() => void updateProcessing(!processingControl?.enabled)}
+          >
+            {processingControl?.enabled ? 'Pause all payouts' : 'Resume payout processing'}
+          </Button>
+        </div>
+      </Panel>
       <Panel title="Credit member wallet" description="Record an earnings payment in the member’s Flingra wallet. They can withdraw to their saved bank account.">
         <form className="grid gap-4 md:grid-cols-[1.4fr_1fr_1.5fr_auto] md:items-end" onSubmit={(event) => void creditMemberWallet(event)}>
           <Field label="Member account ID"><Input className="font-mono" value={accountId} onChange={(event) => setAccountId(event.target.value)} required /></Field>
@@ -924,8 +1080,12 @@ export function AdminPayoutsPage() {
         </form>
       </Panel>
       <Async loading={loading} count={payouts.length} failed={!!error} empty={<EmptyState icon={Wallet} title="No payouts match this filter" description="Try a different status." />}>
-        <Panel flush title={`${payouts.length} ${payouts.length === 1 ? 'payout' : 'payouts'}`}>
-          <Table head={['Amount', 'Status', 'Member', 'Reference', 'Created']}>
+        <Panel
+          flush
+          title={`${payouts.length} ${payouts.length === 1 ? 'payout' : 'payouts'}`}
+          description="Paystack payment references are available here for reconciliation; you do not need to look them up in Paystack."
+        >
+          <Table head={['Amount', 'Status', 'Member', 'Paystack payment reference', 'Created']}>
             {payouts.map((payout) => (
               <tr key={payout.payoutId} className="hover:bg-ink-50">
                 <Td className="font-medium tabular-nums text-ink-900">{formatNaira(payout.amountKobo / 100)}</Td>
@@ -935,8 +1095,11 @@ export function AdminPayoutsPage() {
                   <p className="font-mono text-xs text-ink-400">{payout.accountId}</p>
                 </Td>
                 <Td>
-                  <p className="font-mono text-xs text-ink-600">{payout.reference}</p>
-                  {payout.transferCode && <p className="font-mono text-xs text-ink-400">Transfer {payout.transferCode}</p>}
+                  <div className="flex items-start gap-2">
+                    <p className="break-all font-mono text-xs text-ink-600">{payout.reference}</p>
+                    <CopyButton value={payout.reference} />
+                  </div>
+                  {payout.transferCode && <p className="mt-1 break-all font-mono text-xs text-ink-400">Paystack transfer code: {payout.transferCode}</p>}
                 </Td>
                 <Td className="text-ink-600">{formatDate(payout.createdAt)}</Td>
               </tr>
@@ -1226,8 +1389,16 @@ export function AdminSecurityPage() {
 
 /* -------------------------------------------------------- Wallet adjustments */
 
+function exactAuditTimestamp(value?: string | null) {
+  if (!value) return '—'
+  return `${value.replace('T', ' ')}${/[zZ]|[+-]\d\d:\d\d$/.test(value) ? '' : ' UTC'}`
+}
+
 export function AdminWalletTopUpIssuesPage() {
   const [items, setItems] = useState<AdminWalletTopUpIssue[]>([])
+  const [auditReference, setAuditReference] = useState('')
+  const [audit, setAudit] = useState<AdminWalletTopUpAudit | null>(null)
+  const [auditBusy, setAuditBusy] = useState(false)
   const [reasons, setReasons] = useState<Record<string, string>>({})
   const [busyReference, setBusyReference] = useState<string | null>(null)
   const reconciliationInProgress = useRef(false)
@@ -1244,6 +1415,24 @@ export function AdminWalletTopUpIssuesPage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  async function inspectPayment(reference: string) {
+    const normalized = reference.trim()
+    if (!normalized) {
+      fail(null, 'Enter a payment reference to inspect.')
+      return
+    }
+    try {
+      setAuditBusy(true)
+      setAudit(await adminApi.walletTopUpAudit(normalized))
+      setAuditReference(normalized)
+      clear()
+    } catch (e) {
+      fail(e, 'Unable to load payment audit details.')
+    } finally {
+      setAuditBusy(false)
+    }
+  }
 
   async function reconcile(issue: AdminWalletTopUpIssue) {
     if (reconciliationInProgress.current) return
@@ -1283,9 +1472,104 @@ export function AdminWalletTopUpIssuesPage() {
     <section className="space-y-6">
       <PageHeader
         title="Wallet top-up issues"
-        description="Successful Paystack charges whose details did not match the requested wallet top-up. Verify the charge in Paystack before reconciling."
+        description="Review unresolved Paystack mismatches or inspect any payment reference for its full lifecycle, ledger entries, request evidence, and related sessions."
       />
       {banner}
+      <Panel title="Payment audit lookup" description="Enter a Paystack payment reference, including settled payments, to inspect its audit trail.">
+        <form
+          className="flex flex-col gap-3 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void inspectPayment(auditReference)
+          }}
+        >
+          <Input
+            aria-label="Payment reference"
+            placeholder="flingra_…"
+            value={auditReference}
+            onChange={(event) => setAuditReference(event.target.value)}
+            maxLength={100}
+            required
+          />
+          <Button type="submit" variant="outline" loading={auditBusy}>Inspect payment</Button>
+        </form>
+      </Panel>
+      {audit && (
+        <Panel
+          title={`Payment audit · ${audit.payment.reference}`}
+          description="Timestamps are shown in UTC. Historical requests may not have stored IP or session context."
+        >
+          <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <p><span className="text-ink-500">Member</span><br />{audit.payment.displayName || audit.payment.email || audit.payment.accountId}</p>
+            <p><span className="text-ink-500">Payment</span><br />{formatNaira(audit.payment.amountKobo / 100)} {audit.payment.currency} · {humanize(audit.payment.status)}</p>
+            <p><span className="text-ink-500">Current wallet balance</span><br />{formatNaira(audit.currentBalanceKobo / 100)}</p>
+            <p><span className="text-ink-500">Created (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.createdAt)}</span></p>
+            <p><span className="text-ink-500">Last updated (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.updatedAt)}</span></p>
+            <p><span className="text-ink-500">Settled (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.settledAt)}</span></p>
+            <p className="sm:col-span-2 lg:col-span-3"><span className="text-ink-500">Payment intent ID</span><br /><span className="break-all font-mono text-xs">{audit.payment.id}</span></p>
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Wallet ledger entries</h3>
+            {audit.ledgerEntries.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.ledgerEntries.map((entry) => (
+                  <div key={entry.id} className="rounded-lg border border-ink-100 p-3 text-sm">
+                    <p className="font-medium">
+                      {formatNaira(entry.amountKobo / 100)} · {humanize(entry.status)} · {
+                        entry.matchType === 'intent_id'
+                          ? 'direct payment-intent match'
+                          : 'legacy amount/time candidate (not a definitive match)'
+                      }
+                    </p>
+                    <p className="mt-1 text-ink-500">{entry.description} · {exactAuditTimestamp(entry.createdAt)}</p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Ledger ID: {entry.id}</p>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No matching wallet-top-up ledger entry was found.</p>}
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Payment lifecycle events</h3>
+            {audit.events.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.events.map((event) => (
+                  <details key={event.id} className="rounded-lg border border-ink-100 p-3">
+                    <summary className="cursor-pointer text-sm font-medium">
+                      {humanize(event.eventType)} · {exactAuditTimestamp(event.createdAt)}
+                    </summary>
+                    <p className="mt-2 text-xs text-ink-500">
+                      Actor: {event.actorType}{event.actorEmail ? ` · ${event.actorEmail}` : event.actorId ? ` · ${event.actorId}` : ''}
+                      {' · '}Outcome: {humanize(event.outcome)}
+                    </p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Request ID: {event.requestId}</p>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-ink-50 p-2 text-xs text-ink-700">
+                      {JSON.stringify(event.metadata, null, 2)}
+                    </pre>
+                  </details>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No lifecycle audit events were found for this reference.</p>}
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Sessions overlapping payment activity</h3>
+            <p className="mt-1 text-xs text-ink-500">Time overlap alone does not prove which session initiated the payment. “Linked” means its session ID was captured in a payment event.</p>
+            {audit.sessions.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.sessions.map((session) => (
+                  <div key={session.id} className="rounded-lg border border-ink-100 p-3 text-sm">
+                    <p className="font-medium">{session.deviceLabel}{session.linkedToPaymentEvent ? ' · linked to payment event' : ' · time overlap only'}</p>
+                    <p className="mt-1 text-xs text-ink-500">Started {exactAuditTimestamp(session.createdAt)} · Last active {exactAuditTimestamp(session.lastActiveAt)} · Revoked {exactAuditTimestamp(session.revokedAt)}</p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Session ID: {session.id}</p>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No session records overlap this payment’s recorded timestamps.</p>}
+          </div>
+        </Panel>
+      )}
       <div className="space-y-3">
         {items.length ? items.map((issue) => (
           <Panel key={issue.reference}>
@@ -1310,6 +1594,15 @@ export function AdminWalletTopUpIssuesPage() {
               </div>
               <Badge tone="warning">Needs review</Badge>
             </div>
+            <Button
+              className="mt-3"
+              size="sm"
+              variant="outline"
+              loading={auditBusy && auditReference === issue.reference}
+              onClick={() => void inspectPayment(issue.reference)}
+            >
+              View payment audit
+            </Button>
             <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
               <Field label="Resolution reason" hint="Saved with the admin audit event; explain the Paystack verification.">
                 <Input
@@ -1439,17 +1732,19 @@ const LIVE: Stat[] = [
 const OVERVIEW_METRICS: {
   key: string
   label: string
+  icon: LucideIcon
   format?: (value: number) => string
   roles?: string[]
 }[] = [
-  { key: 'registeredMembers', label: 'Total members' },
-  { key: 'activeAccounts', label: 'Active accounts' },
-  { key: 'activeMembersLast30Days', label: 'Active in last 30 days' },
-  { key: 'newMembersLast30Days', label: 'New members · 30 days' },
-  { key: 'activeVipMembers', label: 'Active VIP members' },
+  { key: 'registeredMembers', label: 'Total members', icon: Users },
+  { key: 'activeAccounts', label: 'Active accounts', icon: UserRound },
+  { key: 'activeMembersLast30Days', label: 'Active in last 30 days', icon: Eye },
+  { key: 'newMembersLast30Days', label: 'New members · 30 days', icon: ClipboardCheck },
+  { key: 'activeVipMembers', label: 'Active VIP members', icon: Gift },
   {
     key: 'walletFundingLast30DaysKobo',
     label: 'Wallet funding · 30 days',
+    icon: Wallet,
     format: (kobo) => formatNaira(kobo / 100),
     roles: SUPER,
   },
@@ -1485,31 +1780,44 @@ export function AdminDashboardPage() {
     ...attentionStats.map((stat) => dashboardCount(summary, stat.key) ?? 0),
   )
   const activityMetrics = [
-    { key: 'postsLast30Days', label: 'Posts · last 30 days' },
-    { key: 'activeStatuses', label: 'Active statuses' },
-    ...LIVE.map(({ key, label }) => ({ key, label })),
+    { key: 'postsLast30Days', label: 'Posts · last 30 days', icon: Newspaper },
+    { key: 'activeStatuses', label: 'Active statuses', icon: Radio },
+    ...LIVE.map(({ key, label, icon }) => ({ key, label, icon })),
   ].filter((metric) => summary === null || dashboardCount(summary, metric.key) !== undefined)
   const signupTrend = summary?.memberSignupsByDay ?? []
   const signupPeak = Math.max(0, ...signupTrend.map((day) => day.count))
   const signupTotal = signupTrend.reduce((total, day) => total + day.count, 0)
 
   return (
-    <section className="space-y-8">
+    <section className="space-y-7">
       <PageHeader title="Platform overview" description="Membership, growth, engagement, and operational work across Flingra." />
       {banner}
+
       {overviewMetrics.length > 0 && (
         <section aria-labelledby="admin-membership-heading" className="space-y-3">
-          <h2 id="admin-membership-heading" className="text-lg font-semibold text-ink-900">Membership</h2>
-          <div className="grid grid-cols-2 border-y border-ink-200 sm:grid-cols-3 xl:grid-cols-6">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="admin-membership-heading" className="text-lg font-semibold text-ink-900">Membership</h2>
+              <p className="mt-1 text-sm text-ink-500">A snapshot of your community.</p>
+            </div>
+            <p className="text-xs text-ink-400">Last 30 days</p>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-6">
             {overviewMetrics.map((metric) => {
+              const Icon = metric.icon
               const value = dashboardCount(summary, metric.key)
               return (
-                <div key={metric.key} className="border-l border-ink-100 px-4 py-4 first:border-l-0">
-                  <p className="text-2xl font-semibold tabular-nums text-ink-900">
+                <article key={metric.key} className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium leading-5 text-ink-500">{metric.label}</p>
+                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-primary-700">
+                      <Icon className="size-4" aria-hidden="true" />
+                    </span>
+                  </div>
+                  <p className="mt-4 text-2xl font-semibold tabular-nums tracking-tight text-ink-900">
                     {value === undefined ? '—' : metric.format?.(value) ?? value.toLocaleString()}
                   </p>
-                  <p className="mt-1 text-xs leading-5 text-ink-500">{metric.label}</p>
-                </div>
+                </article>
               )
             })}
           </div>
@@ -1519,101 +1827,122 @@ export function AdminDashboardPage() {
         </section>
       )}
 
-      {signupTrend.length > 0 && (
-        <section aria-labelledby="admin-signups-heading" className="space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2 id="admin-signups-heading" className="text-lg font-semibold text-ink-900">Member growth</h2>
-              <p className="mt-1 text-sm text-ink-500">New account registrations per day · last 30 days.</p>
-            </div>
-            <p className="text-sm font-medium tabular-nums text-ink-700">
-              {signupTotal.toLocaleString()} signups
-              {signupPeak > 0 && <span className="ml-2 text-ink-400">· peak {signupPeak}/day</span>}
-            </p>
-          </div>
-          <div
-            className="flex h-36 items-end gap-1 border-b border-ink-200 px-1"
-            role="img"
-            aria-label={`Daily member signups for the last 30 days, ${signupTotal} total`}
+      <div className="grid gap-4 xl:grid-cols-3">
+        {signupTrend.length > 0 && (
+          <section
+            aria-labelledby="admin-signups-heading"
+            className={`rounded-2xl border border-sky-100 bg-white p-5 shadow-sm sm:p-6 ${
+              activityMetrics.length > 0 ? 'xl:col-span-2' : 'xl:col-span-3'
+            }`}
           >
-            {signupTrend.map((day) => (
-              <div
-                key={day.date}
-                className="flex h-full min-w-0 flex-1 items-end"
-                title={`${new Date(`${day.date}T00:00:00`).toLocaleDateString()}: ${day.count} signups`}
-              >
-                <span
-                  className="w-full rounded-t-sm bg-primary-500/80"
-                  style={{ height: signupPeak === 0 ? '0%' : `${Math.max((day.count / signupPeak) * 100, day.count > 0 ? 3 : 0)}%` }}
-                />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 id="admin-signups-heading" className="text-lg font-semibold text-ink-900">Member growth</h2>
+                <p className="mt-1 text-sm text-ink-500">New account registrations per day · last 30 days.</p>
               </div>
-            ))}
-          </div>
-          {signupTrend.length > 0 && (
-            <div className="flex justify-between text-xs text-ink-400">
+              <div className="rounded-xl bg-sky-50 px-3 py-2 text-right">
+                <p className="text-lg font-semibold tabular-nums text-primary-800">{signupTotal.toLocaleString()}</p>
+                <p className="text-xs text-primary-700">signups · peak {signupPeak}/day</p>
+              </div>
+            </div>
+            <div
+              className="mt-6 flex h-44 items-end gap-1 border-b border-sky-100 bg-[linear-gradient(to_bottom,transparent_24%,#e0f2fe_25%,transparent_26%,transparent_49%,#e0f2fe_50%,transparent_51%,transparent_74%,#e0f2fe_75%,transparent_76%)] px-1 sm:h-52"
+              role="img"
+              aria-label={`Daily member signups for the last 30 days, ${signupTotal} total`}
+            >
+              {signupTrend.map((day) => (
+                <div
+                  key={day.date}
+                  className="flex h-full min-w-0 flex-1 items-end"
+                  title={`${new Date(`${day.date}T00:00:00`).toLocaleDateString()}: ${day.count} signups`}
+                >
+                  <span
+                    className="w-full rounded-t-sm bg-gradient-to-t from-primary-700 to-sky-400 transition-[height] hover:brightness-110"
+                    style={{ height: signupPeak === 0 ? '0%' : `${Math.max((day.count / signupPeak) * 100, day.count > 0 ? 3 : 0)}%` }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex justify-between text-xs text-ink-400">
               <span>{new Date(`${signupTrend[0].date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
               <span>{new Date(`${signupTrend[signupTrend.length - 1].date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
             </div>
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
-      {activityMetrics.length > 0 && (
-        <section aria-labelledby="admin-activity-heading" className="space-y-3">
-          <h2 id="admin-activity-heading" className="text-lg font-semibold text-ink-900">Engagement & live activity</h2>
-          <div className="grid grid-cols-2 border-y border-ink-200 sm:grid-cols-4">
-            {activityMetrics.map((metric) => {
-              const value = dashboardCount(summary, metric.key)
-              return (
-                <div key={metric.key} className="border-l border-ink-100 px-4 py-4 first:border-l-0">
-                  <p className="text-2xl font-semibold tabular-nums text-ink-900">
-                    {value === undefined ? '—' : value.toLocaleString()}
-                  </p>
-                  <p className="mt-1 text-xs leading-5 text-ink-500">{metric.label}</p>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
+        {activityMetrics.length > 0 && (
+          <section
+            aria-labelledby="admin-activity-heading"
+            className={`rounded-2xl bg-gradient-to-br from-slate-950 via-blue-950 to-primary-800 p-5 text-white shadow-sm sm:p-6 ${
+              signupTrend.length > 0 ? '' : 'xl:col-span-3'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="admin-activity-heading" className="text-lg font-semibold">Engagement & live activity</h2>
+                <p className="mt-1 text-sm text-blue-100/75">Recent activity across the platform.</p>
+              </div>
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/10 text-sky-200">
+                <Radio className="size-4" aria-hidden="true" />
+              </span>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              {activityMetrics.map((metric) => {
+                const Icon = metric.icon
+                const value = dashboardCount(summary, metric.key)
+                return (
+                  <article key={metric.key} className="rounded-xl border border-white/10 bg-white/[0.08] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Icon className="size-4 text-sky-200" aria-hidden="true" />
+                      <p className="text-xl font-semibold tabular-nums">{value === undefined ? '—' : value.toLocaleString()}</p>
+                    </div>
+                    <p className="mt-2 text-xs leading-4 text-blue-100/80">{metric.label}</p>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        )}
+      </div>
 
       <section aria-labelledby="admin-queues-heading" className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 id="admin-queues-heading" className="text-lg font-semibold text-ink-900">Needs attention</h2>
             <p className="mt-1 text-sm text-ink-500">Work waiting in each operational queue.</p>
           </div>
-          <span className="text-sm text-ink-500">
+          <span className="rounded-full border border-sky-100 bg-white px-3 py-1.5 text-xs font-medium text-ink-600">
             {totalAttention === undefined ? '—' : totalAttention.toLocaleString()} open items · {attentionStats.length} queues
           </span>
         </div>
-        <div className="divide-y divide-ink-100 border-y border-ink-100">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {attentionStats.map((stat) => {
             const Icon = stat.icon
             const value = dashboardCount(summary, stat.key)
+            const hasItems = (value ?? 0) > 0
             const content = (
               <>
-                <span className="flex min-w-0 items-center gap-3">
-                  <Icon className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
-                  <span className="truncate font-medium text-ink-800">{stat.label}</span>
-                </span>
-                <span className="flex items-center gap-4">
-                  <span
-                    className="hidden h-1.5 w-28 overflow-hidden rounded-full bg-ink-100 sm:block"
-                    role="progressbar"
-                    aria-label={`${stat.label} relative queue size`}
-                    aria-valuemin={0}
-                    aria-valuemax={largestQueue}
-                    aria-valuenow={value ?? 0}
-                  >
-                    <span
-                      className="block h-full rounded-full bg-primary-500"
-                      style={{ width: `${((value ?? 0) / largestQueue) * 100}%` }}
-                    />
+                <div className="flex items-start justify-between gap-3">
+                  <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${hasItems ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                    <Icon className="size-5" aria-hidden="true" />
                   </span>
-                  <span className="w-10 text-right font-semibold tabular-nums text-ink-900">
+                  <span className={`min-w-9 rounded-full px-2.5 py-1 text-center text-sm font-semibold tabular-nums ${hasItems ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
                     {value === undefined ? '—' : value.toLocaleString()}
                   </span>
+                </div>
+                <p className="mt-4 text-sm font-medium leading-5 text-ink-800">{stat.label}</p>
+                <span
+                  className="mt-3 block h-1.5 overflow-hidden rounded-full bg-ink-100"
+                  role="progressbar"
+                  aria-label={`${stat.label} relative queue size`}
+                  aria-valuemin={0}
+                  aria-valuemax={largestQueue}
+                  aria-valuenow={value ?? 0}
+                >
+                  <span
+                    className={`block h-full rounded-full ${hasItems ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${((value ?? 0) / largestQueue) * 100}%` }}
+                  />
                 </span>
               </>
             )
@@ -1622,12 +1951,12 @@ export function AdminDashboardPage() {
               <Link
                 key={stat.key}
                 to={href}
-                className="flex min-h-14 items-center justify-between gap-4 px-2 outline-none transition-colors hover:bg-ink-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+                className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm outline-none transition-all hover:-translate-y-0.5 hover:border-primary-200 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary-500"
               >
                 {content}
               </Link>
             ) : (
-              <div key={stat.key} className="flex min-h-14 items-center justify-between gap-4 px-2">
+              <div key={stat.key} className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm">
                 {content}
               </div>
             )
