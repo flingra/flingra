@@ -35,3 +35,13 @@ Backend engineer TODO (not implemented in this frontend-only change)
  - Implement idempotent `POST /posts/{postId}/unlock`: authorize an eligible viewer, atomically debit the buyer once, credit the creator using the existing wallet ledger, and persist permanent access for that buyer/post. Apply configured payout deductions server-side when earnings are paid out; never trust price or authorization values from the frontend. Define refund/dispute handling before enabling sales.
  - Ensure creator post listings always show originals to their owner; discovery/profile listings show the price and count but keep locked original media inaccessible until the unlock succeeds. Return updated post data after purchase and support transaction-safe retries.
  - Add backend tests for female-only paid creation, public/photo-only constraints, admin range enforcement and changes, no original-media URL leakage before purchase, permanent unlock entitlements, wallet debit/creator credit idempotency, and access after purchase.
+
+Women's call rewards page
+Frontend delivered
+ - Added a women-only Offers page linked from the Wallet screen. It lists the two upcoming call rewards: four inbound calls of at least 15 continuous minutes each, or one inbound call of at least 30 continuous minutes.
+ - Both cards show ₦4,000 as the gross reward and prominently explain that actual payout can be lower after applicable platform charges. The page labels offers as upcoming and says tracking is inactive until launch.
+
+Backend/product work still required (not implemented in this frontend-only change)
+ - Define and publish offer start/end times, status, qualifying call rules, account/identity eligibility, and whether a single 30-minute call may qualify for both offers. The frontend currently presents the requested offer descriptions but does not track eligibility.
+ - Implement backend offer configuration and APIs so admins can create/update/activate upcoming offers and eligible women can see current terms and dates. Do not mark an offer active until the qualification and payout path are ready.
+ - Track qualifying inbound connected-call duration server-side, prevent duplicate reward claims, record gross rewards in the wallet ledger, apply configured deductions only in the payout calculation, and return a clear reward/payout status to the member. Add tests for exact duration boundaries, repeated calls, retries, offer expiry, duplicate claims, and net payout calculations.

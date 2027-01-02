@@ -47,6 +47,7 @@ const GiftShopPage = lazyPage(() => import('@/features/wallet/pages/gift-shop-pa
 const RedeemGiftsPage = lazyPage(() => import('@/features/wallet/pages/redeem-gifts-page'), 'RedeemGiftsPage')
 const ReferralsPage = lazyPage(() => import('@/features/wallet/pages/referrals-page'), 'ReferralsPage')
 const PayoutPage = lazyPage(() => import('@/features/wallet/pages/payout-page'), 'PayoutPage')
+const OffersPage = lazyPage(() => import('@/features/wallet/pages/offers-page'), 'OffersPage')
 const CreditStorePage = lazyPage(() => import('@/features/wallet/pages/credit-store-page'), 'CreditStorePage')
 const AdminAccountsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAccountsPage')
 const AdminAuditPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminAuditPage')
@@ -280,6 +281,16 @@ export function AppRouter() {
             <ProtectedRoute allow={['active']}>
               <WomanEarningsRoute>
                 <PayoutPage />
+              </WomanEarningsRoute>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="offers"
+          element={
+            <ProtectedRoute allow={['active']}>
+              <WomanEarningsRoute>
+                <OffersPage />
               </WomanEarningsRoute>
             </ProtectedRoute>
           }
