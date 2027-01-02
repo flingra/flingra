@@ -24,7 +24,7 @@ import {
 } from '@/lib/api/wallet'
 import { getCurrentLocationLink, listEmergencyContacts, notifyMeetupArrival } from '@/lib/api/safety'
 import { useSessionStore } from '@/lib/stores/session-store'
-import { ApiError, type DirectMessage } from '@/lib/api/types'
+import { ApiError, type DirectMessage, type MeetupPayment } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
 import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
 import { Textarea } from '@/components/ui/textarea'
@@ -69,6 +69,7 @@ export function ChatPage() {
   const [publicVenueConfirmed, setPublicVenueConfirmed] = useState(false)
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [acceptingScheduleId, setAcceptingScheduleId] = useState<string | null>(null)
+  const acceptingScheduleRef = useRef(false)
   const [cancellingScheduleId, setCancellingScheduleId] = useState<string | null>(null)
   const [checkingInPaymentId, setCheckingInPaymentId] = useState<string | null>(null)
   const [checkedInPaymentIds, setCheckedInPaymentIds] = useState<Set<string>>(() => new Set())
@@ -305,10 +306,14 @@ export function ChatPage() {
   }
 
   async function handleAcceptSchedule(paymentId: string, scheduleId: string) {
+    if (acceptingScheduleRef.current) return
+    acceptingScheduleRef.current = true
     setAcceptingScheduleId(scheduleId)
     try {
-      await acceptMeetupSchedule(paymentId, scheduleId)
-      await refreshPayments()
+      const acceptedPayment = await acceptMeetupSchedule(paymentId, scheduleId)
+      queryClient.setQueryData<MeetupPayment[]>(['meetup-payments'], (current) =>
+        current?.map((payment) => payment.id === acceptedPayment.id ? acceptedPayment : payment),
+      )
       showToast({ title: 'Meetup time confirmed', variant: 'success' })
     } catch (error) {
       showToast({
@@ -317,6 +322,7 @@ export function ChatPage() {
         variant: 'error',
       })
     } finally {
+      acceptingScheduleRef.current = false
       setAcceptingScheduleId(null)
     }
   }
