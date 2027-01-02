@@ -15,12 +15,40 @@ from app.database import (
     _apply_monitored_account_actions_migration,
     _apply_meetup_schedules_payout_deductions_migration,
     _apply_paid_photo_posts_migration,
+    _apply_payout_processing_control_migration,
     _apply_signed_media_uploads_migration,
     _apply_social_profile_posts_migration,
     _apply_two_factor_challenge_repair_migration,
     run_migrations,
 )
 from app.migrate import is_database_permission_error
+
+
+def test_payout_processing_migration_uses_admin_id_collation() -> None:
+    connection = MagicMock()
+    connection.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "column_type": "char(32)",
+        "character_set": "utf8mb4",
+        "collation": "utf8mb4_unicode_ci",
+    }
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000048_payout_processing_control.sql"
+    )
+
+    _apply_payout_processing_control_migration(connection, migration_path)
+
+    create_control_sql = connection.exec_driver_sql.call_args_list[0].args[0]
+    assert "COLLATE=utf8mb4_0900_ai_ci" not in create_control_sql
+    assert "COLLATE=utf8mb4_unicode_ci" in create_control_sql
+    assert (
+        "updated_by_admin_id CHAR(32) CHARACTER SET utf8mb4 "
+        "COLLATE utf8mb4_unicode_ci NULL"
+    ) in create_control_sql
+    assert connection.exec_driver_sql.call_count == 3
 
 
 @pytest.mark.parametrize(
