@@ -4,8 +4,8 @@ import { CircleAlert, WifiOff } from 'lucide-react'
 import { API_BASE_URL, fetchWithNetworkRetry } from '@/lib/api/client'
 
 const HEALTH_CHECK_INTERVAL_MS = 8_000
-const HEALTH_CHECK_TIMEOUT_MS = 4_000
-const FAILURES_BEFORE_BLOCKING = 2
+const HEALTH_CHECK_TIMEOUT_MS = 10_000
+const FAILURES_BEFORE_BLOCKING = 3
 const SUCCESSES_BEFORE_RECOVERY = 2
 
 export function NetworkStatusMonitor() {
@@ -146,10 +146,12 @@ export function NetworkStatusMonitor() {
             : <CircleAlert className="size-8" aria-hidden="true" />}
         </div>
         <h1 id="network-status-title" className="mt-6 text-xl font-bold">
-          {browserOffline ? "You're offline" : 'Connection interrupted'}
+          {browserOffline ? "You're offline" : 'Flingra is temporarily unavailable'}
         </h1>
         <p id="network-status-description" className="mt-3 text-sm leading-6 text-ink-500">
-          Your current screen is being kept open. You can continue where you left off when your connection is stable again.
+          {browserOffline
+            ? 'Your device reports that it is offline. Your current screen is being kept open.'
+            : "We can't reach Flingra right now. This may be a temporary service issue or a network interruption. Your current screen is being kept open."}
         </p>
         <p className="mt-5 text-xs leading-5 text-ink-400">
           Keep this tab open. Refreshing during a connection interruption may interrupt an action in progress.

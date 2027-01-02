@@ -66,6 +66,20 @@ export interface MeetupDisputeItem {
   updatedAt: string
 }
 
+export type PayoutDeductionId = 'vat' | 'transfer_fee' | 'app_fee' | 'other'
+export type PayoutDeductionMode = 'percentage' | 'fixed'
+
+export interface PayoutDeduction {
+  id: PayoutDeductionId
+  enabled: boolean
+  mode: PayoutDeductionMode
+  value: number
+}
+
+export interface PayoutDeductionSettings {
+  charges: PayoutDeduction[]
+}
+
 export interface AdminUser {
   accountId: string
   email: string | null
@@ -274,6 +288,20 @@ export async function adminRequest<T>(
   }
   if (response.status === 204) return undefined as T
   return (await response.json()) as T
+}
+
+export async function getPayoutDeductionSettings(): Promise<PayoutDeductionSettings> {
+  return adminRequest<PayoutDeductionSettings>('/admin/payout-deductions')
+}
+
+export async function savePayoutDeductionSettings(
+  settings: PayoutDeductionSettings,
+): Promise<PayoutDeductionSettings> {
+  return adminRequest<PayoutDeductionSettings>('/admin/payout-deductions', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  })
 }
 
 export function adminMediaUrl(path: string): string {

@@ -55,6 +55,10 @@ const AdminMeetupDisputesPage = lazyPage(() => import('@/features/admin/admin-pa
 const AdminReviewsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminReviewsPage')
 const AdminSafetyReviewsPage = lazyPage(() => import('@/features/admin/admin-pages'), 'AdminSafetyReviewsPage')
 const AdminCoinPricingPage = lazyPage(() => import('@/features/admin/pages/admin-coin-pricing-page'), 'AdminCoinPricingPage')
+const AdminPayoutDeductionsPage = lazyPage(
+  () => import('@/features/admin/pages/admin-payout-deductions-page'),
+  'AdminPayoutDeductionsPage',
+)
 const AdminAuditEventsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminAuditEventsPage')
 const AdminContentPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminContentPage')
 const AdminDashboardPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminDashboardPage')
@@ -318,6 +322,7 @@ export function AppRouter() {
           <Route path="admin/admins" element={<AdminAccountsPage />} />
           <Route path="admin/audit" element={<AdminAuditPage />} />
           <Route path="admin/coin-pricing" element={<AdminCoinPricingPage />} />
+          <Route path="admin/payout-deductions" element={<AdminPayoutDeductionsPage />} />
           <Route path="admin/safety-reviews" element={<AdminSafetyReviewsPage />} />
           <Route path="admin/safety-reports" element={<AdminSafetyReportsPage />} />
           <Route path="admin/meetup-disputes" element={<AdminMeetupDisputesPage />} />

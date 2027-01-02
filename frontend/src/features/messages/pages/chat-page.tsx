@@ -1,7 +1,7 @@
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Check, CheckCheck, CircleAlert, FileText, HeartHandshake, Loader2, LockKeyhole, Paperclip, Send } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Check, CheckCheck, CircleAlert, FileText, HeartHandshake, HeartPulse, Loader2, LockKeyhole, MapPin, Paperclip, Send, Siren } from 'lucide-react'
 import { Avatar } from '@/components/ui/avatar'
 import { ProfileAvatarLink } from '@/components/ui/profile-avatar-link'
 import { Button } from '@/components/ui/button'
@@ -13,11 +13,26 @@ import { ErrorState } from '@/components/ui/state-message'
 import { useToast } from '@/components/ui/toast'
 import { listMessages, listThreads, proposePaymentInChat, sendMessage, uploadChatAttachment } from '@/lib/api/chat'
 import { getOwnProfile, getProfile } from '@/lib/api/profiles'
-import { acceptMeetupPayment, cancelMeetupPayment, declineMeetupPayment, listMeetupPayments } from '@/lib/api/wallet'
+import {
+  acceptMeetupPayment,
+  acceptMeetupSchedule,
+  cancelMeetupPayment,
+  declineMeetupPayment,
+  listMeetupPayments,
+  proposeMeetupSchedule,
+} from '@/lib/api/wallet'
+import { getCurrentLocationLink, listEmergencyContacts, notifyEmergencyContacts } from '@/lib/api/safety'
 import { useSessionStore } from '@/lib/stores/session-store'
 import { ApiError, type DirectMessage } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
 import { useRealtimeFallbackRefetchInterval } from '@/lib/api/realtime'
+import { Textarea } from '@/components/ui/textarea'
+
+function defaultMeetupDateTime() {
+  const date = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  date.setMinutes(0, 0, 0)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+}
 
 type LocalMessageStatus = 'pending' | 'failed'
 type ChatMessage = DirectMessage & { localStatus?: LocalMessageStatus }
@@ -40,6 +55,20 @@ export function ChatPage() {
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [proposingPayment, setProposingPayment] = useState(false)
+  const [healthDialogOpen, setHealthDialogOpen] = useState(false)
+  const [hivStatus, setHivStatus] = useState('')
+  const [stiScreening, setStiScreening] = useState('')
+  const [saferSexPreference, setSaferSexPreference] = useState('')
+  const [healthNotes, setHealthNotes] = useState('')
+  const [healthShareConsent, setHealthShareConsent] = useState(false)
+  const [sharingHealthInfo, setSharingHealthInfo] = useState(false)
+  const [scheduleFormPaymentId, setScheduleFormPaymentId] = useState<string | null>(null)
+  const [scheduleDateTime, setScheduleDateTime] = useState(defaultMeetupDateTime)
+  const [scheduleVenue, setScheduleVenue] = useState('')
+  const [savingSchedule, setSavingSchedule] = useState(false)
+  const [acceptingScheduleId, setAcceptingScheduleId] = useState<string | null>(null)
+  const [checkingInPaymentId, setCheckingInPaymentId] = useState<string | null>(null)
+  const [checkedInPaymentIds, setCheckedInPaymentIds] = useState<Set<string>>(() => new Set())
   const [responding, setResponding] = useState<{
     id: string
     action: 'accept' | 'decline' | 'cancel'
@@ -71,6 +100,15 @@ export function ChatPage() {
     queryKey: ['meetup-payments'],
     queryFn: listMeetupPayments,
   })
+  const hasConfirmedMeetup = meetupPayments.some(
+    (payment) => payment.status === 'held' && payment.schedule?.status === 'confirmed',
+  )
+  const emergencyContactsQuery = useQuery({
+    queryKey: ['emergency-contacts'],
+    queryFn: listEmergencyContacts,
+    enabled: ownProfile?.gender === 'woman' && hasConfirmedMeetup,
+  })
+  const emergencyContacts = emergencyContactsQuery.data ?? []
   const visibleMessages: ChatMessage[] = [
     ...messages,
     ...optimisticMessages.filter((pending) => (
@@ -194,6 +232,116 @@ export function ChatPage() {
       })
     } finally {
       setProposingPayment(false)
+    }
+  }
+
+  function closeHealthDialog() {
+    setHealthDialogOpen(false)
+    setHivStatus('')
+    setStiScreening('')
+    setSaferSexPreference('')
+    setHealthNotes('')
+    setHealthShareConsent(false)
+  }
+
+  async function handleShareHealthInfo() {
+    if (!healthShareConsent) return
+    const answers = [
+      hivStatus && `HIV status (self-reported): ${hivStatus}`,
+      stiScreening && `Most recent STI screening: ${stiScreening}`,
+      saferSexPreference && `Safer-sex preference: ${saferSexPreference}`,
+      healthNotes.trim() && `Health considerations: ${healthNotes.trim()}`,
+    ].filter((answer): answer is string => Boolean(answer))
+    if (!answers.length) return
+
+    setSharingHealthInfo(true)
+    try {
+      await sendMessage(threadId, `Health and boundaries I chose to share:\n${answers.join('\n')}`)
+      await refresh()
+      closeHealthDialog()
+      showToast({ title: 'Health details shared in this chat', variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not share health details',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setSharingHealthInfo(false)
+    }
+  }
+
+  async function handleProposeSchedule(paymentId: string) {
+    const date = new Date(scheduleDateTime)
+    if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
+      showToast({ title: 'Choose a future date and time', variant: 'error' })
+      return
+    }
+    if (!scheduleVenue.trim()) {
+      showToast({ title: 'Add a public meeting place', variant: 'error' })
+      return
+    }
+
+    setSavingSchedule(true)
+    try {
+      await proposeMeetupSchedule(paymentId, date.toISOString(), scheduleVenue.trim())
+      setScheduleFormPaymentId(null)
+      setScheduleVenue('')
+      await refreshPayments()
+      showToast({ title: 'Time and place proposed', description: 'The other person must agree before it is confirmed.', variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not propose a meetup time',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setSavingSchedule(false)
+    }
+  }
+
+  async function handleAcceptSchedule(paymentId: string, scheduleId: string) {
+    setAcceptingScheduleId(scheduleId)
+    try {
+      await acceptMeetupSchedule(paymentId, scheduleId)
+      await refreshPayments()
+      showToast({ title: 'Meetup time confirmed', variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not confirm this time',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setAcceptingScheduleId(null)
+    }
+  }
+
+  async function handleMeetupCheckIn(payment: (typeof meetupPayments)[number]) {
+    if (!payment.schedule || payment.schedule.status !== 'confirmed') return
+    setCheckingInPaymentId(payment.id)
+    try {
+      const locationLink = await getCurrentLocationLink()
+      await notifyEmergencyContacts(
+        `I have arrived for my meetup with ${payment.fromName} at ${payment.schedule.venue}.`,
+        locationLink ?? undefined,
+      )
+      setCheckedInPaymentIds((current) => new Set(current).add(payment.id))
+      showToast({
+        title: 'Emergency contacts notified',
+        description: locationLink
+          ? 'The agreed venue and your current location were shared.'
+          : 'The agreed venue was shared. Your current location was unavailable.',
+        variant: 'success',
+      })
+    } catch (error) {
+      showToast({
+        title: 'Could not notify emergency contacts',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setCheckingInPaymentId(null)
     }
   }
 
@@ -357,6 +505,145 @@ export function ChatPage() {
                       <p className="mt-0.5 text-xs font-medium capitalize text-amber-700">{payment.status}</p>
                       {payment.status === 'proposed' && (
                         <p className="mt-1 text-xs text-ink-500">Funds are reserved until you respond.</p>
+                      )}
+                      {payment.status === 'held' && (
+                        <div className="mt-3 border-t border-amber-200 pt-3">
+                          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-ink-900">
+                            <CalendarDays className="size-4 text-amber-700" aria-hidden="true" />
+                            Agree on a meetup
+                          </h3>
+                          {payment.schedule && (
+                            <div className="mt-2 rounded-xl bg-white/80 p-3 text-sm text-ink-700">
+                              <p className="font-semibold">
+                                {new Date(payment.schedule.scheduledAt).toLocaleString()}
+                              </p>
+                              <p className="mt-1 flex items-start gap-1.5">
+                                <MapPin className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                                <span>{payment.schedule.venue}</span>
+                              </p>
+                              {payment.schedule.status === 'proposed' && payment.schedule.proposedById !== accountId ? (
+                                <Button
+                                  size="sm"
+                                  className="mt-3"
+                                  loading={acceptingScheduleId === payment.schedule.id}
+                                  disabled={acceptingScheduleId !== null || savingSchedule}
+                                  onClick={() => handleAcceptSchedule(payment.id, payment.schedule!.id)}
+                                >
+                                  Agree to this time
+                                </Button>
+                              ) : payment.schedule.status === 'proposed' ? (
+                                <p className="mt-2 text-xs text-amber-800">Waiting for the other person to agree.</p>
+                              ) : (
+                                <p className="mt-2 text-xs font-medium text-success">Both of you agreed to this meetup.</p>
+                              )}
+                            </div>
+                          )}
+                          {scheduleFormPaymentId === payment.id ? (
+                            <div className="mt-3 flex flex-col gap-3">
+                              <Field id={`meetup-date-${payment.id}`} label="Date and time">
+                                <Input
+                                  id={`meetup-date-${payment.id}`}
+                                  type="datetime-local"
+                                  min={defaultMeetupDateTime()}
+                                  value={scheduleDateTime}
+                                  onChange={(event) => setScheduleDateTime(event.target.value)}
+                                />
+                              </Field>
+                              <Field
+                                id={`meetup-venue-${payment.id}`}
+                                label="Public meeting place"
+                                hint="Choose a busy, public place. Don't use a home address."
+                              >
+                                <Input
+                                  id={`meetup-venue-${payment.id}`}
+                                  value={scheduleVenue}
+                                  maxLength={240}
+                                  onChange={(event) => setScheduleVenue(event.target.value)}
+                                  placeholder="e.g. A café in Victoria Island"
+                                />
+                              </Field>
+                              <div className="flex gap-2">
+                                <Button
+                                  size="sm"
+                                  loading={savingSchedule}
+                                  disabled={!scheduleVenue.trim() || acceptingScheduleId !== null}
+                                  onClick={() => void handleProposeSchedule(payment.id)}
+                                >
+                                  Propose time
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={savingSchedule}
+                                  onClick={() => setScheduleFormPaymentId(null)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="mt-3"
+                              disabled={savingSchedule || acceptingScheduleId !== null}
+                              onClick={() => {
+                                setScheduleDateTime(defaultMeetupDateTime())
+                                setScheduleVenue('')
+                                setScheduleFormPaymentId(payment.id)
+                              }}
+                            >
+                              {payment.schedule?.status === 'confirmed' ? 'Suggest a different time' : 'Propose a date and time'}
+                            </Button>
+                          )}
+                          {ownProfile?.gender === 'woman' && payment.schedule?.status === 'confirmed' && (
+                            <div className="mt-3 rounded-xl border border-danger/15 bg-danger/5 p-3">
+                              {checkedInPaymentIds.has(payment.id) ? (
+                                <p role="status" className="text-sm font-semibold text-ink-800">
+                                  Your emergency contacts were notified for this meetup.
+                                </p>
+                              ) : (
+                                <>
+                                  <p className="text-xs leading-relaxed text-ink-600">
+                                    When you arrive, this sends {payment.fromName}’s profile name, the agreed venue,
+                                    and—if you allow it—your one-time current location to your emergency contacts.
+                                    Flingra will not share his live device location.
+                                  </p>
+                                  {emergencyContactsQuery.isPending ? (
+                                    <p role="status" className="mt-2 text-xs text-ink-500">Checking your emergency contacts…</p>
+                                  ) : emergencyContactsQuery.isError ? (
+                                    <div className="mt-2 flex items-center justify-between gap-3">
+                                      <p role="alert" className="text-xs text-danger">Could not load your emergency contacts.</p>
+                                      <Button size="sm" variant="outline" onClick={() => void emergencyContactsQuery.refetch()}>
+                                        Retry
+                                      </Button>
+                                    </div>
+                                  ) : emergencyContacts.length === 0 ? (
+                                    <Link
+                                      to="/safety/emergency-contacts"
+                                      className="mt-2 inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-primary-700 hover:underline"
+                                    >
+                                      <Siren className="size-4" aria-hidden="true" />
+                                      Add emergency contacts first
+                                    </Link>
+                                  ) : (
+                                    <Button
+                                      variant="destructive"
+                                      size="sm"
+                                      className="mt-3"
+                                      loading={checkingInPaymentId === payment.id}
+                                      disabled={checkingInPaymentId !== null}
+                                      onClick={() => void handleMeetupCheckIn(payment)}
+                                    >
+                                      <Siren className="size-4" aria-hidden="true" />
+                                      I’ve arrived — alert my contacts
+                                    </Button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       )}
                       {canRespond && (
                         <div className="mt-2 flex gap-2">
@@ -556,6 +843,17 @@ export function ChatPage() {
                     <HeartHandshake className="size-4" aria-hidden="true" />
                   </button>
                 )}
+                {ownProfile?.gender === 'woman' && (
+                  <button
+                    type="button"
+                    onClick={() => setHealthDialogOpen(true)}
+                    aria-label="Share health and boundaries"
+                    title="Share health and boundaries"
+                    className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-primary-700 transition-colors hover:bg-primary-50"
+                  >
+                    <HeartPulse className="size-4" aria-hidden="true" />
+                  </button>
+                )}
                 <input
                   value={text}
                   onChange={(event) => setText(event.target.value)}
@@ -601,6 +899,99 @@ export function ChatPage() {
           >
             Send proposal
           </Button>
+        </div>
+      </Dialog>
+      <Dialog
+        open={healthDialogOpen}
+        onClose={() => !sharingHealthInfo && closeHealthDialog()}
+        title="Health & boundaries"
+        description={`Choose what, if anything, you want to share with ${thread.otherName}. Nothing is sent unless you confirm below.`}
+      >
+        <div className="flex flex-col gap-4">
+          <p className="rounded-xl bg-amber-50 p-3 text-xs leading-relaxed text-ink-700">
+            These answers are optional and self-reported. Flingra does not verify them. Anything you send becomes a
+            message in this chat and can be seen by {thread.otherName}; this is not medical advice.
+          </p>
+          <Field id="health-hiv-status" label="HIV status" optional>
+            <select
+              id="health-hiv-status"
+              value={hivStatus}
+              onChange={(event) => setHivStatus(event.target.value)}
+              className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3 text-sm text-ink-900"
+            >
+              <option value="">Don’t include this</option>
+              <option value="Positive">Positive</option>
+              <option value="Negative">Negative</option>
+              <option value="Unknown">Unknown</option>
+              <option value="Prefer not to say">Prefer not to say</option>
+            </select>
+          </Field>
+          <Field id="health-sti-screening" label="Most recent STI screening" optional>
+            <select
+              id="health-sti-screening"
+              value={stiScreening}
+              onChange={(event) => setStiScreening(event.target.value)}
+              className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3 text-sm text-ink-900"
+            >
+              <option value="">Don’t include this</option>
+              <option value="Within the past 3 months">Within the past 3 months</option>
+              <option value="3–12 months ago">3–12 months ago</option>
+              <option value="More than 12 months ago">More than 12 months ago</option>
+              <option value="Never or unsure">Never or unsure</option>
+              <option value="Prefer not to say">Prefer not to say</option>
+            </select>
+          </Field>
+          <Field id="health-safer-sex" label="Safer-sex preference" optional>
+            <select
+              id="health-safer-sex"
+              value={saferSexPreference}
+              onChange={(event) => setSaferSexPreference(event.target.value)}
+              className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3 text-sm text-ink-900"
+            >
+              <option value="">Don’t include this</option>
+              <option value="Condoms">Condoms</option>
+              <option value="Discuss together first">Discuss together first</option>
+              <option value="Prefer not to say">Prefer not to say</option>
+            </select>
+          </Field>
+          <Field id="health-notes" label="Other health considerations" optional hint="Only include what you're comfortable sharing.">
+            <Textarea
+              id="health-notes"
+              value={healthNotes}
+              onChange={(event) => setHealthNotes(event.target.value)}
+              maxLength={240}
+              placeholder="Optional"
+            />
+          </Field>
+          <label className="flex cursor-pointer items-start gap-2.5 text-sm leading-relaxed text-ink-700">
+            <input
+              type="checkbox"
+              checked={healthShareConsent}
+              onChange={(event) => setHealthShareConsent(event.target.checked)}
+              className="mt-0.5 size-4 accent-primary-600"
+            />
+            <span>
+              I understand these details will be sent to {thread.otherName} in this chat and may remain in chat history.
+            </span>
+          </label>
+          <div className="flex gap-3">
+            <Button
+              variant="secondary"
+              className="flex-1"
+              disabled={sharingHealthInfo}
+              onClick={closeHealthDialog}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="flex-1"
+              loading={sharingHealthInfo}
+              disabled={!healthShareConsent || (!hivStatus && !stiScreening && !saferSexPreference && !healthNotes.trim())}
+              onClick={() => void handleShareHealthInfo()}
+            >
+              Share selected details
+            </Button>
+          </div>
         </div>
       </Dialog>
     </div>

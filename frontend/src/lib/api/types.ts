@@ -286,6 +286,15 @@ export interface MeetupPayment {
   createdAt: string
   resolvedAt?: string
   expiresAt?: string | null
+  schedule?: MeetupSchedule | null
+}
+
+export interface MeetupSchedule {
+  id: string
+  status: 'proposed' | 'confirmed'
+  proposedById: string
+  scheduledAt: string
+  venue: string
 }
 
 export interface AdminReviewRequest {

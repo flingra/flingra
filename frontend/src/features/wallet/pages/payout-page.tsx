@@ -16,6 +16,8 @@ import { getBankAccount, listPayoutBanks, listPayoutRequests, requestPayout, sav
 import { ApiError } from '@/lib/api/types'
 import { StepUpDialog, type StepUpCredentials } from '@/components/ui/step-up-dialog'
 
+const PAYOUTS_ENABLED = false
+
 export function PayoutPage() {
   const { showToast } = useToast()
   const queryClient = useQueryClient()
@@ -86,6 +88,11 @@ export function PayoutPage() {
   }
 
   async function handleRequestPayout(credentials: StepUpCredentials) {
+    if (!PAYOUTS_ENABLED) {
+      showToast({ title: 'Payouts temporarily unavailable', variant: 'error' })
+      return
+    }
+
     const amountNaira = Number(amount)
     if (!Number.isSafeInteger(amountNaira) || amountNaira < 100 || amountNaira > 10_000_000) {
       showToast({ title: 'Enter a valid amount', description: 'Payouts must be between ₦100 and ₦10,000,000.', variant: 'error' })
@@ -231,6 +238,9 @@ export function PayoutPage() {
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-ink-900">Withdraw funds</h2>
+            {!PAYOUTS_ENABLED && (
+              <p role="status" className="mt-1 text-sm text-ink-500">Payout requests are temporarily unavailable.</p>
+            )}
             {balanceError ? (
               <button type="button" onClick={() => void refetchBalance()} className="mt-1 text-left text-sm font-medium text-danger hover:underline">
                 Balance unavailable · Retry
@@ -264,7 +274,8 @@ export function PayoutPage() {
           <Button
             loading={requesting}
             disabled={
-              !bankAccount
+              !PAYOUTS_ENABLED
+              || !bankAccount
               || bankLoading
               || bankLoadError
               || balanceError
@@ -276,7 +287,11 @@ export function PayoutPage() {
             }
             onClick={() => setStepUpAction('request-payout')}
           >
-            {retryAmount !== null ? 'Retry payout request' : 'Continue to confirmation'}
+            {!PAYOUTS_ENABLED
+              ? 'Payouts temporarily unavailable'
+              : retryAmount !== null
+                ? 'Retry payout request'
+                : 'Continue to confirmation'}
           </Button>
         </div>
       </Card>

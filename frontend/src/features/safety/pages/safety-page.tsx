@@ -60,6 +60,13 @@ export function SafetyPage() {
         Flingra can't guarantee the outcome of any meetup. These practices, and the tools below, lower your risk
         when meeting someone you've connected with online.
       </p>
+      <Card className="mt-4 border-warning/30 bg-warning/5">
+        <p className="text-sm leading-relaxed text-ink-700">
+          Flingra is not responsible for verifying or confirming information users provide, including profile details
+          and health answers. Treat self-reported information as unverified, ask questions directly, and make the
+          choices that feel right for your safety.
+        </p>
+      </Card>
 
       <div className="mt-6 overflow-hidden rounded-3xl border border-ink-100 bg-white shadow-soft">
         {QUICK_LINKS.map(({ to, icon: Icon, label, description }, index) => (
