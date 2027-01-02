@@ -14,9 +14,9 @@ from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException
 from app.feature_schemas import (
+    PhotoPostPricingRequest,
     PostCreateRequest,
     PostResponse,
-    PhotoPostPricingRequest,
     PostVisibilityUpdateRequest,
     StatusResponse,
 )
