@@ -17,7 +17,7 @@ from app.routes.calls import process_call_lifecycle
 from app.routes.chat import expire_pending_meetup_payments
 from app.routes.commerce import reconcile_pending_wallet_top_ups
 from app.routes.livestreams import process_live_stream_lifecycle
-from app.routes.payouts import reconcile_initiating_payouts
+from app.routes.payouts import process_deferred_payout_webhooks, reconcile_initiating_payouts
 from app.storage import CloudinaryObjectStorage, ObjectStorage
 
 logger = logging.getLogger("uvicorn.error")
@@ -747,7 +747,8 @@ def main() -> None:
                     finally:
                         last_wallet_top_up_reconciliation = time.monotonic()
                 try:
-                    payouts_reconciled = reconcile_initiating_payouts(db, settings, limit=args.limit)
+                    payouts_reconciled += process_deferred_payout_webhooks(db, limit=args.limit)
+                    payouts_reconciled += reconcile_initiating_payouts(db, settings, limit=args.limit)
                 except ServiceUnavailable as exc:
                     logger.error("Payout reconciliation worker failed: %s", exc.message)
                 except SQLAlchemyError:

@@ -475,6 +475,31 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
         )
         connection.exec_driver_sql(
             """
+            CREATE TABLE payout_processing_control (
+                id INTEGER PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                reason TEXT, updated_by_admin_id TEXT,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            INSERT INTO payout_processing_control (id, enabled)
+            VALUES (1, FALSE)
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE payout_webhook_events (
+                id TEXT PRIMARY KEY, reference TEXT NOT NULL, event_type TEXT NOT NULL,
+                payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                received_at DATETIME DEFAULT CURRENT_TIMESTAMP, processed_at DATETIME,
+                UNIQUE(reference, event_type)
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
             INSERT INTO payout_deduction_settings (id, enabled, mode, value) VALUES
                 ('vat', FALSE, 'percentage', 0),
                 ('transfer_fee', FALSE, 'fixed', 0),

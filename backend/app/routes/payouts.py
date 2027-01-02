@@ -1,8 +1,9 @@
+import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request
 from sqlalchemy import text
@@ -14,6 +15,7 @@ from app.config import Settings
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
 from app.feature_schemas import PayoutBankAccountRequest, PayoutRequestBody
+from app.payout_control import payout_processing_enabled
 from app.paystack import (
     create_transfer_recipient,
     ensure_configured,
@@ -234,6 +236,12 @@ def request_payout(
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict[str, str | int | float]:
     require_wallet_ready(account)
+    if not payout_processing_enabled(db, lock=True):
+        raise ApiException(
+            "PAYOUTS_PAUSED",
+            "Payout processing is temporarily paused. Your wallet has not been debited.",
+            503,
+        )
     ensure_configured(settings)
     if not idempotency_key or not IDEMPOTENCY_KEY_PATTERN.fullmatch(idempotency_key):
         raise ApiException("IDEMPOTENCY_KEY_REQUIRED", "Provide a valid Idempotency-Key header.", 400)
@@ -386,6 +394,18 @@ def request_payout(
     )
     db.commit()
 
+    if not payout_processing_enabled(db, lock=True):
+        row = db.execute(
+            text(
+                """
+                SELECT id, reference, amount_kobo, net_amount_kobo, status, created_at
+                FROM payout_requests WHERE id = :id
+                """
+            ),
+            {"id": payout_id},
+        ).mappings().one()
+        return _payout_response(row)
+
     transfer = initiate_transfer(
         settings,
         amount_kobo=net_amount_kobo,
@@ -437,13 +457,17 @@ def list_payouts(
 
 def settle_paystack_transfer(
     db: Session,
-    request: Request,
+    request: Request | None,
     event_type: str,
     data: dict[str, Any],
-) -> bool:
+) -> Literal["processed", "deferred", "ignored"]:
     reference = data.get("reference")
     if not isinstance(reference, str):
-        return False
+        return "ignored"
+    if not payout_processing_enabled(db, lock=True):
+        _defer_payout_webhook_event(db, reference, event_type, data)
+        db.commit()
+        return "deferred"
     suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
     payout = db.execute(
         text(
@@ -457,22 +481,22 @@ def settle_paystack_transfer(
         {"reference": reference},
     ).mappings().first()
     if payout is None:
-        return False
+        return "ignored"
 
     if event_type == "transfer.success":
         if payout["status"] != "pending" and payout["status"] != "initiating":
-            return False
+            return "ignored"
         status = "completed"
     elif event_type == "transfer.reversed":
         if payout["status"] in {"failed", "reversed"}:
-            return False
+            return "ignored"
         status = "reversed"
     elif event_type == "transfer.failed":
         if payout["status"] in {"completed", "failed", "reversed"}:
-            return False
+            return "ignored"
         status = "failed"
     else:
-        return False
+        return "ignored"
 
     now = _now()
     if status in {"failed", "reversed"}:
@@ -534,7 +558,96 @@ def settle_paystack_transfer(
         },
     )
     db.commit()
-    return True
+    return "processed"
+
+
+def _defer_payout_webhook_event(
+    db: Session,
+    reference: str,
+    event_type: str,
+    data: dict[str, Any],
+) -> None:
+    dialect = db.get_bind().dialect.name
+    conflict_clause = (
+        "ON CONFLICT(reference, event_type) DO NOTHING"
+        if dialect == "sqlite"
+        else "ON DUPLICATE KEY UPDATE event_type = VALUES(event_type)"
+    )
+    db.execute(
+        text(
+            f"""
+            INSERT INTO payout_webhook_events (
+                id, reference, event_type, payload, status, received_at
+            )
+            VALUES (:id, :reference, :event_type, :payload, 'pending', :received_at)
+            {conflict_clause}
+            """
+        ),
+        {
+            "id": uuid.uuid4().hex,
+            "reference": reference,
+            "event_type": event_type,
+            "payload": json.dumps(data, separators=(",", ":"), ensure_ascii=True),
+            "received_at": _now(),
+        },
+    )
+
+
+def process_deferred_payout_webhooks(
+    db: Session,
+    *,
+    limit: int = 25,
+) -> int:
+    if limit < 1:
+        raise ValueError("Payout webhook processing limit must be positive.")
+    if not payout_processing_enabled(db, lock=True):
+        return 0
+    suffix = " FOR UPDATE SKIP LOCKED" if db.get_bind().dialect.name != "sqlite" else ""
+    rows = db.execute(
+        text(
+            """
+            SELECT id, reference, event_type, payload
+            FROM payout_webhook_events
+            WHERE status = 'pending'
+            ORDER BY received_at, id
+            LIMIT :limit
+            """
+            + suffix
+        ),
+        {"limit": limit},
+    ).mappings().all()
+    processed_count = 0
+    for row in rows:
+        payload = row["payload"]
+        if isinstance(payload, str):
+            payload = json.loads(payload)
+        if not isinstance(payload, dict):
+            raise ServiceUnavailable("A deferred payout webhook has invalid data.")
+        outcome = settle_paystack_transfer(
+            db,
+            None,
+            str(row["event_type"]),
+            payload,
+        )
+        if outcome == "deferred":
+            continue
+        db.execute(
+            text(
+                """
+                UPDATE payout_webhook_events
+                SET status = :status, processed_at = :now
+                WHERE id = :id AND status = 'pending'
+                """
+            ),
+            {
+                "status": "processed" if outcome == "processed" else "ignored",
+                "now": _now(),
+                "id": row["id"],
+            },
+        )
+        db.commit()
+        processed_count += 1
+    return processed_count
 
 
 def reconcile_initiating_payouts(
@@ -544,6 +657,8 @@ def reconcile_initiating_payouts(
     limit: int = 25,
     min_age_minutes: int = 5,
 ) -> int:
+    if not payout_processing_enabled(db, lock=True):
+        return 0
     ensure_configured(settings)
     cutoff = _now() - timedelta(minutes=min_age_minutes)
     suffix = " FOR UPDATE SKIP LOCKED" if db.get_bind().dialect.name != "sqlite" else ""
@@ -563,6 +678,8 @@ def reconcile_initiating_payouts(
     ).mappings().all()
     reconciled = 0
     for row in rows:
+        if not payout_processing_enabled(db, lock=True):
+            return reconciled
         reference = str(row["reference"])
         transfer = verify_transfer(settings, reference)
         now = _now()

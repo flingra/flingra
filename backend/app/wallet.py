@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.errors import ApiException
@@ -99,10 +100,52 @@ def credit_wallet(
     transaction_type: str,
     description: str,
     status: str = "completed",
+    transaction_id: str | None = None,
 ) -> int:
     if amount_kobo <= 0:
         raise ValueError("Wallet credits must be positive kobo amounts.")
     ensure_wallet_account(db, account_id)
+    if transaction_id is not None:
+        try:
+            with db.begin_nested():
+                add_wallet_transaction(
+                    db,
+                    account_id,
+                    transaction_type=transaction_type,
+                    amount_kobo=amount_kobo,
+                    description=description,
+                    status=status,
+                    transaction_id=transaction_id,
+                )
+        except IntegrityError:
+            existing = db.execute(
+                text(
+                    """
+                    SELECT account_id, transaction_type, amount_kobo
+                    FROM wallet_transactions
+                    WHERE id = :transaction_id
+                    """
+                ),
+                {"transaction_id": transaction_id},
+            ).mappings().first()
+            if (
+                existing is None
+                or existing["account_id"] != account_id
+                or existing["transaction_type"] != transaction_type
+                or int(existing["amount_kobo"]) != amount_kobo
+            ):
+                raise
+            return get_wallet_balance_kobo(db, account_id)
+    else:
+        add_wallet_transaction(
+            db,
+            account_id,
+            transaction_type=transaction_type,
+            amount_kobo=amount_kobo,
+            description=description,
+            status=status,
+        )
+
     db.execute(
         text(
             """
@@ -111,14 +154,6 @@ def credit_wallet(
             """
         ),
         {"account_id": account_id, "amount_kobo": amount_kobo},
-    )
-    add_wallet_transaction(
-        db,
-        account_id,
-        transaction_type=transaction_type,
-        amount_kobo=amount_kobo,
-        description=description,
-        status=status,
     )
     return get_wallet_balance_kobo(db, account_id)
 

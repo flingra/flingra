@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminPayout, type AdminPrivacyRequest, type AdminReviewedMessage, type AdminSafetyReport, type AdminUser, type AdminUserConversation, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpIssue } from '@/lib/api/admin'
+import { adminApi, type AdminAuditEvent, type AdminDashboardSummary, type AdminMonitoredAccount, type AdminMonitoredAction, type AdminPayout, type AdminPayoutProcessingControl, type AdminPrivacyRequest, type AdminReviewedMessage, type AdminSafetyReport, type AdminUser, type AdminUserConversation, type AdminUserDetails, type AdminUserMedia, type AdminUserWallet, type AdminWalletLedgerEntry, type AdminWalletTopUpAudit, type AdminWalletTopUpIssue } from '@/lib/api/admin'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import {
   Async, Badge, CopyButton, EmptyState, Field, PageHeader, Panel, Segmented, Select, StatusBadge, Table, Td,
@@ -630,6 +630,10 @@ export function AdminUsersPage() {
 export function AdminMonitoredAccountsPage() {
   const [items, setItems] = useState<AdminMonitoredAccount[]>([])
   const [busyAccount, setBusyAccount] = useState<string | null>(null)
+  const [expandedAccount, setExpandedAccount] = useState<string | null>(null)
+  const [actionItems, setActionItems] = useState<Record<string, AdminMonitoredAction[]>>({})
+  const [actionOffsets, setActionOffsets] = useState<Record<string, number | null>>({})
+  const [loadingActions, setLoadingActions] = useState<string | null>(null)
   const inProgress = useRef(false)
   const { clear, notify, fail, banner } = useFeedback()
   const { confirm, dialog } = useConfirm()
@@ -644,6 +648,33 @@ export function AdminMonitoredAccountsPage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  async function loadActions(accountId: string, offset = 0) {
+    try {
+      setLoadingActions(accountId)
+      const page = await adminApi.monitoredAccountActions(accountId, offset)
+      setActionItems((current) => ({
+        ...current,
+        [accountId]: offset === 0
+          ? page.items
+          : [...(current[accountId] ?? []), ...page.items],
+      }))
+      setActionOffsets((current) => ({ ...current, [accountId]: page.nextOffset }))
+    } catch (e) {
+      fail(e, 'Unable to load monitored action history.')
+    } finally {
+      setLoadingActions(null)
+    }
+  }
+
+  function toggleActions(accountId: string) {
+    if (expandedAccount === accountId) {
+      setExpandedAccount(null)
+      return
+    }
+    setExpandedAccount(accountId)
+    if (!actionItems[accountId]) void loadActions(accountId)
+  }
 
   async function decide(item: AdminMonitoredAccount, status: 'suspended' | 'banned') {
     if (inProgress.current) return
@@ -706,9 +737,18 @@ export function AdminMonitoredAccountsPage() {
                 <p className="mt-1 text-xs text-ink-500">Monitoring since {formatDate(item.startedAt)}</p>
                 {item.lastAction ? (
                   <p className="mt-3 rounded-lg bg-ink-50 p-3 font-mono text-xs text-ink-700">
-                    Last action: {item.lastAction.method || '—'} {item.lastAction.route || '—'} · HTTP {item.lastAction.statusCode ?? '—'} · {formatDate(item.lastActionAt)}
+                    Last action: {item.lastAction.method || '—'} {item.lastAction.route || '—'} · HTTP {item.lastAction.statusCode ?? '—'} · {item.lastAction.durationMs ?? '—'} ms · {formatDate(item.lastActionAt)}
                   </p>
                 ) : <p className="mt-3 text-xs text-ink-500">No monitored API actions recorded yet.</p>}
+                <Button
+                  className="mt-3"
+                  size="sm"
+                  variant="outline"
+                  loading={loadingActions === item.accountId}
+                  onClick={() => toggleActions(item.accountId)}
+                >
+                  {expandedAccount === item.accountId ? 'Hide action history' : 'View action history'}
+                </Button>
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" loading={busyAccount === item.accountId} disabled={busyAccount !== null} onClick={() => void decide(item, 'suspended')}>Suspend</Button>
@@ -716,6 +756,48 @@ export function AdminMonitoredAccountsPage() {
                 <Button variant="outline" disabled={busyAccount !== null} onClick={() => void stopMonitoring(item)}>Stop monitoring</Button>
               </div>
             </div>
+            {expandedAccount === item.accountId && (
+              <div className="mt-4 border-t border-ink-100 pt-4">
+                <h3 className="font-semibold text-ink-900">Recent monitored actions</h3>
+                <p className="mt-1 text-xs text-ink-500">
+                  Request bodies and private content are excluded. IP and device details are based on request headers and trusted proxy configuration.
+                </p>
+                <div className="mt-3 space-y-2">
+                  {(actionItems[item.accountId] ?? []).map((action) => (
+                    <details key={action.id} className="rounded-lg border border-ink-100 p-3">
+                      <summary className="cursor-pointer text-sm">
+                        <span className="font-mono">{action.metadata.method || '—'} {action.metadata.route || '—'}</span>
+                        {' · '}HTTP {action.metadata.statusCode ?? '—'}
+                        {' · '}{action.metadata.durationMs ?? '—'} ms
+                        {' · '}{formatDate(action.createdAt)}
+                      </summary>
+                      <div className="mt-2 grid gap-1 break-all text-xs text-ink-600 sm:grid-cols-2">
+                        <p>Result: {humanize(action.outcome)}</p>
+                        <p>IP address: {action.metadata.clientIp || 'Not recorded'}</p>
+                        <p>Device: {action.metadata.deviceLabel || action.metadata.userAgent || 'Unknown device'}</p>
+                        <p>Session: <span className="font-mono">{action.metadata.sessionId || 'Not recorded'}</span></p>
+                        <p>Request ID: <span className="font-mono">{action.requestId}</span></p>
+                      </div>
+                    </details>
+                  ))}
+                  {loadingActions !== item.accountId && !actionItems[item.accountId]?.length && (
+                    <p className="text-sm text-ink-500">No actions recorded for this account.</p>
+                  )}
+                </div>
+                {actionOffsets[item.accountId] !== null && actionItems[item.accountId]?.length > 0 && (
+                  <Button
+                    className="mt-3"
+                    size="sm"
+                    variant="outline"
+                    loading={loadingActions === item.accountId}
+                    disabled={loadingActions !== null}
+                    onClick={() => void loadActions(item.accountId, actionOffsets[item.accountId] ?? 0)}
+                  >
+                    Load older actions
+                  </Button>
+                )}
+              </div>
+            )}
           </Panel>
         )) : <Panel>No accounts are currently monitored.</Panel>}
       </div>
@@ -845,6 +927,9 @@ export function AdminPrivacyRequestsPage() {
 
 export function AdminPayoutsPage() {
   const [payouts, setPayouts] = useState<AdminPayout[]>([])
+  const [processingControl, setProcessingControl] = useState<AdminPayoutProcessingControl | null>(null)
+  const [processingReason, setProcessingReason] = useState('')
+  const [processingBusy, setProcessingBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [accountId, setAccountId] = useState('')
   const [creditAmount, setCreditAmount] = useState('')
@@ -858,7 +943,12 @@ export function AdminPayoutsPage() {
   async function load(filter = status) {
     try {
       clear()
-      setPayouts((await adminApi.payouts(filter)).items)
+      const [result, control] = await Promise.all([
+        adminApi.payouts(filter),
+        adminApi.payoutProcessing(),
+      ])
+      setPayouts(result.items)
+      setProcessingControl(control)
     } catch (e) {
       fail(e, 'Unable to load payouts.')
     } finally {
@@ -898,6 +988,34 @@ export function AdminPayoutsPage() {
     }
   }
 
+  async function updateProcessing(enabled: boolean) {
+    const reason = processingReason.trim()
+    if (reason.length < 10) {
+      fail(null, 'Enter a reason of at least 10 characters for this payout control change.')
+      return
+    }
+    try {
+      const approved = await confirm({
+        title: enabled ? 'Resume payout processing?' : 'Pause all payout processing?',
+        description: enabled
+          ? <>New payouts and reconciliation will resume. {processingControl?.deferredWebhookCount ?? 0} deferred Paystack transfer event(s) will be picked up by the worker.</>
+          : <>This blocks new member payout requests and pauses automatic reconciliation. Incoming Paystack transfer events will be queued and handled after payouts are resumed. Transfers already sent to Paystack cannot be recalled.</>,
+        confirmLabel: enabled ? 'Resume payouts' : 'Pause payouts',
+        tone: enabled ? 'default' : 'danger',
+      })
+      if (!approved) return
+      setProcessingBusy(true)
+      const control = await adminApi.setPayoutProcessing(enabled, reason)
+      setProcessingControl(control)
+      setProcessingReason('')
+      notify(enabled ? 'Payout processing resumed.' : 'Payout processing paused.')
+    } catch (e) {
+      fail(e, 'Unable to update payout processing.')
+    } finally {
+      setProcessingBusy(false)
+    }
+  }
+
   return (
     <section className="space-y-6">
       <PageHeader
@@ -915,6 +1033,44 @@ export function AdminPayoutsPage() {
         }
       />
       {banner}
+      <Panel
+        title="Payout processing control"
+        description="Pausing blocks new payouts and stops local settlement/reconciliation. Provider transfers already sent may still complete; their signed webhook events are deferred until processing resumes."
+      >
+        {processingControl && (
+          <div className="mb-4 text-sm">
+            <p className="font-medium">
+              Status: {processingControl.enabled ? 'Enabled' : 'Paused'}
+              {processingControl.deferredWebhookCount > 0
+                ? ` · ${processingControl.deferredWebhookCount} deferred transfer event(s)`
+                : ''}
+            </p>
+            {processingControl.reason && <p className="mt-1 text-ink-500">Last reason: {processingControl.reason}</p>}
+            <p className="mt-1 text-xs text-ink-400">
+              Updated {formatDate(processingControl.updatedAt)}
+              {processingControl.updatedByAdminId ? ` · Admin ${processingControl.updatedByAdminId}` : ''}
+            </p>
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+          <Field label="Reason" hint="Saved in the admin audit trail; at least 10 characters.">
+            <Input
+              value={processingReason}
+              onChange={(event) => setProcessingReason(event.target.value)}
+              maxLength={500}
+              required
+            />
+          </Field>
+          <Button
+            variant={processingControl?.enabled ? 'destructive' : 'accent'}
+            loading={processingBusy}
+            disabled={!processingControl || processingBusy || processingReason.trim().length < 10}
+            onClick={() => void updateProcessing(!processingControl?.enabled)}
+          >
+            {processingControl?.enabled ? 'Pause all payouts' : 'Resume payout processing'}
+          </Button>
+        </div>
+      </Panel>
       <Panel title="Credit member wallet" description="Record an earnings payment in the member’s Flingra wallet. They can withdraw to their saved bank account.">
         <form className="grid gap-4 md:grid-cols-[1.4fr_1fr_1.5fr_auto] md:items-end" onSubmit={(event) => void creditMemberWallet(event)}>
           <Field label="Member account ID"><Input className="font-mono" value={accountId} onChange={(event) => setAccountId(event.target.value)} required /></Field>
@@ -1226,8 +1382,16 @@ export function AdminSecurityPage() {
 
 /* -------------------------------------------------------- Wallet adjustments */
 
+function exactAuditTimestamp(value?: string | null) {
+  if (!value) return '—'
+  return `${value.replace('T', ' ')}${/[zZ]|[+-]\d\d:\d\d$/.test(value) ? '' : ' UTC'}`
+}
+
 export function AdminWalletTopUpIssuesPage() {
   const [items, setItems] = useState<AdminWalletTopUpIssue[]>([])
+  const [auditReference, setAuditReference] = useState('')
+  const [audit, setAudit] = useState<AdminWalletTopUpAudit | null>(null)
+  const [auditBusy, setAuditBusy] = useState(false)
   const [reasons, setReasons] = useState<Record<string, string>>({})
   const [busyReference, setBusyReference] = useState<string | null>(null)
   const reconciliationInProgress = useRef(false)
@@ -1244,6 +1408,24 @@ export function AdminWalletTopUpIssuesPage() {
   }
 
   useEffect(() => { void load() }, [])
+
+  async function inspectPayment(reference: string) {
+    const normalized = reference.trim()
+    if (!normalized) {
+      fail(null, 'Enter a payment reference to inspect.')
+      return
+    }
+    try {
+      setAuditBusy(true)
+      setAudit(await adminApi.walletTopUpAudit(normalized))
+      setAuditReference(normalized)
+      clear()
+    } catch (e) {
+      fail(e, 'Unable to load payment audit details.')
+    } finally {
+      setAuditBusy(false)
+    }
+  }
 
   async function reconcile(issue: AdminWalletTopUpIssue) {
     if (reconciliationInProgress.current) return
@@ -1283,9 +1465,104 @@ export function AdminWalletTopUpIssuesPage() {
     <section className="space-y-6">
       <PageHeader
         title="Wallet top-up issues"
-        description="Successful Paystack charges whose details did not match the requested wallet top-up. Verify the charge in Paystack before reconciling."
+        description="Review unresolved Paystack mismatches or inspect any payment reference for its full lifecycle, ledger entries, request evidence, and related sessions."
       />
       {banner}
+      <Panel title="Payment audit lookup" description="Enter a Paystack payment reference, including settled payments, to inspect its audit trail.">
+        <form
+          className="flex flex-col gap-3 sm:flex-row"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void inspectPayment(auditReference)
+          }}
+        >
+          <Input
+            aria-label="Payment reference"
+            placeholder="flingra_…"
+            value={auditReference}
+            onChange={(event) => setAuditReference(event.target.value)}
+            maxLength={100}
+            required
+          />
+          <Button type="submit" variant="outline" loading={auditBusy}>Inspect payment</Button>
+        </form>
+      </Panel>
+      {audit && (
+        <Panel
+          title={`Payment audit · ${audit.payment.reference}`}
+          description="Timestamps are shown in UTC. Historical requests may not have stored IP or session context."
+        >
+          <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <p><span className="text-ink-500">Member</span><br />{audit.payment.displayName || audit.payment.email || audit.payment.accountId}</p>
+            <p><span className="text-ink-500">Payment</span><br />{formatNaira(audit.payment.amountKobo / 100)} {audit.payment.currency} · {humanize(audit.payment.status)}</p>
+            <p><span className="text-ink-500">Current wallet balance</span><br />{formatNaira(audit.currentBalanceKobo / 100)}</p>
+            <p><span className="text-ink-500">Created (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.createdAt)}</span></p>
+            <p><span className="text-ink-500">Last updated (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.updatedAt)}</span></p>
+            <p><span className="text-ink-500">Settled (UTC)</span><br /><span className="font-mono text-xs">{exactAuditTimestamp(audit.payment.settledAt)}</span></p>
+            <p className="sm:col-span-2 lg:col-span-3"><span className="text-ink-500">Payment intent ID</span><br /><span className="break-all font-mono text-xs">{audit.payment.id}</span></p>
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Wallet ledger entries</h3>
+            {audit.ledgerEntries.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.ledgerEntries.map((entry) => (
+                  <div key={entry.id} className="rounded-lg border border-ink-100 p-3 text-sm">
+                    <p className="font-medium">
+                      {formatNaira(entry.amountKobo / 100)} · {humanize(entry.status)} · {
+                        entry.matchType === 'intent_id'
+                          ? 'direct payment-intent match'
+                          : 'legacy amount/time candidate (not a definitive match)'
+                      }
+                    </p>
+                    <p className="mt-1 text-ink-500">{entry.description} · {exactAuditTimestamp(entry.createdAt)}</p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Ledger ID: {entry.id}</p>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No matching wallet-top-up ledger entry was found.</p>}
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Payment lifecycle events</h3>
+            {audit.events.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.events.map((event) => (
+                  <details key={event.id} className="rounded-lg border border-ink-100 p-3">
+                    <summary className="cursor-pointer text-sm font-medium">
+                      {humanize(event.eventType)} · {exactAuditTimestamp(event.createdAt)}
+                    </summary>
+                    <p className="mt-2 text-xs text-ink-500">
+                      Actor: {event.actorType}{event.actorEmail ? ` · ${event.actorEmail}` : event.actorId ? ` · ${event.actorId}` : ''}
+                      {' · '}Outcome: {humanize(event.outcome)}
+                    </p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Request ID: {event.requestId}</p>
+                    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-ink-50 p-2 text-xs text-ink-700">
+                      {JSON.stringify(event.metadata, null, 2)}
+                    </pre>
+                  </details>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No lifecycle audit events were found for this reference.</p>}
+          </div>
+
+          <div className="mt-5">
+            <h3 className="font-semibold text-ink-900">Sessions overlapping payment activity</h3>
+            <p className="mt-1 text-xs text-ink-500">Time overlap alone does not prove which session initiated the payment. “Linked” means its session ID was captured in a payment event.</p>
+            {audit.sessions.length ? (
+              <div className="mt-2 space-y-2">
+                {audit.sessions.map((session) => (
+                  <div key={session.id} className="rounded-lg border border-ink-100 p-3 text-sm">
+                    <p className="font-medium">{session.deviceLabel}{session.linkedToPaymentEvent ? ' · linked to payment event' : ' · time overlap only'}</p>
+                    <p className="mt-1 text-xs text-ink-500">Started {exactAuditTimestamp(session.createdAt)} · Last active {exactAuditTimestamp(session.lastActiveAt)} · Revoked {exactAuditTimestamp(session.revokedAt)}</p>
+                    <p className="mt-1 break-all font-mono text-xs text-ink-500">Session ID: {session.id}</p>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="mt-2 text-sm text-ink-500">No session records overlap this payment’s recorded timestamps.</p>}
+          </div>
+        </Panel>
+      )}
       <div className="space-y-3">
         {items.length ? items.map((issue) => (
           <Panel key={issue.reference}>
@@ -1310,6 +1587,15 @@ export function AdminWalletTopUpIssuesPage() {
               </div>
               <Badge tone="warning">Needs review</Badge>
             </div>
+            <Button
+              className="mt-3"
+              size="sm"
+              variant="outline"
+              loading={auditBusy && auditReference === issue.reference}
+              onClick={() => void inspectPayment(issue.reference)}
+            >
+              View payment audit
+            </Button>
             <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
               <Field label="Resolution reason" hint="Saved with the admin audit event; explain the Paystack verification.">
                 <Input

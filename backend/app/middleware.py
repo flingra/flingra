@@ -133,6 +133,13 @@ def _trusted_client_address(
     return direct_address
 
 
+def trusted_client_address(
+    scope: dict[str, Any],
+    trusted_proxy_cidrs: list[str],
+) -> str:
+    return _trusted_client_address(scope, trusted_proxy_cidrs)
+
+
 class RequestTooLarge(Exception):
     pass
 
@@ -309,7 +316,7 @@ class RedisRateLimitMiddleware:
             return
 
         limit, window_seconds = limits
-        remote_address = _trusted_client_address(
+        remote_address = trusted_client_address(
             scope,
             settings.trusted_proxy_cidrs,
         )

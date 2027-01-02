@@ -547,6 +547,9 @@ def test_reconcile_initiating_payouts_refunds_unconfirmed_transfer(api_client, m
     db, generator = _session(client)
     try:
         db.execute(
+            text("UPDATE payout_processing_control SET enabled = TRUE WHERE id = 1")
+        )
+        db.execute(
             text("INSERT INTO wallet_accounts (account_id, balance_kobo) VALUES (:id, 0)"),
             {"id": account_id},
         )

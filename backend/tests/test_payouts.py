@@ -32,6 +32,9 @@ def _create_woman_viewer(client, monkeypatch) -> str:
             text("UPDATE profiles SET identity = 'woman' WHERE account_id = :account_id"),
             {"account_id": account_id},
         )
+        db.execute(
+            text("UPDATE payout_processing_control SET enabled = TRUE, reason = NULL WHERE id = 1")
+        )
         db.commit()
     finally:
         generator.close()
@@ -87,6 +90,46 @@ def test_payout_rejects_amount_below_minimum(api_client, monkeypatch) -> None:
         json={"amountNaira": 99, "currentPassword": "secure-password-123"},
     )
     assert response.status_code == 422
+
+
+def test_payout_requests_are_blocked_while_processing_is_paused(api_client, monkeypatch) -> None:
+    client, _ = api_client
+    account_id = _create_woman_viewer(client, monkeypatch)
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE payout_processing_control
+                SET enabled = FALSE, reason = 'Emergency payout review'
+                WHERE id = 1
+                """
+            )
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    response = client.post(
+        "/payouts",
+        headers={
+            "X-CSRF-Token": client.cookies["flingra_csrf"],
+            "Idempotency-Key": "payout-paused-001",
+        },
+        json={"amountNaira": 1000, "currentPassword": "secure-password-123"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "PAYOUTS_PAUSED"
+    db, generator = _session(client)
+    try:
+        assert db.execute(text("SELECT COUNT(*) FROM payout_requests")).scalar_one() == 0
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :id"),
+            {"id": account_id},
+        ).scalar_one_or_none() is None
+    finally:
+        generator.close()
 
 
 def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_transfer(
@@ -185,11 +228,46 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
     ).encode()
     signature = hmac.new(SECRET.encode(), webhook, hashlib.sha512).hexdigest()
     webhook_headers = {"content-type": "application/json", "x-paystack-signature": signature}
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE payout_processing_control
+                SET enabled = FALSE, reason = 'Emergency payout review'
+                WHERE id = 1
+                """
+            )
+        )
+        db.commit()
+    finally:
+        generator.close()
+
     failed = client.post("/webhooks/paystack", content=webhook, headers=webhook_headers)
     duplicate_failure = client.post("/webhooks/paystack", content=webhook, headers=webhook_headers)
 
     assert failed.status_code == 200
-    assert failed.json() == {"status": "processed"}
+    assert failed.json() == {"status": "deferred"}
+    assert duplicate_failure.json() == {"status": "deferred"}
+    assert client.get("/wallet/balance").json()["balanceNaira"] == 1500
+
+    db, generator = _session(client)
+    try:
+        assert db.execute(
+            text("SELECT COUNT(*) FROM payout_webhook_events WHERE status = 'pending'")
+        ).scalar_one() == 1
+        db.execute(
+            text("UPDATE payout_processing_control SET enabled = TRUE, reason = NULL WHERE id = 1")
+        )
+        db.commit()
+        from app.routes.payouts import process_deferred_payout_webhooks
+
+        assert process_deferred_payout_webhooks(db) == 1
+    finally:
+        generator.close()
+
+    duplicate_failure = client.post("/webhooks/paystack", content=webhook, headers=webhook_headers)
     assert duplicate_failure.json() == {"status": "ignored"}
     assert client.get("/wallet/balance").json()["balanceNaira"] == 3000
     assert [item["type"] for item in client.get("/wallet/transactions").json()] == [

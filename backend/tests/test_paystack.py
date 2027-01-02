@@ -474,10 +474,69 @@ def test_signed_paystack_webhook_settles_wallet_once(api_client, monkeypatch) ->
             {"account_id": account_id},
         ).scalar_one() == 75000
         assert db.execute(text("SELECT COUNT(*) FROM wallet_transactions")).scalar_one() == 1
+        intent_id = db.execute(
+            text("SELECT id FROM wallet_payment_intents WHERE reference = :reference"),
+            {"reference": reference},
+        ).scalar_one()
+        assert db.execute(
+            text("SELECT id FROM wallet_transactions WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == intent_id
         assert db.execute(
             text("SELECT status FROM wallet_payment_intents WHERE reference = :reference"),
             {"reference": reference},
         ).scalar_one() == "settled"
+        initialized_event = db.execute(
+            text(
+                """
+                SELECT metadata FROM platform_audit_events
+                WHERE event_type = 'wallet.top_up_initialized'
+                  AND subject_account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).scalar_one()
+        initialized_metadata = (
+            json.loads(initialized_event)
+            if isinstance(initialized_event, str)
+            else initialized_event
+        )
+        request_context = initialized_metadata["requestContext"]
+        assert request_context["clientIp"]
+        assert request_context["userAgent"]
+        assert request_context["sessionId"]
+
+        db.execute(
+            text(
+                """
+                UPDATE wallet_payment_intents
+                SET status = 'pending'
+                WHERE reference = :reference
+                """
+            ),
+            {"reference": reference},
+        )
+        db.commit()
+        assert commerce._settle_wallet_payment(
+            db,
+            None,
+            reference=reference,
+            verified_payment={
+                "status": "success",
+                "reference": reference,
+                "amount": 75000,
+                "currency": "NGN",
+            },
+            source="test_replay",
+        )
+        assert db.execute(
+            text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 75000
+        assert db.execute(
+            text("SELECT COUNT(*) FROM wallet_transactions WHERE account_id = :account_id"),
+            {"account_id": account_id},
+        ).scalar_one() == 1
     finally:
         generator.close()
 

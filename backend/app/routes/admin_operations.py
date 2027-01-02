@@ -11,10 +11,11 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.audit import record_audit_event
+from app.audit import record_audit_event, request_audit_context
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
 from app.feature_schemas import ChatAttachment, PhotoPostPricingRequest
+from app.payout_control import get_payout_processing_control
 from app.routes.admin import (
     AdminAccount,
     require_admin_capability,
@@ -87,6 +88,19 @@ class WalletAdjustmentRequest(BaseModel):
 
 class WalletTopUpReconciliationRequest(BaseModel):
     reason: str = Field(min_length=10, max_length=500)
+
+
+class PayoutProcessingUpdateRequest(BaseModel):
+    enabled: bool
+    reason: str = Field(min_length=10, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 10:
+            raise ValueError("Provide a payout control reason of at least 10 characters.")
+        return normalized
 
 
 class AccountMonitoringRequest(BaseModel):
@@ -304,6 +318,64 @@ def list_monitored_accounts(
     )
     db.commit()
     return {"items": items}
+
+
+@router.get("/monitored-accounts/{account_id}/actions")
+def list_monitored_account_actions(
+    account_id: str,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, object]:
+    monitored = db.execute(
+        text("SELECT 1 FROM monitored_accounts WHERE account_id = :account_id"),
+        {"account_id": account_id},
+    ).first()
+    if monitored is None:
+        raise ApiException("ACCOUNT_NOT_MONITORED", "This member has no monitoring history.", 404)
+
+    rows = db.execute(
+        text(
+            """
+            SELECT id, outcome, request_id, metadata, created_at
+            FROM platform_audit_events
+            WHERE event_type = 'user.monitored_action'
+              AND subject_account_id = :account_id
+            ORDER BY created_at DESC, id DESC
+            LIMIT :limit OFFSET :offset
+            """
+        ),
+        {"account_id": account_id, "limit": limit + 1, "offset": offset},
+    ).mappings().all()
+    has_more = len(rows) > limit
+    items = [
+        {
+            "id": str(row["id"]),
+            "outcome": str(row["outcome"]),
+            "requestId": str(row["request_id"]),
+            "metadata": _decode_payment_issue_details(row["metadata"]) or {},
+            "createdAt": row["created_at"],
+        }
+        for row in rows[:limit]
+    ]
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.user_monitoring.actions_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={"count": len(items), "offset": offset},
+    )
+    db.commit()
+    return {
+        "accountId": account_id,
+        "items": items,
+        "nextOffset": offset + limit if has_more else None,
+    }
 
 
 @router.put(
@@ -1264,6 +1336,97 @@ def list_admin_payouts(
     return {"items": items, "nextOffset": offset + limit if has_more else None}
 
 
+@router.get("/payouts/processing")
+def get_admin_payout_processing(
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, object]:
+    control = get_payout_processing_control(db)
+    deferred_count = db.execute(
+        text("SELECT COUNT(*) FROM payout_webhook_events WHERE status = 'pending'")
+    ).scalar_one()
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.payout_processing.viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"enabled": bool(control["enabled"]), "deferredWebhookCount": int(deferred_count)},
+    )
+    db.commit()
+    return {
+        "enabled": bool(control["enabled"]),
+        "reason": control["reason"],
+        "updatedByAdminId": control["updated_by_admin_id"],
+        "updatedAt": control["updated_at"],
+        "deferredWebhookCount": int(deferred_count),
+    }
+
+
+@router.put("/payouts/processing", dependencies=[Depends(require_admin_csrf)])
+def update_admin_payout_processing(
+    body: PayoutProcessingUpdateRequest,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, object]:
+    get_payout_processing_control(db, lock=True)
+    now = _now()
+    result = db.execute(
+        text(
+            """
+            UPDATE payout_processing_control
+            SET enabled = :enabled, reason = :reason,
+                updated_by_admin_id = :admin_id, updated_at = :now
+            WHERE id = 1
+            """
+        ),
+        {
+            "enabled": body.enabled,
+            "reason": body.reason.strip(),
+            "admin_id": admin.admin_id,
+            "now": now,
+        },
+    )
+    if result.rowcount != 1:
+        raise ServiceUnavailable("Payout processing control is not configured.")
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.payout_processing.updated",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={
+            "enabled": body.enabled,
+            "reason": body.reason.strip(),
+            "deferredWebhookCount": int(
+                db.execute(
+                    text("SELECT COUNT(*) FROM payout_webhook_events WHERE status = 'pending'")
+                ).scalar_one()
+            ),
+            "requestContext": request_audit_context(request),
+        },
+    )
+    db.commit()
+    control = get_payout_processing_control(db)
+    return {
+        "enabled": bool(control["enabled"]),
+        "reason": control["reason"],
+        "updatedByAdminId": control["updated_by_admin_id"],
+        "updatedAt": control["updated_at"],
+        "deferredWebhookCount": int(
+            db.execute(
+                text("SELECT COUNT(*) FROM payout_webhook_events WHERE status = 'pending'")
+            ).scalar_one()
+        ),
+    }
+
+
 @router.get("/photo-post-pricing")
 def get_photo_post_pricing(
     request: Request,
@@ -1612,6 +1775,190 @@ def list_wallet_top_up_issues(
     }
 
 
+@router.get("/wallet-top-up-issues/{reference}/audit")
+def get_wallet_top_up_audit(
+    reference: str,
+    request: Request,
+    db: DbSession,
+    admin: SuperManager,
+) -> dict[str, object]:
+    intent = db.execute(
+        text(
+            """
+            SELECT i.id, i.account_id, a.email, p.display_name, i.reference,
+                   i.amount_kobo, i.currency, i.status, i.verification_details,
+                   i.created_at, i.updated_at, i.settled_at
+            FROM wallet_payment_intents i
+            JOIN accounts a ON a.id = i.account_id
+            LEFT JOIN profiles p ON p.account_id = i.account_id
+            WHERE i.reference = :reference
+            """
+        ),
+        {"reference": reference},
+    ).mappings().first()
+    if intent is None:
+        raise ApiException("PAYMENT_NOT_FOUND", "That wallet payment was not found.", 404)
+
+    account_id = str(intent["account_id"])
+    intent_id = str(intent["id"])
+    amount_kobo = int(intent["amount_kobo"])
+    ledger_rows = db.execute(
+        text(
+            """
+            SELECT id, amount_kobo, description, status, created_at
+            FROM wallet_transactions
+            WHERE account_id = :account_id
+              AND transaction_type = 'wallet-top-up'
+              AND (
+                  id = :intent_id
+                  OR (
+                      amount_kobo = :amount_kobo
+                      AND created_at >= :created_at
+                      AND created_at <= :updated_at
+                  )
+              )
+            ORDER BY created_at, id
+            """
+        ),
+        {
+            "account_id": account_id,
+            "intent_id": intent_id,
+            "amount_kobo": amount_kobo,
+            "created_at": intent["created_at"],
+            "updated_at": intent["updated_at"],
+        },
+    ).mappings().all()
+
+    event_reference_expression = (
+        "json_extract(e.metadata, '$.reference')"
+        if db.get_bind().dialect.name == "sqlite"
+        else "JSON_UNQUOTE(JSON_EXTRACT(e.metadata, '$.reference'))"
+    )
+    event_rows = db.execute(
+        text(
+            f"""
+            SELECT e.id, e.event_type, e.actor_type, e.actor_id, e.outcome,
+                   e.request_id, e.metadata, e.created_at, au.email AS admin_email
+            FROM platform_audit_events e
+            LEFT JOIN admin_users au ON e.actor_type = 'admin' AND au.id = e.actor_id
+            WHERE e.subject_account_id = :account_id
+              AND {event_reference_expression} = :reference
+              AND e.event_type IN (
+                  'wallet.top_up_initialized',
+                  'wallet.top_up_verification_mismatch',
+                  'wallet.top_up_settled',
+                  'admin.wallet.top_up_reconciled'
+              )
+            ORDER BY e.created_at, e.id
+            """
+        ),
+        {"account_id": account_id, "reference": reference},
+    ).mappings().all()
+    events: list[dict[str, object]] = []
+    linked_session_ids: set[str] = set()
+    for row in event_rows:
+        metadata = _decode_payment_issue_details(row["metadata"]) or {}
+        request_context = metadata.get("requestContext")
+        if isinstance(request_context, dict) and isinstance(request_context.get("sessionId"), str):
+            linked_session_ids.add(request_context["sessionId"])
+        events.append(
+            {
+                "id": str(row["id"]),
+                "eventType": str(row["event_type"]),
+                "actorType": str(row["actor_type"]),
+                "actorId": str(row["actor_id"]) if row["actor_id"] is not None else None,
+                "actorEmail": row["admin_email"],
+                "outcome": str(row["outcome"]),
+                "requestId": str(row["request_id"]),
+                "metadata": metadata,
+                "createdAt": row["created_at"],
+            }
+        )
+
+    session_rows = db.execute(
+        text(
+            """
+            SELECT id, device_label, created_at, last_active_at, expires_at, revoked_at
+            FROM sessions
+            WHERE account_id = :account_id
+              AND created_at <= :updated_at
+              AND expires_at >= :created_at
+            ORDER BY created_at DESC
+            LIMIT 50
+            """
+        ),
+        {
+            "account_id": account_id,
+            "created_at": intent["created_at"],
+            "updated_at": intent["updated_at"],
+        },
+    ).mappings().all()
+    balance = db.execute(
+        text("SELECT balance_kobo FROM wallet_accounts WHERE account_id = :account_id"),
+        {"account_id": account_id},
+    ).scalar_one_or_none()
+
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.wallet.top_up_audit_viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=account_id,
+        outcome="success",
+        metadata={
+            "reference": reference,
+            "requestContext": request_audit_context(request),
+        },
+    )
+    db.commit()
+    return {
+        "payment": {
+            "id": intent_id,
+            "reference": str(intent["reference"]),
+            "accountId": account_id,
+            "email": intent["email"],
+            "displayName": intent["display_name"],
+            "amountKobo": amount_kobo,
+            "currency": str(intent["currency"]),
+            "status": str(intent["status"]),
+            "createdAt": intent["created_at"],
+            "updatedAt": intent["updated_at"],
+            "settledAt": intent["settled_at"],
+            "verificationDetails": _decode_payment_issue_details(intent["verification_details"]),
+        },
+        "currentBalanceKobo": int(balance or 0),
+        "ledgerEntries": [
+            {
+                "id": str(row["id"]),
+                "amountKobo": int(row["amount_kobo"]),
+                "description": str(row["description"]),
+                "status": str(row["status"]),
+                "createdAt": row["created_at"],
+                "matchType": (
+                    "intent_id"
+                    if str(row["id"]) == intent_id
+                    else "legacy_amount_and_time_candidate"
+                ),
+            }
+            for row in ledger_rows
+        ],
+        "events": events,
+        "sessions": [
+            {
+                "id": str(row["id"]),
+                "deviceLabel": str(row["device_label"] or "Unknown device"),
+                "createdAt": row["created_at"],
+                "lastActiveAt": row["last_active_at"],
+                "expiresAt": row["expires_at"],
+                "revokedAt": row["revoked_at"],
+                "linkedToPaymentEvent": str(row["id"]) in linked_session_ids,
+            }
+            for row in session_rows
+        ],
+    }
+
+
 @router.get("/wallet/ledger")
 def list_admin_wallet_ledger(
     request: Request,
@@ -1749,6 +2096,7 @@ def reconcile_wallet_top_up(
         int(intent["amount_kobo"]),
         transaction_type="wallet-top-up",
         description=f"Wallet top-up reconciled by administrator · reference {reference}",
+        transaction_id=str(intent["id"]),
     )
     record_audit_event(
         db,
@@ -1766,6 +2114,7 @@ def reconcile_wallet_top_up(
             "providerCurrency": details.get("providerCurrency"),
             "providerReference": details.get("providerReference"),
             "reason": reason,
+            "requestContext": request_audit_context(request),
         },
     )
     db.commit()

@@ -277,6 +277,49 @@ def test_private_message_review_is_super_admin_only_and_requires_a_reason(api_cl
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "ADMIN_FORBIDDEN"
 
+def test_super_admin_can_pause_and_resume_payout_processing(api_client) -> None:
+    client, _ = api_client
+    admin_id = seed_admin(client)
+    headers = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+
+    initial = client.get("/admin/payouts/processing")
+    assert initial.status_code == 200
+    assert initial.json()["enabled"] is False
+
+    paused = client.put(
+        "/admin/payouts/processing",
+        headers=headers,
+        json={"enabled": False, "reason": "Emergency review of payout activity"},
+    )
+    assert paused.status_code == 200, paused.json()
+    assert paused.json()["enabled"] is False
+    assert paused.json()["updatedByAdminId"] == admin_id
+
+    resumed = client.put(
+        "/admin/payouts/processing",
+        headers=headers,
+        json={"enabled": True, "reason": "Emergency payout review completed"},
+    )
+    assert resumed.status_code == 200, resumed.json()
+    assert resumed.json()["enabled"] is True
+
+    generator = client.app.dependency_overrides[db_session]()
+    db = next(generator)
+    try:
+        assert db.execute(
+            text(
+                """
+                SELECT COUNT(*) FROM platform_audit_events
+                WHERE event_type = 'admin.payout_processing.updated'
+                  AND actor_id = :admin_id
+                """
+            ),
+            {"admin_id": admin_id},
+        ).scalar_one() == 2
+    finally:
+        generator.close()
+
+
 def test_super_admin_can_review_and_reconcile_mismatched_wallet_top_up_once(api_client) -> None:
     client, _ = api_client
     seed_admin(client)
@@ -351,6 +394,23 @@ def test_super_admin_can_review_and_reconcile_mismatched_wallet_top_up_once(api_
     assert resolved.json()["balanceKobo"] == 75000
     assert client.get("/admin/wallet-top-up-issues").json()["items"] == []
 
+    audit = client.get(f"/admin/wallet-top-up-issues/{reference}/audit")
+    assert audit.status_code == 200, audit.json()
+    audit_data = audit.json()
+    assert audit_data["payment"]["status"] == "settled"
+    assert audit_data["payment"]["settledAt"] is not None
+    assert audit_data["currentBalanceKobo"] == 75000
+    assert len(audit_data["ledgerEntries"]) == 1
+    assert audit_data["ledgerEntries"][0]["matchType"] == "intent_id"
+    reconciliation_event = next(
+        event
+        for event in audit_data["events"]
+        if event["eventType"] == "admin.wallet.top_up_reconciled"
+    )
+    request_context = reconciliation_event["metadata"]["requestContext"]
+    assert request_context["clientIp"]
+    assert request_context["userAgent"]
+
     repeated = client.post(
         f"/admin/wallet-top-up-issues/{reference}/reconcile",
         headers=headers,
@@ -368,6 +428,10 @@ def test_super_admin_can_review_and_reconcile_mismatched_wallet_top_up_once(api_
             text("SELECT COUNT(*) FROM wallet_transactions WHERE account_id = :id"),
             {"id": account_id},
         ).scalar_one() == 1
+        assert db.execute(
+            text("SELECT id FROM wallet_transactions WHERE account_id = :id"),
+            {"id": account_id},
+        ).scalar_one() == intent_id
         assert client.get("/admin/dashboard").json()["walletTopUpIssues"] == 0
         assert db.execute(
             text(
@@ -449,7 +513,12 @@ def test_monitored_account_requests_record_action_metadata_without_bodies(api_cl
     )
     assert user_login.status_code == 200
     assert client.get("/wallet/balance").status_code == 200
+    assert client.get("/wallet/balance").status_code == 200
     assert client.get("/admin/monitored-accounts").json()["items"][0]["accountId"] == account_id
+    action_page = client.get(f"/admin/monitored-accounts/{account_id}/actions?limit=1")
+    assert action_page.status_code == 200, action_page.json()
+    assert len(action_page.json()["items"]) == 1
+    assert action_page.json()["nextOffset"] == 1
 
     generator = client.app.dependency_overrides[db_session]()
     db = next(generator)
@@ -474,7 +543,20 @@ def test_monitored_account_requests_record_action_metadata_without_bodies(api_cl
             and entry["statusCode"] == 200
             for entry in metadata
         )
-        assert all(set(entry) == {"method", "route", "statusCode"} for entry in metadata)
+        assert all(
+            {
+                "method",
+                "route",
+                "statusCode",
+                "durationMs",
+                "clientIp",
+                "userAgent",
+                "sessionId",
+                "deviceLabel",
+            } == set(entry)
+            for entry in metadata
+        )
+        assert all(entry["sessionId"] and entry["clientIp"] for entry in metadata)
     finally:
         generator.close()
 

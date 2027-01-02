@@ -7,8 +7,24 @@ from fastapi import Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.middleware import trusted_client_address
+
 ActorType = Literal["user", "admin", "anonymous", "system"]
 AuditOutcome = Literal["success", "failure", "denied"]
+
+
+def request_audit_context(
+    request: Request,
+    *,
+    session_id: str | None = None,
+) -> dict[str, str | None]:
+    settings = getattr(request.app.state, "settings", None)
+    trusted_proxy_cidrs = settings.trusted_proxy_cidrs if settings is not None else []
+    return {
+        "clientIp": trusted_client_address(request.scope, trusted_proxy_cidrs)[:64],
+        "userAgent": request.headers.get("user-agent", "")[:255] or None,
+        "sessionId": session_id,
+    }
 
 
 def record_audit_event(

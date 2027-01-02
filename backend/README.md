@@ -18,6 +18,26 @@ provider; set `FLINGRA_PAYMENT_PROVIDER=paystack` and
 checkout, server-side transaction verification, and signed webhooks with
 idempotent settlement. Keep the populated `.env` local and uncommitted.
 
+Super admins can inspect any wallet top-up by reference from the Wallet
+top-up issues page. The audit view includes payment lifecycle timestamps,
+provider verification details, matching wallet-ledger entries, request IDs,
+and sessions that overlapped the payment. Payment events now capture the
+trusted client IP, user-agent, and authenticated session ID for user-initiated
+requests; admin reconciliation records the admin actor, request IP, and
+user-agent. Client IP resolution honors only configured trusted proxy CIDRs.
+Older events do not contain IP/session context retroactively, and a session
+that overlaps a payment timestamp is not proof that it initiated the payment.
+For legacy payments without a stable ledger link, same-account/same-amount
+entries in the intent’s timestamp window are explicitly labeled candidates,
+not definitive matches.
+
+The admin Payouts page also has a global payout-processing pause. While
+paused, new payout requests are rejected before the wallet is debited,
+automatic payout reconciliation stops, and signed Paystack transfer webhooks
+are persisted for processing after payouts resume. This cannot recall bank
+transfers already submitted to Paystack. Pause/resume actions require a
+reason and are written to the admin audit log.
+
 Configure MySQL either with `FLINGRA_DATABASE_URL` (SQLAlchemy URL) or with
 these separate fields in `backend/.env`:
 
