@@ -1,5 +1,7 @@
- Modal for basic health questions
+ A modal for basic health-related questions
 
- Safety feature
- 
- Deniability clause that states that flingra is not responsible for the verification of the data provided
+ safety feature implementation and testing
+
+ A disclaimer stating that Flingra is not responsible for verifying information provided by users.
+
+ The amount paid to women may not be exactly ₦4,000. Flingra may deduct applicable VAT, transfer fees, app fees, and other charges.
