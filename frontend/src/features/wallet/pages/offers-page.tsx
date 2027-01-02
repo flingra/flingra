@@ -6,14 +6,16 @@ const CALL_OFFERS = [
   {
     id: 'four-15-minute-calls',
     icon: PhoneCall,
-    title: 'Receive four 15-minute calls',
-    description: 'Get at least four inbound Flingra calls, with each call staying connected for 15 minutes or longer.',
+    title: 'Earn ₦4,000 per four 15-minute calls',
+    description:
+      'Earn ₦4,000 for each group of four inbound Flingra calls in one calendar day, with every call lasting at least 15 minutes. Calls of 30 minutes or longer also count toward the 30-minute offer.',
   },
   {
     id: 'one-30-minute-call',
     icon: Clock3,
-    title: 'Receive one 30-minute call',
-    description: 'Get one inbound Flingra call that stays connected for 30 continuous minutes or longer.',
+    title: 'Earn ₦4,000 per 30-minute call',
+    description:
+      'Earn ₦4,000 for each inbound Flingra call lasting 30 continuous minutes or longer. A two-hour call earns this reward once, and also counts as one call toward the four-call offer.',
   },
 ]
 
@@ -72,7 +74,7 @@ export function OffersPage() {
                 </div>
               </div>
               <p className="border-t border-ink-100 bg-ink-50/60 px-5 py-3 text-xs leading-relaxed text-ink-500 sm:px-6">
-                Offer tracking is not active yet. Calls made before the offer launch will not count.
+                Not live yet: calls are not being counted for this offer. We’ll announce the start date before reward tracking begins.
               </p>
             </Card>
           ))}
