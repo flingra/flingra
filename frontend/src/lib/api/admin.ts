@@ -1,4 +1,5 @@
 import { ApiError } from './types'
+import type { PhotoPostPricing } from './types'
 import { API_BASE_URL, fetchWithNetworkRetry, pollingApiUrl } from './client'
 
 let csrfToken: string | null = null
@@ -301,6 +302,20 @@ export async function savePayoutDeductionSettings(
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(settings),
+  })
+}
+
+export async function getAdminPhotoPostPricing(): Promise<PhotoPostPricing> {
+  return adminRequest<PhotoPostPricing>('/admin/photo-post-pricing')
+}
+
+export async function saveAdminPhotoPostPricing(
+  pricing: PhotoPostPricing,
+): Promise<PhotoPostPricing> {
+  return adminRequest<PhotoPostPricing>('/admin/photo-post-pricing', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pricing),
   })
 }
 
