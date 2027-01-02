@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from app.audit import record_audit_event
@@ -41,9 +42,9 @@ class MonitoredActionAuditMiddleware:
         try:
             await self.app(scope, receive, capture_status)
         finally:
-            await self._record_action(scope, receive, status_code)
+            await run_in_threadpool(self._record_action, scope, receive, status_code)
 
-    async def _record_action(self, scope: dict[str, Any], receive: ASGIReceive, status_code: int) -> None:
+    def _record_action(self, scope: dict[str, Any], receive: ASGIReceive, status_code: int) -> None:
         if str(scope.get("path", "")).startswith("/admin/"):
             return
         headers = {

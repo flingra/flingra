@@ -1,4 +1,6 @@
+import asyncio
 from collections import defaultdict
+from threading import get_ident
 
 from fastapi.testclient import TestClient
 from starlette.requests import Request
@@ -7,6 +9,7 @@ from app.config import Settings
 from app.errors import ApiException
 from app.main import create_app
 from app.middleware import _trusted_client_address
+from app.monitoring import MonitoredActionAuditMiddleware
 from app.routes.admin import _check_admin_origin
 
 
@@ -23,6 +26,44 @@ class FakeRedis:
 
     async def aclose(self) -> None:
         return None
+
+
+def test_monitored_action_audit_runs_database_work_off_event_loop(monkeypatch) -> None:
+    event_loop_thread: list[int] = []
+    audit_thread: list[int] = []
+
+    async def app(scope, _receive, send) -> None:
+        event_loop_thread.append(get_ident())
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    middleware = MonitoredActionAuditMiddleware(
+        app,
+        Settings(_env_file=None, database_url="sqlite://"),
+    )
+    monkeypatch.setattr(
+        middleware,
+        "_record_action",
+        lambda *_args: audit_thread.append(get_ident()),
+    )
+
+    async def invoke() -> None:
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(_message) -> None:
+            return None
+
+        await middleware(
+            {"type": "http", "method": "GET", "path": "/"},
+            receive,
+            send,
+        )
+
+    asyncio.run(invoke())
+
+    assert audit_thread
+    assert audit_thread[0] != event_loop_thread[0]
 
 
 def test_sensitive_routes_are_rate_limited_before_body_validation(monkeypatch) -> None:
