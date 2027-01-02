@@ -244,6 +244,8 @@ export type WalletTransactionType =
   | 'meetup-payment-refunded'
   | 'video-unlock'
   | 'video-sale'
+  | 'photo-post-unlock'
+  | 'photo-post-sale'
   | 'vip-subscription'
   | 'coin-purchase'
   | 'call-credit-spend'

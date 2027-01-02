@@ -14,6 +14,7 @@ from app.database import (
     _apply_dojah_identity_verification_migration,
     _apply_monitored_account_actions_migration,
     _apply_meetup_schedules_payout_deductions_migration,
+    _apply_paid_photo_posts_migration,
     _apply_signed_media_uploads_migration,
     _apply_social_profile_posts_migration,
     _apply_two_factor_challenge_repair_migration,
@@ -297,6 +298,57 @@ def test_meetup_schedules_migration_matches_account_and_admin_collations() -> No
     ) in payout_settings_sql
     assert "utf8mb4_0900_ai_ci" not in schedule_table_sql
     assert len(connection.exec_driver_sql.call_args_list) == 7
+
+
+def test_paid_photo_posts_migration_uses_parent_collations_and_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = MagicMock()
+    column_results = [
+        {
+            "column_type": "varchar(64)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_general_ci",
+        },
+        {
+            "column_type": "char(32)",
+            "character_set": "utf8mb4",
+            "collation": "utf8mb4_unicode_ci",
+        },
+    ]
+    execute_results = []
+    for result in column_results:
+        query_result = MagicMock()
+        query_result.mappings.return_value.one_or_none.return_value = result
+        execute_results.append(query_result)
+    connection.execute.side_effect = execute_results
+    inspector = MagicMock()
+    inspector.get_columns.return_value = [{"name": "id"}, {"name": "price_kobo"}]
+    monkeypatch.setattr("sqlalchemy.inspect", lambda _: inspector)
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000047_paid_photo_posts.sql"
+    )
+
+    _apply_paid_photo_posts_migration(connection, migration_path)
+
+    config_sql = connection.exec_driver_sql.call_args_list[0].args[0]
+    unlock_sql = connection.exec_driver_sql.call_args_list[2].args[0]
+    assert "updated_by_admin_id CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci" in config_sql
+    assert "post_id CHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci" in unlock_sql
+    assert unlock_sql.count(
+        "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    ) == 2
+    assert "utf8mb4_0900_ai_ci" not in unlock_sql
+    assert len(connection.exec_driver_sql.call_args_list) == 3
 
 
 def test_social_profile_posts_migration_resumes_after_partial_apply(

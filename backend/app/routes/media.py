@@ -972,6 +972,42 @@ def get_media(
         and item["account_state"] not in {"deletion_requested", "deleted"}
         and is_visible_profile_photo
     )
+    if item["purpose"] == "profile-photo" and not is_owner:
+        media_url = f"/media/{media_id}"
+        if db.get_bind().dialect.name == "sqlite":
+            photo_match = """
+                EXISTS (
+                    SELECT 1 FROM json_each(p.photos) photo
+                    WHERE photo.value = :media_url
+                )
+            """
+        else:
+            photo_match = "JSON_CONTAINS(p.photos, JSON_QUOTE(:media_url)) = 1"
+        paid_post_access = db.execute(
+            text(
+                f"""
+                SELECT
+                    EXISTS(
+                        SELECT 1 FROM member_posts p
+                        WHERE p.author_id = :owner_id AND p.price_kobo IS NOT NULL
+                          AND {photo_match}
+                    ) AS used_in_paid_post,
+                    EXISTS(
+                        SELECT 1 FROM member_posts p
+                        JOIN member_post_unlocks u ON u.post_id = p.id
+                        WHERE p.author_id = :owner_id AND p.price_kobo IS NOT NULL
+                          AND u.buyer_id = :viewer_id AND {photo_match}
+                    ) AS unlocked
+                """
+            ),
+            {
+                "owner_id": item["account_id"],
+                "viewer_id": account.account_id,
+                "media_url": media_url,
+            },
+        ).mappings().one()
+        if paid_post_access["used_in_paid_post"] and not paid_post_access["unlocked"]:
+            is_approved_public_photo = False
     is_visible_status = False
     if item["purpose"] == "status-media":
         is_visible_status = (

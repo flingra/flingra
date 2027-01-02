@@ -49,6 +49,8 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
   'meetup-payment-refunded': 'Meetup payment refunded',
   'video-unlock': 'Video unlocked',
   'video-sale': 'Video unlock earnings',
+  'photo-post-unlock': 'Photo post unlocked',
+  'photo-post-sale': 'Photo post earnings',
   'vip-subscription': 'VIP subscription',
   'coin-purchase': 'Call credit coins bought',
   'call-credit-spend': 'Call credit coins spent',

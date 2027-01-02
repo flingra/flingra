@@ -28,7 +28,10 @@ EXPORT_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "account_id",
         ("id", "message", "location_link", "status", "notified_contacts_json", "created_at"),
     ),
-    "member_posts": ("author_id", ("id", "photos", "video_url", "caption", "visibility", "created_at")),
+    "member_posts": (
+        "author_id",
+        ("id", "photos", "video_url", "caption", "visibility", "price_kobo", "created_at"),
+    ),
     "post_likes": ("account_id", ("post_id", "created_at")),
     "member_statuses": ("author_id", ("id", "media_url", "media_kind", "created_at", "expires_at")),
     "media_objects": ("account_id", ("id", "purpose", "content_type", "size_bytes", "created_at")),
@@ -174,6 +177,7 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
         ),
         "privacy_requests": "account_id = :account_id",
         "video_unlocks": "viewer_id = :account_id OR creator_id = :account_id",
+        "member_post_unlocks": "buyer_id = :account_id OR creator_id = :account_id",
         "call_sessions": "caller_id = :account_id OR callee_id = :account_id",
         "live_stream_join_requests": "requester_id = :account_id",
         "live_stream_messages": (
@@ -207,6 +211,9 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
             ),
             "privacy_requests": ("id", "request_type", "status", "created_at", "updated_at"),
             "video_unlocks": ("id", "viewer_id", "creator_id", "media_id", "price_kobo", "created_at"),
+            "member_post_unlocks": (
+                "post_id", "buyer_id", "creator_id", "price_kobo", "created_at",
+            ),
             "call_sessions": (
                 "id", "caller_id", "callee_id", "call_type", "status", "started_at",
                 "ended_at", "billed_ticks", "created_at",

@@ -625,6 +625,121 @@ def test_subscription_catalog_and_status_are_backend_owned(api_client, monkeypat
     assert purchase.json()["error"]["code"] == "INSUFFICIENT_BALANCE"
 
 
+def test_paid_photo_post_masks_media_and_unlocks_wallet_once(api_client, monkeypatch) -> None:
+    creator_client, _ = api_client
+    creator_id = _create_viewer(creator_client, monkeypatch, sex="woman")
+    media_id = "b" * 32
+    media_url = f"/media/{media_id}"
+    db, generator = _session(creator_client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET discoverable_by = 'men', wants_to_discover = 'men', photos = :photos
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": creator_id, "photos": json.dumps([media_url])},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO media_objects (
+                    id, account_id, purpose, object_key, content_type, size_bytes
+                )
+                VALUES (:id, :account_id, 'profile-photo', :object_key, 'image/jpeg', 10)
+                """
+            ),
+            {
+                "id": media_id,
+                "account_id": creator_id,
+                "object_key": f"accounts/{creator_id}/profile-photos/{media_id}",
+            },
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    creator_post = creator_client.post(
+        "/posts",
+        headers={"X-CSRF-Token": creator_client.cookies["flingra_csrf"]},
+        json={"photos": [media_url], "visibility": "public", "priceNaira": 500},
+    )
+    assert creator_post.status_code == 201
+    post_id = creator_post.json()["id"]
+    assert creator_post.json()["photos"] == [media_url]
+    assert creator_post.json()["priceNaira"] == 500
+
+    buyer_client = TestClient(creator_client.app)
+    signup = buyer_client.post(
+        "/auth/signup",
+        json={
+            "sex": "man",
+            "username": "paidpostbuyer",
+            "identifier": "paidpostbuyer@example.test",
+            "password": "secure-password-123",
+            "dateOfBirth": "1990-02-10",
+            "acceptedTerms": True,
+        },
+    )
+    assert signup.status_code == 201
+    buyer_id = buyer_client.get("/auth/session").json()["accountId"]
+    db, generator = _session(creator_client)
+    try:
+        db.execute(
+            text("UPDATE accounts SET email_verified = TRUE WHERE id = :account_id"),
+            {"account_id": buyer_id},
+        )
+        db.execute(
+            text(
+                """
+                UPDATE profiles
+                SET identity = 'man', discoverable_by = 'women', wants_to_discover = 'women',
+                    onboarding_complete = TRUE, moderation_status = 'approved',
+                    document_verification = 'verified'
+                WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": buyer_id},
+        )
+        db.execute(
+            text(
+                "INSERT INTO wallet_accounts (account_id, balance_kobo) VALUES (:id, 100000)"
+            ),
+            {"id": buyer_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    listing = buyer_client.get(f"/posts/profile/{creator_id}")
+    assert listing.status_code == 200
+    locked_post = next(item for item in listing.json() if item["id"] == post_id)
+    assert locked_post["locked"] is True
+    assert locked_post["unlocked"] is False
+    assert locked_post["photos"] == []
+    assert locked_post["photoCount"] == 1
+
+    blocked_media = buyer_client.get(media_url, follow_redirects=False)
+    assert blocked_media.status_code == 404
+    csrf = {"X-CSRF-Token": buyer_client.cookies["flingra_csrf"]}
+    unlocked = buyer_client.post(f"/posts/{post_id}/unlock", headers=csrf)
+    assert unlocked.status_code == 200
+    assert unlocked.json()["photos"] == [media_url]
+    assert unlocked.json()["unlocked"] is True
+    assert buyer_client.get("/wallet/balance").json()["balanceNaira"] == 500
+    assert creator_client.get("/wallet/balance").json()["balanceNaira"] == 500
+
+    repeated = buyer_client.post(f"/posts/{post_id}/unlock", headers=csrf)
+    assert repeated.status_code == 200
+    assert buyer_client.get("/wallet/balance").json()["balanceNaira"] == 500
+    assert creator_client.get("/wallet/balance").json()["balanceNaira"] == 500
+    assert buyer_client.get(media_url, follow_redirects=False).status_code == 307
+
+    buyer_client.close()
+
+
 def test_wallet_gift_purchase_and_vip_subscription_use_atomic_ledger(api_client, monkeypatch) -> None:
     client, _ = api_client
     account_id = _create_viewer(client, monkeypatch)

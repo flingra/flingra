@@ -319,7 +319,32 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE member_posts (
                 id TEXT PRIMARY KEY, author_id TEXT NOT NULL, photos TEXT NOT NULL,
                 video_url TEXT, caption TEXT, visibility TEXT NOT NULL DEFAULT 'public',
+                price_kobo INTEGER,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE photo_post_pricing (
+                id INTEGER PRIMARY KEY, min_price_naira INTEGER NOT NULL,
+                max_price_naira INTEGER NOT NULL, updated_by_admin_id TEXT,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            INSERT INTO photo_post_pricing (id, min_price_naira, max_price_naira)
+            VALUES (1, 1, 1000000)
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE member_post_unlocks (
+                post_id TEXT NOT NULL, buyer_id TEXT NOT NULL, creator_id TEXT NOT NULL,
+                price_kobo INTEGER NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (post_id, buyer_id)
             )
             """
         )

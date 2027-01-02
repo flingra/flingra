@@ -147,6 +147,8 @@ def _admin_capability_for_path(path: str) -> str | None:
         return "finance_read"
     if path.startswith("/admin/payout-deductions"):
         return "finance_manage"
+    if path.startswith("/admin/photo-post-pricing"):
+        return "finance_manage"
     if path.startswith("/admin/call-credits/price"):
         return "finance_manage"
     if path.startswith("/admin/subscription") or path.startswith("/admin/subscriptions") or path.endswith("/subscription"):

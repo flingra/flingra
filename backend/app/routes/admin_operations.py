@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.audit import record_audit_event
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
-from app.feature_schemas import ChatAttachment
+from app.feature_schemas import ChatAttachment, PhotoPostPricingRequest
 from app.routes.admin import (
     AdminAccount,
     require_admin_capability,
@@ -1262,6 +1262,90 @@ def list_admin_payouts(
     )
     db.commit()
     return {"items": items, "nextOffset": offset + limit if has_more else None}
+
+
+@router.get("/photo-post-pricing")
+def get_photo_post_pricing(
+    request: Request,
+    db: DbSession,
+    admin: FinanceManager,
+) -> dict[str, int]:
+    row = db.execute(
+        text(
+            """
+            SELECT min_price_naira, max_price_naira
+            FROM photo_post_pricing
+            WHERE id = 1
+            """
+        )
+    ).mappings().first()
+    if row is None:
+        raise ServiceUnavailable("Photo-post pricing is not configured.")
+    pricing = {
+        "minPriceNaira": int(row["min_price_naira"]),
+        "maxPriceNaira": int(row["max_price_naira"]),
+    }
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.photo_post_pricing.viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+    )
+    db.commit()
+    return pricing
+
+
+@router.put(
+    "/photo-post-pricing",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def save_photo_post_pricing(
+    body: PhotoPostPricingRequest,
+    request: Request,
+    db: DbSession,
+    admin: FinanceManager,
+) -> dict[str, int]:
+    db.execute(
+        text(
+            """
+            UPDATE photo_post_pricing
+            SET min_price_naira = :minimum,
+                max_price_naira = :maximum,
+                updated_by_admin_id = :admin_id,
+                updated_at = :now
+            WHERE id = 1
+            """
+        ),
+        {
+            "minimum": body.min_price_naira,
+            "maximum": body.max_price_naira,
+            "admin_id": admin.admin_id,
+            "now": _now(),
+        },
+    )
+    if db.execute(text("SELECT 1 FROM photo_post_pricing WHERE id = 1")).first() is None:
+        raise ServiceUnavailable("Photo-post pricing is not configured.")
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.photo_post_pricing.updated",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={
+            "minPriceNaira": body.min_price_naira,
+            "maxPriceNaira": body.max_price_naira,
+        },
+    )
+    db.commit()
+    return {
+        "minPriceNaira": body.min_price_naira,
+        "maxPriceNaira": body.max_price_naira,
+    }
 
 
 def _payout_deduction_settings(db: Session) -> list[dict[str, object]]:

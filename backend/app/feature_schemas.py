@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 ReportReason = Literal["fake-profile", "harassment", "inappropriate-content", "underage", "other"]
@@ -320,6 +320,26 @@ class PostCreateRequest(BaseModel):
     video: str | None = Field(default=None, max_length=2048)
     caption: str | None = Field(default=None, max_length=2000)
     visibility: Literal["public", "private"] = "public"
+    price_naira: int | None = Field(
+        default=None,
+        alias="priceNaira",
+        strict=True,
+        ge=1,
+        le=1_000_000,
+    )
+
+
+class PhotoPostPricingRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    min_price_naira: int = Field(alias="minPriceNaira", strict=True, ge=1, le=1_000_000)
+    max_price_naira: int = Field(alias="maxPriceNaira", strict=True, ge=1, le=1_000_000)
+
+    @model_validator(mode="after")
+    def validate_range(self) -> "PhotoPostPricingRequest":
+        if self.max_price_naira < self.min_price_naira:
+            raise ValueError("Maximum photo-post price must be at least the minimum.")
+        return self
 
 
 class PostVisibilityUpdateRequest(BaseModel):
@@ -338,6 +358,10 @@ class PostResponse(BaseModel):
     visibility: Literal["public", "private"] = "public"
     like_count: int = Field(default=0, serialization_alias="likeCount")
     liked_by_me: bool = Field(default=False, serialization_alias="likedByMe")
+    locked: bool = False
+    unlocked: bool = True
+    price_naira: int | None = Field(default=None, serialization_alias="priceNaira")
+    photo_count: int = Field(default=0, serialization_alias="photoCount")
 
 
 class PostListResponse(BaseModel):

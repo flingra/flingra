@@ -198,6 +198,43 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
     ]
 
 
+def test_photo_post_pricing_is_finance_managed_and_bounded(api_client) -> None:
+    client, _ = api_client
+    admin_id = seed_admin(client, "photo-pricing@example.test")
+    assert admin_login(client, "photo-pricing@example.test").status_code == 200
+    csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE admin_users SET permissions = :permissions WHERE id = :id"),
+            {"permissions": json.dumps(["finance_manage"]), "id": admin_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    initial = client.get("/admin/photo-post-pricing")
+    assert initial.status_code == 200
+    assert initial.json() == {"minPriceNaira": 1, "maxPriceNaira": 1_000_000}
+    updated = client.put(
+        "/admin/photo-post-pricing",
+        headers=csrf,
+        json={"minPriceNaira": 250, "maxPriceNaira": 25000},
+    )
+    assert updated.status_code == 200
+    assert updated.json() == {"minPriceNaira": 250, "maxPriceNaira": 25000}
+    invalid = client.put(
+        "/admin/photo-post-pricing",
+        headers=csrf,
+        json={"minPriceNaira": 300, "maxPriceNaira": 299},
+    )
+    assert invalid.status_code == 422
+    assert client.get("/posts/photo-pricing").json() == {
+        "minPriceNaira": 250,
+        "maxPriceNaira": 25000,
+    }
+
+
 def test_finance_managed_deductions_apply_net_payout_and_refund_gross(
     api_client, monkeypatch
 ) -> None:

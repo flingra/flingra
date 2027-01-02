@@ -16,11 +16,13 @@ from app.errors import ApiException
 from app.feature_schemas import (
     PostCreateRequest,
     PostResponse,
+    PhotoPostPricingRequest,
     PostVisibilityUpdateRequest,
     StatusResponse,
 )
 from app.routes.auth import IdentityVerifiedAccount, SettingsDependency, require_csrf
 from app.routes.profiles import _viewer_profile, _visible_profile_rows
+from app.wallet import credit_wallet, debit_wallet, ensure_wallet_account
 
 router = APIRouter(tags=["content"])
 DbSession = Annotated[Session, Depends(db_session)]
@@ -28,11 +30,17 @@ MEDIA_URL_PATTERN = re.compile(r"^/media/([0-9a-f]{32})$")
 STATUS_LIFETIME_HOURS = 24
 POST_SELECT = """
     SELECT p.id, p.author_id, p.photos, p.video_url, p.caption, p.created_at, p.visibility,
+           :viewer_id AS viewer_id,
+           p.price_kobo,
            (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS like_count,
            EXISTS(
                SELECT 1 FROM post_likes l
                WHERE l.post_id = p.id AND l.account_id = :viewer_id
-           ) AS liked_by_me
+           ) AS liked_by_me,
+           EXISTS(
+               SELECT 1 FROM member_post_unlocks u
+               WHERE u.post_id = p.id AND u.buyer_id = :viewer_id
+           ) AS has_unlock
     FROM member_posts p
 """
 
@@ -64,16 +72,26 @@ def _read_posts(
 
 
 def _post_from_row(row: Any) -> PostResponse:
+    photos = json.loads(row["photos"]) if isinstance(row["photos"], str) else row["photos"]
+    locked = (
+        row["price_kobo"] is not None
+        and str(row["author_id"]) != str(row["viewer_id"])
+        and not bool(row["has_unlock"])
+    )
     return PostResponse(
         id=str(row["id"]),
         author_id=str(row["author_id"]),
-        photos=json.loads(row["photos"]) if isinstance(row["photos"], str) else row["photos"],
-        video=row["video_url"],
+        photos=[] if locked else photos,
+        video=None if locked else row["video_url"],
         caption=row["caption"],
         created_at=row["created_at"],
         visibility=row["visibility"],
         like_count=int(row["like_count"]),
         liked_by_me=bool(row["liked_by_me"]),
+        locked=locked,
+        unlocked=not locked,
+        price_naira=int(row["price_kobo"]) // 100 if row["price_kobo"] is not None else None,
+        photo_count=len(photos),
     )
 
 
@@ -161,6 +179,29 @@ def _owned_post_video_url(db: Session, account_id: str, media_url: str | None) -
     return media_url
 
 
+def _photo_post_pricing(db: Session) -> dict[str, int]:
+    row = db.execute(
+        text(
+            """
+            SELECT min_price_naira, max_price_naira
+            FROM photo_post_pricing
+            WHERE id = 1
+            """
+        )
+    ).mappings().first()
+    if row is None:
+        raise ApiException("PHOTO_POST_PRICING_UNAVAILABLE", "Photo-post pricing is not configured.", 503)
+    return {
+        "minPriceNaira": int(row["min_price_naira"]),
+        "maxPriceNaira": int(row["max_price_naira"]),
+    }
+
+
+@router.get("/posts/photo-pricing")
+def get_photo_post_pricing(db: DbSession) -> dict[str, int]:
+    return _photo_post_pricing(db)
+
+
 @router.get("/posts/me", response_model=list[PostResponse])
 def list_my_posts(
     request: Request,
@@ -237,8 +278,26 @@ def create_post(
             "Only women can create photo and video posts.",
             403,
         )
-    if len(body.photos) < 3 and not body.video:
+    if body.price_naira is not None and (
+        body.visibility != "public" or not body.photos or body.video is not None
+    ):
+        raise ApiException(
+            "INVALID_PAID_POST",
+            "Paid posts must be public photo-only posts with at least one photo.",
+            400,
+        )
+    if body.price_naira is None and len(body.photos) < 3 and not body.video:
         raise ApiException("POST_MEDIA_REQUIRED", "Add at least 3 photos or 1 video to post.")
+    price_kobo = None
+    if body.price_naira is not None:
+        pricing = _photo_post_pricing(db)
+        if not pricing["minPriceNaira"] <= body.price_naira <= pricing["maxPriceNaira"]:
+            raise ApiException(
+                "PHOTO_POST_PRICE_OUT_OF_RANGE",
+                "The photo-post price is outside the configured range.",
+                400,
+            )
+        price_kobo = body.price_naira * 100
     _owned_profile_photo_ids(db, account.account_id, body.photos)
     video_url = _owned_post_video_url(db, account.account_id, body.video)
     post_id = uuid.uuid4().hex
@@ -246,8 +305,12 @@ def create_post(
     db.execute(
         text(
             """
-            INSERT INTO member_posts (id, author_id, photos, video_url, caption, visibility, created_at)
-            VALUES (:id, :author_id, :photos, :video_url, :caption, :visibility, :created_at)
+            INSERT INTO member_posts (
+                id, author_id, photos, video_url, caption, visibility, price_kobo, created_at
+            )
+            VALUES (
+                :id, :author_id, :photos, :video_url, :caption, :visibility, :price_kobo, :created_at
+            )
             """
         ),
         {
@@ -257,6 +320,7 @@ def create_post(
             "video_url": video_url,
             "caption": body.caption.strip() if body.caption else None,
             "visibility": body.visibility,
+            "price_kobo": price_kobo,
             "created_at": created_at,
         },
     )
@@ -268,7 +332,12 @@ def create_post(
         actor_id=account.account_id,
         subject_account_id=account.account_id,
         outcome="success",
-        metadata={"postId": post_id, "photoCount": len(body.photos), "hasVideo": video_url is not None},
+        metadata={
+            "postId": post_id,
+            "photoCount": len(body.photos),
+            "hasVideo": video_url is not None,
+            "priceKobo": price_kobo,
+        },
     )
     db.commit()
     return PostResponse(
@@ -279,7 +348,118 @@ def create_post(
         caption=body.caption.strip() if body.caption else None,
         created_at=created_at,
         visibility=body.visibility,
+        locked=False,
+        unlocked=True,
+        price_naira=body.price_naira,
+        photo_count=len(body.photos),
     )
+
+
+@router.post(
+    "/posts/{post_id}/unlock",
+    response_model=PostResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def unlock_photo_post(
+    post_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> PostResponse:
+    _require_ready(account)
+    post_lock = "" if db.get_bind().dialect.name == "sqlite" else " FOR UPDATE"
+    post = db.execute(
+        text(
+            f"""
+            SELECT id, author_id, price_kobo
+            FROM member_posts
+            WHERE id = :post_id AND visibility = 'public'
+            {post_lock}
+            """
+        ),
+        {"post_id": post_id},
+    ).mappings().first()
+    if post is None or post["price_kobo"] is None:
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+    creator_id = str(post["author_id"])
+    if creator_id == account.account_id:
+        raise ApiException("POST_UNLOCK_FORBIDDEN", "You cannot purchase your own post.", 400)
+    _require_visible_post_author(db, account, creator_id, settings)
+    blocked = db.execute(
+        text(
+            """
+            SELECT 1 FROM safety_blocks
+            WHERE (blocker_id = :viewer AND blocked_id = :creator)
+               OR (blocker_id = :creator AND blocked_id = :viewer)
+            LIMIT 1
+            """
+        ),
+        {"viewer": account.account_id, "creator": creator_id},
+    ).first()
+    if blocked is not None:
+        raise ApiException("POST_NOT_FOUND", "This post is unavailable.", 404)
+
+    ensure_wallet_account(db, account.account_id)
+    if db.get_bind().dialect.name != "sqlite":
+        db.execute(
+            text("SELECT account_id FROM wallet_accounts WHERE account_id = :id FOR UPDATE"),
+            {"id": account.account_id},
+        ).first()
+    existing = db.execute(
+        text(
+            """
+            SELECT 1 FROM member_post_unlocks
+            WHERE post_id = :post_id AND buyer_id = :buyer_id
+            """
+        ),
+        {"post_id": post_id, "buyer_id": account.account_id},
+    ).first()
+    if existing is not None:
+        return _post_response(db, post_id, account.account_id)
+
+    price_kobo = int(post["price_kobo"])
+    debit_wallet(
+        db,
+        account.account_id,
+        price_kobo,
+        transaction_type="photo-post-unlock",
+        description="Purchased permanent access to a photo post",
+    )
+    db.execute(
+        text(
+            """
+            INSERT INTO member_post_unlocks (post_id, buyer_id, creator_id, price_kobo, created_at)
+            VALUES (:post_id, :buyer_id, :creator_id, :price_kobo, :created_at)
+            """
+        ),
+        {
+            "post_id": post_id,
+            "buyer_id": account.account_id,
+            "creator_id": creator_id,
+            "price_kobo": price_kobo,
+            "created_at": _now(),
+        },
+    )
+    credit_wallet(
+        db,
+        creator_id,
+        price_kobo,
+        transaction_type="photo-post-sale",
+        description="Earnings from a photo post unlock",
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="content.photo_post_unlocked",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=creator_id,
+        outcome="success",
+        metadata={"postId": post_id, "priceKobo": price_kobo},
+    )
+    db.commit()
+    return _post_response(db, post_id, account.account_id)
 
 
 @router.patch(
@@ -301,6 +481,7 @@ def update_post_visibility(
             UPDATE member_posts
             SET visibility = :visibility
             WHERE id = :post_id AND author_id = :account_id
+              AND (price_kobo IS NULL OR :visibility = 'public')
             """
         ),
         {
