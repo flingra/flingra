@@ -225,6 +225,7 @@ export type WalletTransactionType =
   | 'referral-bonus'
   | 'call-bonus'
   | 'payout'
+  | 'payout-fee'
   | 'payout-refund'
   | 'admin-adjustment'
   | 'meetup-payment-reserved'
@@ -354,6 +355,7 @@ export interface SafetyCheckIn {
   id: string
   message: string
   notifiedContacts: string[]
+  status: 'sending' | 'sent' | 'partially_sent' | 'failed'
   locationLink?: string
   createdAt: string
 }

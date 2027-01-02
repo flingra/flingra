@@ -564,11 +564,13 @@ def test_reconcile_initiating_payouts_refunds_unconfirmed_transfer(api_client, m
                 """
                 INSERT INTO payout_requests (
                     id, account_id, idempotency_key, reference, recipient_code,
-                    amount_kobo, wallet_transaction_id, status, created_at, updated_at
+                    amount_kobo, net_amount_kobo, deduction_amount_kobo,
+                    wallet_transaction_id, fee_wallet_transaction_id,
+                    status, created_at, updated_at
                 )
                 VALUES (
                     :id, :account_id, 'stuck-key-1', :ref, 'RCP_1',
-                    50000, :tx_id, 'initiating', :old_time, :old_time
+                    50000, 50000, 0, :tx_id, NULL, 'initiating', :old_time, :old_time
                 )
                 """
             ),

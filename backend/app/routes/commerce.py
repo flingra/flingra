@@ -93,7 +93,7 @@ def list_wallet_transactions(
             id=str(row["id"]),
             reference=None,
             type=row["transaction_type"],
-            amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
+            amount_naira=int(row["amount_kobo"]) / KoboPerNaira,
             description=row["description"],
             status=row["status"],
             created_at=row["created_at"],
@@ -118,7 +118,7 @@ def list_wallet_transactions(
             id=str(row["id"]),
             reference=str(row["reference"]),
             type="wallet-top-up",
-            amount_naira=int(row["amount_kobo"]) // KoboPerNaira,
+            amount_naira=int(row["amount_kobo"]) / KoboPerNaira,
             description=(
                 f"Wallet top-up needs support review · reference {row['reference']}"
                 if row["status"] == "needs_review"

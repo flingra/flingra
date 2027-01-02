@@ -93,6 +93,36 @@ def test_direct_upload_finalization_is_rate_limited(monkeypatch) -> None:
     assert seen_keys and "/media/direct-uploads/{media_id}/complete" in seen_keys[0]
 
 
+def test_meetup_arrival_check_ins_keep_safety_rate_limit(monkeypatch) -> None:
+    redis_client = FakeRedis()
+    monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis_client)
+    application = create_app(
+        Settings(
+            database_url="sqlite://",
+            rate_limit_redis_url="redis://localhost",
+        )
+    )
+
+    with TestClient(application) as client:
+        csrf = "a" * 32
+        client.cookies.set("flingra_csrf", csrf)
+        responses = [
+            client.post(
+                f"/chat/meetup-payments/{'a' * 32}/arrival-check-ins",
+                headers={
+                    "Origin": application.state.settings.allowed_origins[0],
+                    "X-CSRF-Token": csrf,
+                },
+                json={},
+            )
+            for _ in range(6)
+        ]
+
+    assert [response.status_code for response in responses[:5]] == [401] * 5
+    assert responses[5].status_code == 429
+    assert any("/chat/meetup-payments/{payment_id}/arrival-check-ins" in key for key in redis_client.counts)
+
+
 def test_sensitive_routes_fail_closed_without_redis() -> None:
     client = TestClient(
         create_app(

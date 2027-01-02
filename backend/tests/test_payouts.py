@@ -8,6 +8,7 @@ from sqlalchemy import text
 
 from app import paystack
 from app.dependencies import db_session
+from test_admin_audit import admin_login, seed_admin
 from test_discovery import _create_viewer
 
 
@@ -195,3 +196,235 @@ def test_paystack_payout_saves_only_masked_bank_details_and_refunds_failed_trans
         "payout-refund",
         "payout",
     ]
+
+
+def test_finance_managed_deductions_apply_net_payout_and_refund_gross(
+    api_client, monkeypatch
+) -> None:
+    client, _ = api_client
+    account_id = _create_woman_viewer(client, monkeypatch)
+    admin_id = seed_admin(client, "finance@example.test")
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("INSERT INTO wallet_accounts (account_id, balance_kobo) VALUES (:id, 150000)"),
+            {"id": account_id},
+        )
+        db.execute(
+            text(
+                """
+                INSERT INTO payout_bank_accounts (
+                    account_id, recipient_code, bank_code, bank_name,
+                    account_name, account_last4
+                )
+                VALUES (:account_id, 'RCP_net_test', '058', 'Test Bank', 'Test Customer', '6789')
+                """
+            ),
+            {"account_id": account_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    assert admin_login(client, "finance@example.test").status_code == 200
+    admin_csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    denied = client.get("/admin/payout-deductions")
+    assert denied.status_code == 403
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text("UPDATE admin_users SET permissions = :permissions WHERE id = :id"),
+            {"permissions": json.dumps(["finance_manage"]), "id": admin_id},
+        )
+        db.commit()
+    finally:
+        generator.close()
+    initial = client.get("/admin/payout-deductions")
+    assert initial.status_code == 200
+    assert all(not charge["enabled"] and charge["value"] == 0 for charge in initial.json()["charges"])
+
+    missing_csrf = client.put(
+        "/admin/payout-deductions",
+        json={"charges": []},
+    )
+    assert missing_csrf.status_code == 403
+    invalid_settings = client.put(
+        "/admin/payout-deductions",
+        headers=admin_csrf,
+        json={"charges": []},
+    )
+    assert invalid_settings.status_code == 422
+    settings_response = client.put(
+        "/admin/payout-deductions",
+        headers=admin_csrf,
+        json={
+            "charges": [
+                {"id": "vat", "enabled": True, "mode": "percentage", "value": 7.5},
+                {"id": "transfer_fee", "enabled": True, "mode": "fixed", "value": 10.25},
+                {"id": "app_fee", "enabled": False, "mode": "percentage", "value": 2},
+                {"id": "other", "enabled": False, "mode": "fixed", "value": 0},
+            ]
+        },
+    )
+    assert settings_response.status_code == 200
+    invalid_percentage = client.put(
+        "/admin/payout-deductions",
+        headers=admin_csrf,
+        json={
+            "charges": [
+                {"id": "vat", "enabled": True, "mode": "percentage", "value": 100.01},
+                {"id": "transfer_fee", "enabled": False, "mode": "fixed", "value": 0},
+                {"id": "app_fee", "enabled": False, "mode": "percentage", "value": 0},
+                {"id": "other", "enabled": False, "mode": "fixed", "value": 0},
+            ]
+        },
+    )
+    assert invalid_percentage.status_code == 422
+    excessive_total = client.put(
+        "/admin/payout-deductions",
+        headers=admin_csrf,
+        json={
+            "charges": [
+                {"id": "vat", "enabled": True, "mode": "percentage", "value": 60},
+                {"id": "transfer_fee", "enabled": True, "mode": "percentage", "value": 50},
+                {"id": "app_fee", "enabled": False, "mode": "percentage", "value": 0},
+                {"id": "other", "enabled": False, "mode": "fixed", "value": 0},
+            ]
+        },
+    )
+    assert excessive_total.status_code == 422
+
+    client.app.state.settings.payment_provider = "paystack"
+    client.app.state.settings.paystack_secret_key = SecretStr(SECRET)
+    transfers: list[int] = []
+    monkeypatch.setattr(
+        "app.routes.payouts.initiate_transfer",
+        lambda settings, *, amount_kobo, recipient_code, reference: (
+            transfers.append(amount_kobo) or {"transfer_code": "TRF_net_test"}
+        ),
+    )
+
+    csrf = client.cookies["flingra_csrf"]
+    payout_headers = {
+        "X-CSRF-Token": csrf,
+        "Idempotency-Key": "payout-with-fees-001",
+    }
+    payout = client.post(
+        "/payouts",
+        headers=payout_headers,
+        json={"amountNaira": 1500, "currentPassword": "secure-password-123"},
+    )
+    assert payout.status_code == 201, payout.json()
+    assert payout.json()["amountNaira"] == 1377.25
+    assert "deductionAmountKobo" not in payout.json()
+    assert transfers == [137725]
+
+    db, generator = _session(client)
+    try:
+        db.execute(
+            text(
+                """
+                UPDATE payout_deduction_settings
+                SET enabled = FALSE, value = 0
+                """
+            )
+        )
+        db.commit()
+    finally:
+        generator.close()
+
+    retry = client.post(
+        "/payouts",
+        headers=payout_headers,
+        json={"amountNaira": 1500, "currentPassword": "secure-password-123"},
+    )
+    assert retry.status_code == 201
+    assert retry.json()["amountNaira"] == 1377.25
+    assert retry.json()["reference"] == payout.json()["reference"]
+    assert transfers == [137725]
+    assert client.get("/wallet/balance").json()["balanceNaira"] == 0
+
+    db, generator = _session(client)
+    try:
+        transactions = db.execute(
+            text(
+                """
+                SELECT transaction_type, amount_kobo, status
+                FROM wallet_transactions
+                WHERE account_id = :account_id
+                ORDER BY transaction_type
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().all()
+        assert [(row["transaction_type"], row["amount_kobo"]) for row in transactions] == [
+            ("payout", -137725),
+            ("payout-fee", -12275),
+        ]
+    finally:
+        generator.close()
+
+    webhook = json.dumps(
+        {
+            "event": "transfer.failed",
+            "data": {"reference": payout.json()["reference"], "status": "failed"},
+        },
+        separators=(",", ":"),
+    ).encode()
+    signature = hmac.new(SECRET.encode(), webhook, hashlib.sha512).hexdigest()
+    failed = client.post(
+        "/webhooks/paystack",
+        content=webhook,
+        headers={"content-type": "application/json", "x-paystack-signature": signature},
+    )
+    assert failed.status_code == 200
+    assert client.get("/wallet/balance").json()["balanceNaira"] == 1500
+    db, generator = _session(client)
+    try:
+        fee_status = db.execute(
+            text(
+                """
+                SELECT status FROM wallet_transactions
+                WHERE account_id = :account_id AND transaction_type = 'payout-fee'
+                """
+            ),
+            {"account_id": account_id},
+        ).scalar_one()
+        assert fee_status == "completed"
+        amounts = db.execute(
+            text(
+                """
+                SELECT transaction_type, amount_kobo
+                FROM wallet_transactions WHERE account_id = :account_id
+                """
+            ),
+            {"account_id": account_id},
+        ).mappings().all()
+        assert sum(int(row["amount_kobo"]) for row in amounts) == 0
+    finally:
+        generator.close()
+
+    reject_below_minimum = client.put(
+        "/admin/payout-deductions",
+        headers=admin_csrf,
+        json={
+            "charges": [
+                {"id": "vat", "enabled": True, "mode": "percentage", "value": 100},
+                {"id": "transfer_fee", "enabled": False, "mode": "fixed", "value": 0},
+                {"id": "app_fee", "enabled": False, "mode": "percentage", "value": 0},
+                {"id": "other", "enabled": False, "mode": "fixed", "value": 0},
+            ]
+        },
+    )
+    assert reject_below_minimum.status_code == 200
+    too_small_net = client.post(
+        "/payouts",
+        headers={
+            "X-CSRF-Token": csrf,
+            "Idempotency-Key": "payout-net-below-minimum",
+        },
+        json={"amountNaira": 1000, "currentPassword": "secure-password-123"},
+    )
+    assert too_small_net.status_code == 400
+    assert too_small_net.json()["error"]["code"] == "PAYOUT_NET_AMOUNT_TOO_SMALL"
+    assert client.get("/wallet/balance").json()["balanceNaira"] == 1500

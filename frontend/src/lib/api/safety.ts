@@ -82,6 +82,20 @@ export async function notifyEmergencyContacts(message: string, locationLink?: st
   })
 }
 
+export async function notifyMeetupArrival(
+  paymentId: string,
+  locationLink?: string,
+): Promise<SafetyCheckIn> {
+  return apiRequest<SafetyCheckIn>(
+    `/chat/meetup-payments/${encodeURIComponent(paymentId)}/arrival-check-ins`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
+      body: JSON.stringify({ locationLink }),
+    },
+  )
+}
+
 /** Wraps the browser Geolocation API as a promise; resolves `null` on denial/failure. */
 export function getCurrentLocationLink(): Promise<string | null> {
   return new Promise((resolve) => {

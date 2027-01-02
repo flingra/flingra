@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 ReportReason = Literal["fake-profile", "harassment", "inappropriate-content", "underage", "other"]
@@ -126,6 +126,52 @@ class MeetupPaymentResolutionRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class MeetupScheduleProposalRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    scheduled_at: datetime = Field(alias="scheduledAt")
+    venue: str = Field(min_length=3, max_length=240)
+    public_venue_confirmed: bool = Field(alias="publicVenueConfirmed")
+
+    @field_validator("scheduled_at")
+    @classmethod
+    def require_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Provide the meetup time with a timezone.")
+        return value
+
+    @field_validator("venue")
+    @classmethod
+    def normalize_venue(cls, value: str) -> str:
+        normalized = value.strip()
+        if len(normalized) < 3:
+            raise ValueError("Enter a public meeting place.")
+        if any(ord(character) < 32 or ord(character) == 127 for character in normalized):
+            raise ValueError("The meeting place cannot contain control characters.")
+        return normalized
+
+    @field_validator("public_venue_confirmed")
+    @classmethod
+    def require_public_venue_confirmation(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Confirm that the meeting place is public.")
+        return value
+
+
+class MeetupArrivalCheckInRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    location_link: str | None = Field(default=None, alias="locationLink", max_length=2048)
+
+
+class MeetupScheduleResponse(BaseModel):
+    id: str
+    status: Literal["proposed", "confirmed"]
+    proposed_by_id: str = Field(serialization_alias="proposedById")
+    scheduled_at: datetime = Field(serialization_alias="scheduledAt")
+    venue: str
+
+
 class MeetupPaymentResponse(BaseModel):
     id: str
     from_id: str = Field(serialization_alias="fromId")
@@ -146,6 +192,7 @@ class MeetupPaymentResponse(BaseModel):
     created_at: datetime = Field(serialization_alias="createdAt")
     resolved_at: datetime | None = Field(default=None, serialization_alias="resolvedAt")
     expires_at: datetime | None = Field(default=None, serialization_alias="expiresAt")
+    schedule: MeetupScheduleResponse | None = None
 
 
 class LiveStreamStartRequest(BaseModel):
@@ -391,7 +438,7 @@ class WalletTransactionResponse(BaseModel):
     id: str
     reference: str | None = None
     type: str
-    amount_naira: int = Field(serialization_alias="amountNaira")
+    amount_naira: float = Field(serialization_alias="amountNaira")
     description: str
     status: Literal["completed", "pending", "needs_review"]
     created_at: datetime = Field(serialization_alias="createdAt")

@@ -16,12 +16,13 @@ import { getOwnProfile, getProfile } from '@/lib/api/profiles'
 import {
   acceptMeetupPayment,
   acceptMeetupSchedule,
+  cancelMeetupSchedule,
   cancelMeetupPayment,
   declineMeetupPayment,
   listMeetupPayments,
   proposeMeetupSchedule,
 } from '@/lib/api/wallet'
-import { getCurrentLocationLink, listEmergencyContacts, notifyEmergencyContacts } from '@/lib/api/safety'
+import { getCurrentLocationLink, listEmergencyContacts, notifyMeetupArrival } from '@/lib/api/safety'
 import { useSessionStore } from '@/lib/stores/session-store'
 import { ApiError, type DirectMessage } from '@/lib/api/types'
 import { cn, formatNaira } from '@/lib/utils'
@@ -65,8 +66,10 @@ export function ChatPage() {
   const [scheduleFormPaymentId, setScheduleFormPaymentId] = useState<string | null>(null)
   const [scheduleDateTime, setScheduleDateTime] = useState(defaultMeetupDateTime)
   const [scheduleVenue, setScheduleVenue] = useState('')
+  const [publicVenueConfirmed, setPublicVenueConfirmed] = useState(false)
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [acceptingScheduleId, setAcceptingScheduleId] = useState<string | null>(null)
+  const [cancellingScheduleId, setCancellingScheduleId] = useState<string | null>(null)
   const [checkingInPaymentId, setCheckingInPaymentId] = useState<string | null>(null)
   const [checkedInPaymentIds, setCheckedInPaymentIds] = useState<Set<string>>(() => new Set())
   const [responding, setResponding] = useState<{
@@ -284,9 +287,10 @@ export function ChatPage() {
 
     setSavingSchedule(true)
     try {
-      await proposeMeetupSchedule(paymentId, date.toISOString(), scheduleVenue.trim())
+      await proposeMeetupSchedule(paymentId, date.toISOString(), scheduleVenue.trim(), publicVenueConfirmed)
       setScheduleFormPaymentId(null)
       setScheduleVenue('')
+      setPublicVenueConfirmed(false)
       await refreshPayments()
       showToast({ title: 'Time and place proposed', description: 'The other person must agree before it is confirmed.', variant: 'success' })
     } catch (error) {
@@ -317,22 +321,40 @@ export function ChatPage() {
     }
   }
 
+  async function handleCancelSchedule(paymentId: string, scheduleId: string) {
+    setCancellingScheduleId(scheduleId)
+    try {
+      await cancelMeetupSchedule(paymentId, scheduleId)
+      await refreshPayments()
+      showToast({ title: 'Meetup time cancelled', description: 'You can propose another public time and place.', variant: 'info' })
+    } catch (error) {
+      showToast({
+        title: 'Could not cancel this time',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setCancellingScheduleId(null)
+    }
+  }
+
   async function handleMeetupCheckIn(payment: (typeof meetupPayments)[number]) {
     if (!payment.schedule || payment.schedule.status !== 'confirmed') return
     setCheckingInPaymentId(payment.id)
     try {
       const locationLink = await getCurrentLocationLink()
-      await notifyEmergencyContacts(
-        `I have arrived for my meetup with ${payment.fromName} at ${payment.schedule.venue}.`,
-        locationLink ?? undefined,
-      )
+      const checkIn = await notifyMeetupArrival(payment.id, locationLink ?? undefined)
       setCheckedInPaymentIds((current) => new Set(current).add(payment.id))
       showToast({
-        title: 'Emergency contacts notified',
-        description: locationLink
-          ? 'The agreed venue and your current location were shared.'
-          : 'The agreed venue was shared. Your current location was unavailable.',
-        variant: 'success',
+        title: checkIn.status === 'partially_sent'
+          ? 'Some emergency contacts were notified'
+          : 'Emergency contacts notified',
+        description: checkIn.status === 'partially_sent'
+          ? 'Some deliveries failed. This check-in will not be sent again to avoid duplicate alerts.'
+          : locationLink
+            ? 'The agreed venue and your current location were shared.'
+            : 'The agreed venue was shared. Your current location was unavailable.',
+        variant: checkIn.status === 'partially_sent' ? 'info' : 'success',
       })
     } catch (error) {
       showToast({
@@ -536,6 +558,16 @@ export function ChatPage() {
                               ) : (
                                 <p className="mt-2 text-xs font-medium text-success">Both of you agreed to this meetup.</p>
                               )}
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="mt-3"
+                                loading={cancellingScheduleId === payment.schedule.id}
+                                disabled={cancellingScheduleId !== null || acceptingScheduleId !== null || savingSchedule}
+                                onClick={() => handleCancelSchedule(payment.id, payment.schedule!.id)}
+                              >
+                                Cancel this time
+                              </Button>
                             </div>
                           )}
                           {scheduleFormPaymentId === payment.id ? (
@@ -562,11 +594,20 @@ export function ChatPage() {
                                   placeholder="e.g. A café in Victoria Island"
                                 />
                               </Field>
+                              <label className="flex items-start gap-2 text-xs leading-relaxed text-ink-600">
+                                <input
+                                  type="checkbox"
+                                  checked={publicVenueConfirmed}
+                                  onChange={(event) => setPublicVenueConfirmed(event.target.checked)}
+                                  className="mt-0.5 size-4 shrink-0 accent-primary-600"
+                                />
+                                I confirm this is a public meeting place, not a private residence.
+                              </label>
                               <div className="flex gap-2">
                                 <Button
                                   size="sm"
                                   loading={savingSchedule}
-                                  disabled={!scheduleVenue.trim() || acceptingScheduleId !== null}
+                                  disabled={!scheduleVenue.trim() || !publicVenueConfirmed || acceptingScheduleId !== null}
                                   onClick={() => void handleProposeSchedule(payment.id)}
                                 >
                                   Propose time
@@ -575,7 +616,10 @@ export function ChatPage() {
                                   size="sm"
                                   variant="outline"
                                   disabled={savingSchedule}
-                                  onClick={() => setScheduleFormPaymentId(null)}
+                                  onClick={() => {
+                                    setScheduleFormPaymentId(null)
+                                    setPublicVenueConfirmed(false)
+                                  }}
                                 >
                                   Cancel
                                 </Button>
@@ -590,6 +634,7 @@ export function ChatPage() {
                               onClick={() => {
                                 setScheduleDateTime(defaultMeetupDateTime())
                                 setScheduleVenue('')
+                                setPublicVenueConfirmed(false)
                                 setScheduleFormPaymentId(payment.id)
                               }}
                             >

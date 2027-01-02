@@ -246,6 +246,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE safety_check_ins (
                 id TEXT PRIMARY KEY, account_id TEXT NOT NULL, message TEXT NOT NULL,
                 location_link TEXT, status TEXT NOT NULL, notified_contacts_json TEXT,
+                meetup_schedule_id TEXT UNIQUE,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """
@@ -289,6 +290,17 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 dispute_opened_by TEXT, resolution_reason TEXT, resolved_by_admin_id TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, resolved_at DATETIME
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE meetup_payment_schedules (
+                id TEXT PRIMARY KEY, payment_id TEXT NOT NULL, proposed_by_id TEXT NOT NULL,
+                accepted_by_id TEXT, scheduled_at DATETIME NOT NULL, venue TEXT NOT NULL,
+                public_venue_confirmed BOOLEAN NOT NULL, status TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
             """
         )
@@ -418,10 +430,31 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
             CREATE TABLE payout_requests (
                 id TEXT PRIMARY KEY, account_id TEXT NOT NULL, idempotency_key TEXT NOT NULL,
                 reference TEXT NOT NULL UNIQUE, recipient_code TEXT NOT NULL, amount_kobo INTEGER NOT NULL,
-                wallet_transaction_id TEXT NOT NULL, transfer_code TEXT, status TEXT NOT NULL,
+                net_amount_kobo INTEGER NOT NULL, deduction_amount_kobo INTEGER NOT NULL DEFAULT 0,
+                wallet_transaction_id TEXT NOT NULL, fee_wallet_transaction_id TEXT,
+                transfer_code TEXT, status TEXT NOT NULL,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(account_id, idempotency_key)
             )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            CREATE TABLE payout_deduction_settings (
+                id TEXT PRIMARY KEY, enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                mode TEXT NOT NULL, value NUMERIC NOT NULL DEFAULT 0,
+                updated_by_admin_id TEXT,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        connection.exec_driver_sql(
+            """
+            INSERT INTO payout_deduction_settings (id, enabled, mode, value) VALUES
+                ('vat', FALSE, 'percentage', 0),
+                ('transfer_fee', FALSE, 'fixed', 0),
+                ('app_fee', FALSE, 'percentage', 0),
+                ('other', FALSE, 'fixed', 0)
             """
         )
         connection.exec_driver_sql(

@@ -97,17 +97,28 @@ export async function proposeMeetupSchedule(
   paymentId: string,
   scheduledAt: string,
   venue: string,
+  publicVenueConfirmed: boolean,
 ): Promise<MeetupPayment> {
   return apiRequest<MeetupPayment>(`/chat/meetup-payments/${encodeURIComponent(paymentId)}/schedule-proposals`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await ensureCsrfHeaders()) },
-    body: JSON.stringify({ scheduledAt, venue }),
+    body: JSON.stringify({ scheduledAt, venue, publicVenueConfirmed }),
   })
 }
 
 export async function acceptMeetupSchedule(paymentId: string, scheduleId: string): Promise<MeetupPayment> {
   return apiRequest<MeetupPayment>(
     `/chat/meetup-payments/${encodeURIComponent(paymentId)}/schedule-proposals/${encodeURIComponent(scheduleId)}/accept`,
+    {
+      method: 'POST',
+      headers: await ensureCsrfHeaders(),
+    },
+  )
+}
+
+export async function cancelMeetupSchedule(paymentId: string, scheduleId: string): Promise<MeetupPayment> {
+  return apiRequest<MeetupPayment>(
+    `/chat/meetup-payments/${encodeURIComponent(paymentId)}/schedule-proposals/${encodeURIComponent(scheduleId)}/cancel`,
     {
       method: 'POST',
       headers: await ensureCsrfHeaders(),

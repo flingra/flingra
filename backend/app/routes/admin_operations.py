@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
-from pydantic import AliasChoices, BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import bindparam, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -15,7 +15,12 @@ from app.audit import record_audit_event
 from app.dependencies import db_session
 from app.errors import ApiException, ServiceUnavailable
 from app.feature_schemas import ChatAttachment
-from app.routes.admin import AdminAccount, require_admin_csrf, require_admin_roles
+from app.routes.admin import (
+    AdminAccount,
+    require_admin_capability,
+    require_admin_csrf,
+    require_admin_roles,
+)
 from app.routes.livestreams import _broadcast_stream_event
 from app.agora import create_rtc_token
 from app.storage import ObjectStorage, get_object_storage
@@ -24,6 +29,7 @@ from app.wallet import credit_wallet, debit_wallet
 router = APIRouter(prefix="/admin", tags=["admin operations"])
 DbSession = Annotated[Session, Depends(db_session)]
 Manager = Annotated[AdminAccount, Depends(require_admin_roles("super_admin", "admin"))]
+FinanceManager = Annotated[AdminAccount, Depends(require_admin_capability("finance_manage"))]
 SafetyManager = Annotated[
     AdminAccount,
     Depends(require_admin_roles("super_admin", "admin", "safety_admin")),
@@ -91,6 +97,49 @@ class AccountMonitoringRequest(BaseModel):
 class CallCreditAdjustmentRequest(BaseModel):
     amount: int = Field(ge=-1_000_000, le=1_000_000)
     reason: str = Field(min_length=1, max_length=500)
+
+
+class PayoutDeductionChargeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Literal["vat", "transfer_fee", "app_fee", "other"]
+    enabled: bool
+    mode: Literal["percentage", "fixed"]
+    value: Decimal = Field(ge=Decimal("0"), le=Decimal("10000000"))
+
+    @field_validator("value")
+    @classmethod
+    def validate_value_precision(cls, value: Decimal) -> Decimal:
+        if value.as_tuple().exponent < -2:
+            raise ValueError("Payout deductions support at most two decimal places.")
+        if not value.is_finite():
+            raise ValueError("Payout deduction values must be finite.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_percentage_limit(self) -> "PayoutDeductionChargeRequest":
+        if self.mode == "percentage" and self.value > 100:
+            raise ValueError("Percentage payout deductions cannot exceed 100%.")
+        return self
+
+
+class PayoutDeductionSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    charges: list[PayoutDeductionChargeRequest] = Field(min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def validate_charges(self) -> "PayoutDeductionSettingsRequest":
+        identifiers = [charge.id for charge in self.charges]
+        if set(identifiers) != {"vat", "transfer_fee", "app_fee", "other"}:
+            raise ValueError("Provide each payout deduction exactly once.")
+        percentage_total = sum(
+            (charge.value for charge in self.charges if charge.enabled and charge.mode == "percentage"),
+            Decimal("0"),
+        )
+        if percentage_total > 100:
+            raise ValueError("Enabled percentage deductions cannot exceed 100% in total.")
+        return self
 
 
 class GiftCatalogCreateRequest(BaseModel):
@@ -1175,7 +1224,7 @@ def list_admin_payouts(
     rows = db.execute(
         text(
             """
-            SELECT p.id, p.account_id, a.email, p.reference, p.amount_kobo, p.status,
+            SELECT p.id, p.account_id, a.email, p.reference, p.net_amount_kobo, p.status,
                    p.transfer_code, p.created_at, p.updated_at
             FROM payout_requests p
             JOIN accounts a ON a.id = p.account_id
@@ -1193,7 +1242,7 @@ def list_admin_payouts(
             "accountId": str(row["account_id"]),
             "email": row["email"],
             "reference": row["reference"],
-            "amountKobo": int(row["amount_kobo"]),
+            "amountKobo": int(row["net_amount_kobo"]),
             "status": row["status"],
             "transferCode": row["transfer_code"],
             "createdAt": row["created_at"],
@@ -1213,6 +1262,102 @@ def list_admin_payouts(
     )
     db.commit()
     return {"items": items, "nextOffset": offset + limit if has_more else None}
+
+
+def _payout_deduction_settings(db: Session) -> list[dict[str, object]]:
+    rows = db.execute(
+        text(
+            """
+            SELECT id, enabled, mode, value
+            FROM payout_deduction_settings
+            ORDER BY CASE id
+                WHEN 'vat' THEN 1
+                WHEN 'transfer_fee' THEN 2
+                WHEN 'app_fee' THEN 3
+                WHEN 'other' THEN 4
+                ELSE 5
+            END
+            """
+        )
+    ).mappings().all()
+    expected_ids = {"vat", "transfer_fee", "app_fee", "other"}
+    if {str(row["id"]) for row in rows} != expected_ids:
+        raise ServiceUnavailable("Payout deduction settings are not configured.")
+    return [
+        {
+            "id": str(row["id"]),
+            "enabled": bool(row["enabled"]),
+            "mode": str(row["mode"]),
+            "value": float(Decimal(str(row["value"]))),
+        }
+        for row in rows
+    ]
+
+
+@router.get("/payout-deductions")
+def get_payout_deduction_settings(
+    request: Request,
+    db: DbSession,
+    admin: FinanceManager,
+) -> dict[str, list[dict[str, object]]]:
+    charges = _payout_deduction_settings(db)
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.payout_deductions.viewed",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"chargeCount": len(charges)},
+    )
+    db.commit()
+    return {"charges": charges}
+
+
+@router.put(
+    "/payout-deductions",
+    dependencies=[Depends(require_admin_csrf)],
+)
+def save_payout_deduction_settings(
+    body: PayoutDeductionSettingsRequest,
+    request: Request,
+    db: DbSession,
+    admin: FinanceManager,
+) -> dict[str, list[dict[str, object]]]:
+    _payout_deduction_settings(db)
+    for charge in body.charges:
+        db.execute(
+            text(
+                """
+                UPDATE payout_deduction_settings
+                SET enabled = :enabled, mode = :mode, value = :value,
+                    updated_by_admin_id = :admin_id, updated_at = :now
+                WHERE id = :id
+                """
+            ),
+            {
+                "id": charge.id,
+                "enabled": charge.enabled,
+                "mode": charge.mode,
+                "value": str(charge.value),
+                "admin_id": admin.admin_id,
+                "now": _now(),
+            },
+        )
+    charges = _payout_deduction_settings(db)
+    record_audit_event(
+        db,
+        request,
+        event_type="admin.payout_deductions.updated",
+        actor_type="admin",
+        actor_id=admin.admin_id,
+        subject_account_id=None,
+        outcome="success",
+        metadata={"charges": charges},
+    )
+    db.commit()
+    return {"charges": charges}
 
 
 @router.post(

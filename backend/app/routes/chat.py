@@ -21,12 +21,17 @@ from app.feature_schemas import (
     ChatThreadCreateRequest,
     ChatThreadResponse,
     DirectMessageResponse,
+    MeetupArrivalCheckInRequest,
     MeetupPaymentCreateRequest,
     MeetupPaymentDisputeRequest,
     MeetupPaymentResponse,
+    MeetupScheduleProposalRequest,
+    MeetupScheduleResponse,
+    SafetyCheckInResponse,
 )
 from app.routes.auth import IdentityVerifiedAccount, get_app_settings, require_csrf
 from app.routes.profiles import _effective_subscription_tier, _member_profile, _visible_profile_rows
+from app.routes.safety import create_safety_check_in_for_account
 from app.realtime import enqueue_realtime_event
 from app.routes.media import _normalize_image, _persist_upload
 from app.storage import ObjectStorage, get_object_storage
@@ -1053,7 +1058,29 @@ def _meetup_payment(
     return payment
 
 
-def _meetup_response(row: dict[str, Any]) -> MeetupPaymentResponse:
+def _current_meetup_schedule(db: Session, payment_id: str) -> dict[str, Any] | None:
+    row = db.execute(
+        text(
+            """
+            SELECT id, proposed_by_id, accepted_by_id, scheduled_at, venue, status
+            FROM meetup_payment_schedules
+            WHERE payment_id = :payment_id AND status IN ('proposed', 'confirmed')
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """
+        ),
+        {"payment_id": payment_id},
+    ).mappings().first()
+    return dict(row) if row is not None else None
+
+
+def _meetup_response(db: Session, row: dict[str, Any]) -> MeetupPaymentResponse:
+    schedule_row = _current_meetup_schedule(db, str(row["id"]))
+    scheduled_at = schedule_row["scheduled_at"] if schedule_row is not None else None
+    if isinstance(scheduled_at, str):
+        scheduled_at = datetime.fromisoformat(scheduled_at)
+    if isinstance(scheduled_at, datetime) and scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=UTC)
     return MeetupPaymentResponse(
         id=str(row["id"]),
         from_id=str(row["payer_id"]),
@@ -1065,6 +1092,17 @@ def _meetup_response(row: dict[str, Any]) -> MeetupPaymentResponse:
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
         expires_at=row["expires_at"],
+        schedule=(
+            MeetupScheduleResponse(
+                id=str(schedule_row["id"]),
+                status=schedule_row["status"],
+                proposed_by_id=str(schedule_row["proposed_by_id"]),
+                scheduled_at=scheduled_at,
+                venue=str(schedule_row["venue"]),
+            )
+            if schedule_row is not None
+            else None
+        ),
     )
 
 
@@ -1117,7 +1155,7 @@ def _resolve_pending_meetup_payment(
         metadata={"paymentId": str(payment["id"]), "amountKobo": int(payment["amount_kobo"])},
     )
     payment.update(status=status, funds_reserved=False, resolved_at=now)
-    _enqueue_meetup_event(db, _meetup_response(payment))
+    _enqueue_meetup_event(db, _meetup_response(db, payment))
 
 
 def expire_pending_meetup_payments(
@@ -1180,7 +1218,7 @@ def list_meetup_payments(
         ),
         {"account_id": account.account_id},
     ).mappings()
-    return [_meetup_response(dict(row)) for row in rows]
+    return [_meetup_response(db, dict(row)) for row in rows]
 
 
 @router.get(
@@ -1192,7 +1230,326 @@ def get_meetup_payment(
     account: IdentityVerifiedAccount,
     db: DbSession,
 ) -> MeetupPaymentResponse:
-    return _meetup_response(_meetup_payment(db, payment_id, account.account_id))
+    return _meetup_response(db, _meetup_payment(db, payment_id, account.account_id))
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/schedule-proposals",
+    response_model=MeetupPaymentResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def propose_meetup_schedule(
+    payment_id: str,
+    body: MeetupScheduleProposalRequest,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> MeetupPaymentResponse:
+    _require_ready(account)
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["status"] != "held":
+        raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be scheduled.", 409)
+
+    now = _now()
+    scheduled_at = body.scheduled_at.astimezone(UTC).replace(tzinfo=None)
+    if scheduled_at <= now:
+        raise ApiException("SCHEDULE_TIME_NOT_FUTURE", "Choose a future meetup time.", 400)
+
+    current_schedule = _current_meetup_schedule(db, payment_id)
+    if current_schedule is not None:
+        check_in_exists = db.execute(
+            text(
+                """
+                SELECT 1 FROM safety_check_ins
+                WHERE meetup_schedule_id = :schedule_id
+                LIMIT 1
+                """
+            ),
+            {"schedule_id": current_schedule["id"]},
+        ).first()
+        if check_in_exists is not None:
+            raise ApiException(
+                "SCHEDULE_ALREADY_CHECKED_IN",
+                "This meetup cannot be rescheduled after an arrival check-in was attempted.",
+                409,
+            )
+        db.execute(
+            text(
+                """
+                UPDATE meetup_payment_schedules
+                SET status = 'replaced', updated_at = :now
+                WHERE id = :schedule_id AND status IN ('proposed', 'confirmed')
+                """
+            ),
+            {"schedule_id": current_schedule["id"], "now": now},
+        )
+
+    schedule_id = uuid.uuid4().hex
+    db.execute(
+        text(
+            """
+            INSERT INTO meetup_payment_schedules (
+                id, payment_id, proposed_by_id, scheduled_at, venue,
+                public_venue_confirmed, status, created_at, updated_at
+            )
+            VALUES (
+                :id, :payment_id, :proposed_by_id, :scheduled_at, :venue,
+                TRUE, 'proposed', :now, :now
+            )
+            """
+        ),
+        {
+            "id": schedule_id,
+            "payment_id": payment_id,
+            "proposed_by_id": account.account_id,
+            "scheduled_at": scheduled_at,
+            "venue": body.venue,
+            "now": now,
+        },
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="meetup_payment.schedule_proposed",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=(
+            str(payment["recipient_id"])
+            if payment["payer_id"] == account.account_id
+            else str(payment["payer_id"])
+        ),
+        outcome="success",
+        metadata={"paymentId": payment_id, "scheduleId": schedule_id},
+    )
+    response = _meetup_response(db, payment)
+    _enqueue_meetup_event(db, response)
+    db.commit()
+    return response
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/schedule-proposals/{schedule_id}/accept",
+    response_model=MeetupPaymentResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def accept_meetup_schedule(
+    payment_id: str,
+    schedule_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> MeetupPaymentResponse:
+    _require_ready(account)
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["status"] != "held":
+        raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be scheduled.", 409)
+
+    suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
+    schedule = db.execute(
+        text(
+            """
+            SELECT id, proposed_by_id, accepted_by_id, scheduled_at, status
+            FROM meetup_payment_schedules
+            WHERE id = :schedule_id AND payment_id = :payment_id
+            """
+            + suffix
+        ),
+        {"schedule_id": schedule_id, "payment_id": payment_id},
+    ).mappings().first()
+    if schedule is None:
+        raise ApiException("SCHEDULE_NOT_FOUND", "This meetup time is unavailable.", 404)
+    if schedule["status"] == "confirmed" and schedule["accepted_by_id"] == account.account_id:
+        return _meetup_response(db, payment)
+    if schedule["status"] != "proposed":
+        raise ApiException("SCHEDULE_NOT_PROPOSED", "This meetup time is no longer awaiting agreement.", 409)
+    if schedule["proposed_by_id"] == account.account_id:
+        raise ApiException("SCHEDULE_PROPOSER_CANNOT_ACCEPT", "The other participant must agree to this time.", 403)
+
+    now = _now()
+    scheduled_at = schedule["scheduled_at"]
+    if isinstance(scheduled_at, str):
+        scheduled_at = datetime.fromisoformat(scheduled_at)
+    if isinstance(scheduled_at, datetime) and scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=UTC)
+    if scheduled_at <= now.replace(tzinfo=UTC):
+        db.execute(
+            text(
+                """
+                UPDATE meetup_payment_schedules
+                SET status = 'cancelled', updated_at = :now
+                WHERE id = :schedule_id AND status = 'proposed'
+                """
+            ),
+            {"schedule_id": schedule_id, "now": now},
+        )
+        record_audit_event(
+            db,
+            request,
+            event_type="meetup_payment.schedule_expired",
+            actor_type="system",
+            actor_id=None,
+            subject_account_id=account.account_id,
+            outcome="success",
+            metadata={"paymentId": payment_id, "scheduleId": schedule_id},
+        )
+        _enqueue_meetup_event(db, _meetup_response(db, payment))
+        db.commit()
+        raise ApiException("SCHEDULE_TIME_EXPIRED", "This proposed meetup time has already passed.", 409)
+
+    updated = db.execute(
+        text(
+            """
+            UPDATE meetup_payment_schedules
+            SET status = 'confirmed', accepted_by_id = :accepted_by_id, updated_at = :now
+            WHERE id = :schedule_id AND payment_id = :payment_id AND status = 'proposed'
+            """
+        ),
+        {
+            "accepted_by_id": account.account_id,
+            "now": now,
+            "schedule_id": schedule_id,
+            "payment_id": payment_id,
+        },
+    )
+    if updated.rowcount != 1:
+        raise ApiException("SCHEDULE_NOT_PROPOSED", "This meetup time is no longer awaiting agreement.", 409)
+    record_audit_event(
+        db,
+        request,
+        event_type="meetup_payment.schedule_confirmed",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=str(schedule["proposed_by_id"]),
+        outcome="success",
+        metadata={"paymentId": payment_id, "scheduleId": schedule_id},
+    )
+    response = _meetup_response(db, payment)
+    _enqueue_meetup_event(db, response)
+    db.commit()
+    return response
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/schedule-proposals/{schedule_id}/cancel",
+    response_model=MeetupPaymentResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def cancel_meetup_schedule(
+    payment_id: str,
+    schedule_id: str,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> MeetupPaymentResponse:
+    _require_ready(account)
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["status"] != "held":
+        raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be rescheduled.", 409)
+
+    suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
+    schedule = db.execute(
+        text(
+            """
+            SELECT id, proposed_by_id, status
+            FROM meetup_payment_schedules
+            WHERE id = :schedule_id AND payment_id = :payment_id
+            """
+            + suffix
+        ),
+        {"schedule_id": schedule_id, "payment_id": payment_id},
+    ).mappings().first()
+    if schedule is None:
+        raise ApiException("SCHEDULE_NOT_FOUND", "This meetup time is unavailable.", 404)
+    if schedule["status"] not in {"proposed", "confirmed"}:
+        raise ApiException("SCHEDULE_NOT_ACTIVE", "This meetup time is no longer active.", 409)
+    checked_in = db.execute(
+        text(
+            """
+            SELECT 1 FROM safety_check_ins
+            WHERE meetup_schedule_id = :schedule_id
+            LIMIT 1
+            """
+        ),
+        {"schedule_id": schedule_id},
+    ).first()
+    if checked_in is not None:
+        raise ApiException(
+            "SCHEDULE_ALREADY_CHECKED_IN",
+            "This meetup time cannot be cancelled after an arrival check-in was attempted.",
+            409,
+        )
+
+    now = _now()
+    updated = db.execute(
+        text(
+            """
+            UPDATE meetup_payment_schedules
+            SET status = 'cancelled', updated_at = :now
+            WHERE id = :schedule_id AND payment_id = :payment_id
+              AND status IN ('proposed', 'confirmed')
+            """
+        ),
+        {"schedule_id": schedule_id, "payment_id": payment_id, "now": now},
+    )
+    if updated.rowcount != 1:
+        raise ApiException("SCHEDULE_NOT_ACTIVE", "This meetup time is no longer active.", 409)
+    other_participant_id = (
+        str(payment["recipient_id"])
+        if payment["payer_id"] == account.account_id
+        else str(payment["payer_id"])
+    )
+    record_audit_event(
+        db,
+        request,
+        event_type="meetup_payment.schedule_cancelled",
+        actor_type="user",
+        actor_id=account.account_id,
+        subject_account_id=other_participant_id,
+        outcome="success",
+        metadata={"paymentId": payment_id, "scheduleId": schedule_id},
+    )
+    response = _meetup_response(db, payment)
+    _enqueue_meetup_event(db, response)
+    db.commit()
+    return response
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/arrival-check-ins",
+    response_model=SafetyCheckInResponse,
+    status_code=201,
+    dependencies=[Depends(require_csrf)],
+)
+def create_meetup_arrival_check_in(
+    payment_id: str,
+    body: MeetupArrivalCheckInRequest,
+    request: Request,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+    settings: SettingsDependency,
+) -> SafetyCheckInResponse:
+    _require_ready(account)
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["recipient_id"] != account.account_id:
+        raise ApiException("CHECK_IN_FORBIDDEN", "Only the meetup recipient can send this arrival check-in.", 403)
+    if payment["status"] != "held":
+        raise ApiException("PAYMENT_NOT_HELD", "Only an active held meetup can send an arrival check-in.", 409)
+    schedule = _current_meetup_schedule(db, payment_id)
+    if schedule is None or schedule["status"] != "confirmed":
+        raise ApiException("SCHEDULE_NOT_CONFIRMED", "Both participants must agree on a meetup time first.", 409)
+
+    return create_safety_check_in_for_account(
+        message=(
+            f"I have arrived for my meetup with {payment['payer_name']} "
+            f"at {schedule['venue']}."
+        ),
+        location_link=body.location_link,
+        request=request,
+        account_id=account.account_id,
+        db=db,
+        settings=settings,
+        meetup_schedule_id=str(schedule["id"]),
+    )
 
 
 @router.post(
@@ -1269,9 +1626,9 @@ def accept_meetup_payment(
         metadata={"paymentId": payment_id, "amountKobo": int(payment["amount_kobo"])},
     )
     payment.update(status="held", funds_reserved=False)
-    _enqueue_meetup_event(db, _meetup_response(payment))
+    _enqueue_meetup_event(db, _meetup_response(db, payment))
     db.commit()
-    return _meetup_response(payment)
+    return _meetup_response(db, payment)
 
 
 @router.post(
@@ -1317,7 +1674,7 @@ def decline_meetup_payment(
         actor_id=account.account_id,
     )
     db.commit()
-    return _meetup_response(payment)
+    return _meetup_response(db, payment)
 
 
 @router.post(
@@ -1363,7 +1720,7 @@ def cancel_meetup_payment(
         actor_id=account.account_id,
     )
     db.commit()
-    return _meetup_response(payment)
+    return _meetup_response(db, payment)
 
 
 @router.post(
@@ -1411,9 +1768,9 @@ def release_meetup_payment(
         metadata={"paymentId": payment_id, "amountKobo": int(payment["amount_kobo"])},
     )
     payment.update(status="released", resolved_at=now)
-    _enqueue_meetup_event(db, _meetup_response(payment))
+    _enqueue_meetup_event(db, _meetup_response(db, payment))
     db.commit()
-    return _meetup_response(payment)
+    return _meetup_response(db, payment)
 
 
 @router.post(
@@ -1480,6 +1837,6 @@ def dispute_meetup_payment(
         metadata={"paymentId": payment_id},
     )
     payment["status"] = "disputed"
-    _enqueue_meetup_event(db, _meetup_response(payment))
+    _enqueue_meetup_event(db, _meetup_response(db, payment))
     db.commit()
-    return _meetup_response(payment)
+    return _meetup_response(db, payment)

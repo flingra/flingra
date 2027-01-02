@@ -39,6 +39,7 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
   'referral-bonus': 'Referral bonus',
   'call-bonus': 'Call bonus',
   payout: 'Payout',
+  'payout-fee': 'Payout charges',
   'payout-refund': 'Payout refund',
   'admin-adjustment': 'Account adjustment',
   'meetup-payment-reserved': 'Meetup payment reserved',
