@@ -997,6 +997,11 @@ def get_media(
                         JOIN member_post_unlocks u ON u.post_id = p.id
                         WHERE p.author_id = :owner_id AND p.price_kobo IS NOT NULL
                           AND u.buyer_id = :viewer_id AND {photo_match}
+                          AND NOT EXISTS (
+                              SELECT 1 FROM safety_blocks b
+                              WHERE (b.blocker_id = :viewer_id AND b.blocked_id = :owner_id)
+                                 OR (b.blocker_id = :owner_id AND b.blocked_id = :viewer_id)
+                          )
                     ) AS unlocked
                 """
             ),

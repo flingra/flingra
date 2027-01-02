@@ -203,6 +203,7 @@ def test_photo_post_pricing_is_finance_managed_and_bounded(api_client) -> None:
     admin_id = seed_admin(client, "photo-pricing@example.test")
     assert admin_login(client, "photo-pricing@example.test").status_code == 200
     csrf = {"X-CSRF-Token": client.cookies["flingra_admin_csrf"]}
+    assert client.get("/admin/photo-post-pricing").status_code == 403
     db, generator = _session(client)
     try:
         db.execute(

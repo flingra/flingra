@@ -28,13 +28,13 @@ Frontend delivered
  - Added an admin Photo-post pricing page under Finance. Finance managers can configure the creator price floor and ceiling; the frontend rejects invalid ranges and prices outside the returned limits.
  - Added frontend contracts for `GET /posts/photo-pricing`, `GET /admin/photo-post-pricing`, `PUT /admin/photo-post-pricing`, paid `POST /posts` via `priceNaira`, and `POST /posts/{postId}/unlock`.
 
-Backend engineer TODO (not implemented in this frontend-only change)
- - Persist the photo-post min/max pricing configuration. Implement `GET /posts/photo-pricing` for authenticated creators and finance-manager-only `GET /admin/photo-post-pricing` plus `PUT /admin/photo-post-pricing`, using `{ minPriceNaira, maxPriceNaira }`. Validate integer naira values, a positive minimum, maximum >= minimum, and an agreed upper bound server-side; audit admin changes and define initial configuration.
- - Extend photo post creation to accept optional `priceNaira`. Only women may create paid photo posts; require a public photo post with at least one uploaded photo, reject video/mixed paid posts unless explicitly supported, and enforce the current admin range server-side. Free posts must retain their current behavior.
- - Extend post responses with `locked`, `unlocked`, `priceNaira`, and `photoCount`. For a locked post, do not return original photo URLs or expose an unprotected media path to non-buyers. Return all original photo URLs only to the owner or a buyer with a permanent unlock entitlement. If previews are supported, use separate low-resolution/watermarked assets that cannot reveal the originals.
- - Implement idempotent `POST /posts/{postId}/unlock`: authorize an eligible viewer, atomically debit the buyer once, credit the creator using the existing wallet ledger, and persist permanent access for that buyer/post. Apply configured payout deductions server-side when earnings are paid out; never trust price or authorization values from the frontend. Define refund/dispute handling before enabling sales.
- - Ensure creator post listings always show originals to their owner; discovery/profile listings show the price and count but keep locked original media inaccessible until the unlock succeeds. Return updated post data after purchase and support transaction-safe retries.
- - Add backend tests for female-only paid creation, public/photo-only constraints, admin range enforcement and changes, no original-media URL leakage before purchase, permanent unlock entitlements, wallet debit/creator credit idempotency, and access after purchase.
+Backend delivered
+ - Added migration `000047_paid_photo_posts.sql` for stored post prices, finance-managed minimum/maximum pricing, and permanent buyer/post unlock entitlements. The migration adapts account, post, and admin ID collations to the existing database schema.
+ - Implemented `GET /posts/photo-pricing`, plus finance-manager-only `GET` and `PUT /admin/photo-post-pricing`. Prices are whole-naira integers bounded from ₦1 to ₦1,000,000; admin changes are audited and the initial range is ₦1–₦1,000,000.
+ - Paid post creation is restricted to women and public photo-only posts with at least one owned photo. Prices are checked against the current server-side range; free-post behavior remains unchanged.
+ - Post responses include `locked`, `unlocked`, `priceNaira`, and `photoCount`. Locked viewers receive no original media URLs. The media endpoint also checks the permanent entitlement and denies direct media access when locked or when either member has blocked the other.
+ - Implemented idempotent `POST /posts/{postId}/unlock`: the buyer is debited once, the creator receives the sale through the wallet ledger, and the entitlement permanently unlocks the post. Payout deductions continue to apply through the existing payout flow.
+ - Added tests for database collation adaptation and migration retries, finance access and price validation, locked-media privacy, direct-media authorization, permanent access, and wallet transfer/idempotency.
 
 Women's call rewards page
 Frontend delivered

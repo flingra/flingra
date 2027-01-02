@@ -588,7 +588,7 @@ export function ProfileDetailPage() {
         open={unlockPostTarget !== null}
         onClose={() => !unlockingPost && setUnlockPostTarget(null)}
         title="Unlock this photo post?"
-        description={`Pay ${formatNaira(unlockPostTarget?.priceNaira ?? 0)} from your wallet once for permanent access to all photos in this post.`}
+        description={`Pay ${formatNaira(unlockPostTarget?.priceNaira ?? 0)} from your wallet once for permanent access to all photos in this post. Photo-post unlocks are non-refundable.`}
       >
         <div className="flex gap-3">
           <Button
