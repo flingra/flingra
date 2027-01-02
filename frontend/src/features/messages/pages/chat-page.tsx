@@ -863,10 +863,31 @@ export function ChatPage() {
           </div>
 
           <div className="shrink-0 border-t border-ink-100 bg-white px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 sm:px-5 lg:px-8">
-            <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-[11px] leading-4 text-ink-400">
-              <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
-              Keep it comfortable. Avoid sharing personal contact details.
-            </p>
+            {canProposePayment ? (
+              <div className="mx-auto mb-2 max-w-3xl">
+                <div
+                  id="meetup-payment-hint"
+                  role="note"
+                  className="relative ml-12 w-64 max-w-[calc(100vw-6rem)] rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm leading-5 text-ink-700 shadow-soft"
+                >
+                  Propose a meetup payment here. Accepted funds stay in Flingra until you both confirm; an admin releases them.
+                  <span
+                    className="absolute -bottom-1 left-4 size-2 rotate-45 border-b border-r border-amber-200 bg-amber-50"
+                    aria-hidden="true"
+                  />
+                </div>
+              </div>
+            ) : ownProfile?.gender === 'woman' ? (
+              <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-sm leading-5 text-ink-600">
+                <LockKeyhole className="size-4 shrink-0 text-primary-600" aria-hidden="true" />
+                For your safety, keep meetup payments in Flingra. Off-app payments aren’t held in escrow or covered by in-app dispute review.
+              </p>
+            ) : (
+              <p className="mx-auto mb-2 flex max-w-3xl items-center justify-center gap-1.5 text-center text-[11px] leading-4 text-ink-400">
+                <LockKeyhole className="size-3 shrink-0" aria-hidden="true" />
+                Keep it comfortable. Avoid sharing personal contact details.
+              </p>
+            )}
             <form onSubmit={handleSubmit} className="mx-auto flex max-w-3xl items-center gap-2">
           <input
             ref={fileInputRef}
@@ -889,6 +910,7 @@ export function ChatPage() {
                     type="button"
                     onClick={() => setPaymentDialogOpen(true)}
                     aria-label="Propose a meetup payment"
+                    aria-describedby="meetup-payment-hint"
                     className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl text-amber-700 transition-colors hover:bg-amber-100"
                   >
                     <HeartHandshake className="size-4" aria-hidden="true" />

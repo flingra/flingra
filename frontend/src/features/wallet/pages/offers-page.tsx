@@ -1,4 +1,4 @@
-import { CalendarClock, Clock3, Gift, PhoneCall, Sparkles } from 'lucide-react'
+import { CalendarClock, Clock3, Gift, LockKeyhole, PhoneCall, Sparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { Card } from '@/components/ui/card'
 
@@ -43,6 +43,19 @@ export function OffersPage() {
           Each offer shows a <strong>₦4,000 gross reward</strong>. Applicable platform charges may be deducted, so the
           amount you receive may be less than ₦4,000.
         </p>
+      </Card>
+
+      <Card className="mt-3 border-primary-200 bg-primary-50/60">
+        <div className="flex items-start gap-2.5">
+          <LockKeyhole className="mt-0.5 size-4 shrink-0 text-primary-700" aria-hidden="true" />
+          <div>
+            <p className="text-sm font-semibold text-ink-900">Keep meetup payments in Flingra</p>
+            <p className="mt-1 text-sm leading-relaxed text-ink-700">
+              For your safety, agree on and pay for meetups through the app. Payments made elsewhere aren’t held in
+              Flingra escrow or covered by the in-app dispute process.
+            </p>
+          </div>
+        </div>
       </Card>
 
       <section className="mt-8" aria-labelledby="call-offers-heading">
