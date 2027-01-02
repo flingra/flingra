@@ -288,6 +288,7 @@ def api_client() -> Iterator[tuple[TestClient, list[str]]]:
                 funds_reserved BOOLEAN NOT NULL DEFAULT FALSE, expires_at DATETIME,
                 dispute_reason TEXT,
                 dispute_opened_by TEXT, resolution_reason TEXT, resolved_by_admin_id TEXT,
+                payer_confirmed_at DATETIME, recipient_confirmed_at DATETIME,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, resolved_at DATETIME
             )

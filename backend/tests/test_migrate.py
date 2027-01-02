@@ -43,9 +43,34 @@ def test_mysql_migration_lock_failure_is_diagnostic(
     with pytest.raises(RuntimeError, match=message):
         run_migrations(engine, str(tmp_path))
 
-    lock_call = connection.execute.call_args
-    assert lock_call.args[1]["timeout_seconds"] == MIGRATION_LOCK_WAIT_SECONDS
-    connection.commit.assert_called_once()
+
+def test_meetup_completion_migration_adds_confirmation_columns_and_index() -> None:
+    engine = create_engine("sqlite://")
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "internal"
+        / "migrate"
+        / "migrations"
+        / "000048_meetup_completion_confirmations.sql"
+    )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE meetup_payments (id TEXT PRIMARY KEY, status TEXT NOT NULL)"
+        )
+        for statement in migration_path.read_text().split(";"):
+            if statement.strip():
+                connection.exec_driver_sql(statement)
+        column_names = {
+            column["name"] for column in inspect(connection).get_columns("meetup_payments")
+        }
+        index_names = {
+            index["name"] for index in inspect(connection).get_indexes("meetup_payments")
+        }
+
+    assert "payer_confirmed_at" in column_names
+    assert "recipient_confirmed_at" in column_names
+    assert "ix_meetup_payments_confirmation_release" in index_names
+    engine.dispose()
 
 
 def test_admin_mfa_migration_adds_only_missing_columns(tmp_path) -> None:

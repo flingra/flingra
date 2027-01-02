@@ -198,6 +198,8 @@ def _export_account_data(db: Session, account_id: str) -> dict[str, Any]:
                 "amount_kobo",
                 "status",
                 "funds_reserved",
+                "payer_confirmed_at",
+                "recipient_confirmed_at",
                 "expires_at",
                 "created_at",
                 "resolved_at",

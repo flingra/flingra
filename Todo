@@ -11,15 +11,20 @@
  - Added the unverified-user-information disclaimer to Safety guidance and Terms.
  - Added held-payment meetup coordination UI. Either participant can propose a future date/time and public venue; the other participant must agree. The female recipient gets an arrival check-in that uses the existing emergency-contact check-in flow.
  - The arrival alert identifies the male participant by profile name and includes the agreed venue. If the woman permits browser location at the time she checks in, it also sends her one-time current location. No male live device location is collected or shared.
+ - In the wallet, both participants can confirm meetup completion after the agreed time. Neither participant can release funds; either participant can open a dispute for admin review. Arrival check-in remains a separate safety action.
  - Added an admin-only Payout deductions page with VAT, transfer fee, app fee, and other charges. Each is disabled by default and supports either a percentage or fixed naira amount. Deduction details do not appear on female-member screens.
 
  Backend delivered
  - Added persistent meetup schedules linked to held payments. Meetup responses include the active proposed/confirmed schedule in UTC.
  - Added schedule proposal, mutual acceptance, cancellation, and replacement. Only payment participants can manage a schedule; stale or elapsed proposals cannot be accepted, and changes emit audited realtime events.
  - Added an appointment-linked idempotent arrival check-in. It sends one alert for a confirmed meetup, preserves HTTPS location validation and delivery status, and applies the same five-per-hour rate limit as regular safety check-ins.
+ - Held meetup payments stay in Flingra's platform ledger until both participants confirm completion and an admin releases the funds. Completion confirmations require a mutually confirmed schedule whose start time has passed; recording a confirmation is idempotent and does not release funds. Admins have a separate queue for mutually confirmed payments; release credits the recipient once and is audited.
+ - Once either participant confirms completion, the agreed schedule cannot be cancelled or replaced; disputes are the path for handling disagreement after a completion confirmation.
+ - Either participant can dispute a held payment. Admin dispute resolution can release funds to the recipient or refund the payer. A no-show or missing confirmation does not trigger automatic release/refund; funds stay held until a dispute is resolved. Arrival check-in is independent and does not count as completion confirmation.
  - Added finance-manager-only payout-deduction GET/PUT APIs with persistent disabled-zero defaults, server-side bounds, and audit events.
  - Payout deductions are calculated server-side and rounded to kobo. Member payout responses show the net transfer; payout ledger entries reconcile to the gross wallet debit, and failed transfers refund the full gross amount. A net amount below ₦100 is rejected.
- - Added backend tests for schedule ownership/state transitions, replacement, cancellation, elapsed slots, check-in idempotency, finance authorization, deduction validation and rounding, payout idempotency, and gross refunds.
+ - Added backend tests for schedule ownership/state transitions, replacement, cancellation, elapsed slots, check-in idempotency, two-party completion confirmation, admin-only release, finance authorization, deduction validation and rounding, payout idempotency, and gross refunds.
+ - Product policy follow-up: define and publish a no-response deadline/escalation path for held meetup payments. There is currently no automatic release timer; do not treat a woman's arrival check-in alone as mutual confirmation.
  - Health answers are intentionally not stored as a separate health profile by this frontend. If future backend persistence or sharing controls are added, make storage and access private by default, require per-recipient affirmative sharing, avoid sending health details to admins/analytics, and review retention, deletion, and applicable privacy/legal requirements.
 Photo post sales
 Frontend delivered

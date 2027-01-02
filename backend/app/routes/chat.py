@@ -1041,7 +1041,8 @@ def _meetup_payment(
         text(
             """
             SELECT id, thread_id, payer_id, recipient_id, payer_name, recipient_name,
-                   amount_kobo, status, funds_reserved, expires_at, created_at, resolved_at
+                   amount_kobo, status, funds_reserved, expires_at, created_at, resolved_at,
+                   payer_confirmed_at, recipient_confirmed_at
             FROM meetup_payments
             WHERE id = :payment_id
               AND (:account_id IS NULL OR payer_id = :account_id OR recipient_id = :account_id)
@@ -1081,6 +1082,12 @@ def _meetup_response(db: Session, row: dict[str, Any]) -> MeetupPaymentResponse:
         scheduled_at = datetime.fromisoformat(scheduled_at)
     if isinstance(scheduled_at, datetime) and scheduled_at.tzinfo is None:
         scheduled_at = scheduled_at.replace(tzinfo=UTC)
+    payer_confirmed_at = row.get("payer_confirmed_at")
+    recipient_confirmed_at = row.get("recipient_confirmed_at")
+    if isinstance(payer_confirmed_at, str):
+        payer_confirmed_at = datetime.fromisoformat(payer_confirmed_at)
+    if isinstance(recipient_confirmed_at, str):
+        recipient_confirmed_at = datetime.fromisoformat(recipient_confirmed_at)
     return MeetupPaymentResponse(
         id=str(row["id"]),
         from_id=str(row["payer_id"]),
@@ -1092,6 +1099,8 @@ def _meetup_response(db: Session, row: dict[str, Any]) -> MeetupPaymentResponse:
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
         expires_at=row["expires_at"],
+        payer_confirmed_at=payer_confirmed_at,
+        recipient_confirmed_at=recipient_confirmed_at,
         schedule=(
             MeetupScheduleResponse(
                 id=str(schedule_row["id"]),
@@ -1209,7 +1218,8 @@ def list_meetup_payments(
         text(
             """
             SELECT id, payer_id, recipient_id, payer_name, recipient_name,
-                   amount_kobo, status, expires_at, created_at, resolved_at
+                   amount_kobo, status, expires_at, created_at, resolved_at,
+                   payer_confirmed_at, recipient_confirmed_at
             FROM meetup_payments
             WHERE payer_id = :account_id OR recipient_id = :account_id
             ORDER BY created_at DESC, id
@@ -1249,6 +1259,12 @@ def propose_meetup_schedule(
     payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
     if payment["status"] != "held":
         raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be scheduled.", 409)
+    if payment["payer_confirmed_at"] is not None or payment["recipient_confirmed_at"] is not None:
+        raise ApiException(
+            "MEETUP_COMPLETION_ALREADY_CONFIRMED",
+            "The schedule cannot be changed after either participant confirms completion.",
+            409,
+        )
 
     now = _now()
     scheduled_at = body.scheduled_at.astimezone(UTC).replace(tzinfo=None)
@@ -1445,6 +1461,12 @@ def cancel_meetup_schedule(
     payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
     if payment["status"] != "held":
         raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be rescheduled.", 409)
+    if payment["payer_confirmed_at"] is not None or payment["recipient_confirmed_at"] is not None:
+        raise ApiException(
+            "MEETUP_COMPLETION_ALREADY_CONFIRMED",
+            "The schedule cannot be cancelled after either participant confirms completion.",
+            409,
+        )
 
     suffix = " FOR UPDATE" if db.get_bind().dialect.name != "sqlite" else ""
     schedule = db.execute(
@@ -1724,53 +1746,100 @@ def cancel_meetup_payment(
 
 
 @router.post(
-    "/meetup-payments/{payment_id}/release",
+    "/meetup-payments/{payment_id}/completion-confirmation",
     response_model=MeetupPaymentResponse,
     dependencies=[Depends(require_csrf)],
 )
-def release_meetup_payment(
+def confirm_meetup_completion(
     payment_id: str,
     request: Request,
     account: IdentityVerifiedAccount,
     db: DbSession,
 ) -> MeetupPaymentResponse:
     payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
-    if payment["payer_id"] != account.account_id:
-        raise ApiException("PAYMENT_ACTION_FORBIDDEN", "Only the payer can release held funds.", 403)
     if payment["status"] != "held":
-        raise ApiException("PAYMENT_NOT_HELD", "Only held funds can be released.", 409)
-    credit_wallet(
-        db,
-        str(payment["recipient_id"]),
-        int(payment["amount_kobo"]),
-        transaction_type="meetup-payment-released",
-        description=f"Meetup payment released by {payment['payer_name']}",
-    )
+        raise ApiException("PAYMENT_NOT_HELD", "Only held meetup payments can be confirmed.", 409)
+
+    schedule = _current_meetup_schedule(db, payment_id)
+    if schedule is None or schedule["status"] != "confirmed":
+        raise ApiException(
+            "MEETUP_SCHEDULE_NOT_CONFIRMED",
+            "Both participants must agree on a meetup time before confirming completion.",
+            409,
+        )
+    scheduled_at = schedule["scheduled_at"]
+    if isinstance(scheduled_at, str):
+        scheduled_at = datetime.fromisoformat(scheduled_at)
+    if isinstance(scheduled_at, datetime) and scheduled_at.tzinfo is None:
+        scheduled_at = scheduled_at.replace(tzinfo=UTC)
+    if scheduled_at > datetime.now(UTC):
+        raise ApiException(
+            "MEETUP_TIME_NOT_REACHED",
+            "You can confirm the meetup only after the agreed time.",
+            409,
+        )
+
+    if account.account_id == payment["payer_id"]:
+        confirmation_column = "payer_confirmed_at"
+        other_account_id = str(payment["recipient_id"])
+    else:
+        confirmation_column = "recipient_confirmed_at"
+        other_account_id = str(payment["payer_id"])
+    if payment[confirmation_column] is not None:
+        return _meetup_response(db, payment)
+
     now = _now()
-    db.execute(
+    updated = db.execute(
         text(
-            """
+            f"""
             UPDATE meetup_payments
-            SET status = 'released', resolved_at = :now, updated_at = :now
-            WHERE id = :id AND status = 'held'
+            SET {confirmation_column} = :now, updated_at = :now
+            WHERE id = :id AND status = 'held' AND {confirmation_column} IS NULL
             """
         ),
         {"id": payment_id, "now": now},
     )
+    if updated.rowcount != 1:
+        raise ApiException(
+            "MEETUP_CONFIRMATION_UNAVAILABLE",
+            "This meetup could not be confirmed. Refresh and check its current status.",
+            409,
+        )
+    payment[confirmation_column] = now
+    response = _meetup_response(db, payment)
     record_audit_event(
         db,
         request,
-        event_type="meetup_payment.released",
+        event_type="meetup_payment.completion_confirmed",
         actor_type="user",
         actor_id=account.account_id,
-        subject_account_id=str(payment["recipient_id"]),
+        subject_account_id=other_account_id,
         outcome="success",
-        metadata={"paymentId": payment_id, "amountKobo": int(payment["amount_kobo"])},
+        metadata={"paymentId": payment_id, "participant": confirmation_column},
     )
-    payment.update(status="released", resolved_at=now)
-    _enqueue_meetup_event(db, _meetup_response(db, payment))
+    _enqueue_meetup_event(db, response)
     db.commit()
-    return _meetup_response(db, payment)
+    return response
+
+
+@router.post(
+    "/meetup-payments/{payment_id}/release",
+    response_model=MeetupPaymentResponse,
+    dependencies=[Depends(require_csrf)],
+)
+def release_meetup_payment(
+    payment_id: str,
+    account: IdentityVerifiedAccount,
+    db: DbSession,
+) -> MeetupPaymentResponse:
+    payment = _meetup_payment(db, payment_id, account.account_id, lock=True)
+    if payment["status"] != "held":
+        raise ApiException("PAYMENT_NOT_HELD", "Only held funds can be released.", 409)
+    raise ApiException(
+        "ADMIN_RELEASE_REQUIRED",
+        "Held meetup funds can only be released by an administrator after both participants confirm.",
+        403,
+    )
 
 
 @router.post(

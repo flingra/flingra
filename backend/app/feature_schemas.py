@@ -126,6 +126,10 @@ class MeetupPaymentResolutionRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=1000)
 
 
+class MeetupPaymentAdminReleaseRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
 class MeetupScheduleProposalRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -192,6 +196,12 @@ class MeetupPaymentResponse(BaseModel):
     created_at: datetime = Field(serialization_alias="createdAt")
     resolved_at: datetime | None = Field(default=None, serialization_alias="resolvedAt")
     expires_at: datetime | None = Field(default=None, serialization_alias="expiresAt")
+    payer_confirmed_at: datetime | None = Field(
+        default=None, serialization_alias="payerConfirmedAt"
+    )
+    recipient_confirmed_at: datetime | None = Field(
+        default=None, serialization_alias="recipientConfirmedAt"
+    )
     schedule: MeetupScheduleResponse | None = None
 
 

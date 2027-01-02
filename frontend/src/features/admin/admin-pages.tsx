@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog } from '@/components/ui/dialog'
 import { formatNaira } from '@/lib/utils'
-import { adminApi, type AdminPermission, type AdminRole, type MeetupDisputeItem, type ReviewItem, type SafetyReviewItem } from '@/lib/api/admin'
+import { adminApi, type AdminPermission, type AdminRole, type MeetupDisputeItem, type MeetupEscrowReleaseItem, type ReviewItem, type SafetyReviewItem } from '@/lib/api/admin'
 import { ApiError } from '@/lib/api/types'
 import { useAdminStore } from '@/lib/stores/admin-store'
 import { auditEventLabel, auditMetadataEntries, formatDate, humanize } from './admin-ui'
@@ -207,10 +207,24 @@ export function AdminSafetyReviewsPage() {
 }
 
 export function AdminMeetupDisputesPage() {
-  const [items, setItems] = useState<MeetupDisputeItem[]>([]); const [error, setError] = useState<string | null>(null)
+  const [items, setItems] = useState<MeetupDisputeItem[]>([])
+  const [readyItems, setReadyItems] = useState<MeetupEscrowReleaseItem[]>([])
+  const [error, setError] = useState<string | null>(null)
   const [resolvingKey, setResolvingKey] = useState<string | null>(null)
   const resolvingRef = useRef(false)
-  const load = () => adminApi.meetupDisputes().then(setItems).catch((e) => setError(e instanceof ApiError ? e.message : 'Unable to load disputes.'))
+  async function load() {
+    try {
+      const [disputes, ready] = await Promise.all([
+        adminApi.meetupDisputes(),
+        adminApi.meetupPaymentsReadyForRelease(),
+      ])
+      setItems(disputes)
+      setReadyItems(ready)
+      setError(null)
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to load meetup escrow items.')
+    }
+  }
   async function resolve(id: string, resolution: 'release' | 'refund') {
     if (resolvingRef.current) return
     resolvingRef.current = true
@@ -225,8 +239,110 @@ export function AdminMeetupDisputesPage() {
       setResolvingKey(null)
     }
   }
+  async function releaseConfirmed(id: string) {
+    if (resolvingRef.current) return
+    resolvingRef.current = true
+    setResolvingKey(`${id}:admin-release`)
+    try {
+      await adminApi.releaseConfirmedMeetup(
+        id,
+        'Both participants confirmed the meetup; released by administrator.',
+      )
+      await load()
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : 'Unable to release this meetup payment.')
+    } finally {
+      resolvingRef.current = false
+      setResolvingKey(null)
+    }
+  }
   useEffect(() => { void load() }, [])
-  return <section><h1 className="mb-2 text-3xl font-bold">Meetup payment disputes</h1><p className="mb-6 text-sm text-ink-500">Held meetup payments either party has disputed — release pays the recipient, refund returns the payer.</p>{error && <p className="mb-4 text-danger">{error}</p>}<div className="space-y-3">{items.length ? items.map((item) => <Card key={item.id} className="flex items-center justify-between"><div><p className="font-semibold">{item.payerName} → {item.recipientName}</p><p className="text-sm text-ink-500">{formatNaira(item.amountNaira)}{item.reason ? ` · ${item.reason}` : ''}</p></div><div className="flex gap-2"><Button size="sm" variant="outline" loading={resolvingKey === `${item.id}:refund`} disabled={resolvingKey !== null} onClick={() => void resolve(item.id, 'refund')}>Refund payer</Button><Button size="sm" variant="accent" loading={resolvingKey === `${item.id}:release`} disabled={resolvingKey !== null} onClick={() => void resolve(item.id, 'release')}>Release to recipient</Button></div></Card>) : <Card>No open disputes.</Card>}</div></section>
+  return (
+    <section>
+      <h1 className="mb-2 text-3xl font-bold">Meetup escrow and disputes</h1>
+      <p className="mb-6 text-sm text-ink-500">
+        Funds stay held by Flingra until both participants confirm the meetup and an administrator releases them.
+        Disputes require an administrator to decide whether to release or refund the payment.
+      </p>
+      {error && <p role="alert" className="mb-4 text-danger">{error}</p>}
+
+      <div className="mb-8">
+        <h2 className="mb-3 text-lg font-bold">Both participants confirmed — ready for release</h2>
+        <div className="space-y-3">
+          {readyItems.length ? readyItems.map((item) => (
+            <Card key={item.id} className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="font-semibold">{item.payerName} → {item.recipientName}</p>
+                <p className="text-sm text-ink-600">
+                  {formatNaira(item.amountNaira)} · {item.venue}
+                </p>
+                <p className="text-xs text-ink-500">
+                  Scheduled {new Date(item.scheduledAt).toLocaleString()}
+                </p>
+                <p className="text-xs text-ink-500">
+                  Confirmed by both: {new Date(item.payerConfirmedAt).toLocaleString()} and{' '}
+                  {new Date(item.recipientConfirmedAt).toLocaleString()}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="accent"
+                loading={resolvingKey === `${item.id}:admin-release`}
+                disabled={resolvingKey !== null}
+                onClick={() => void releaseConfirmed(item.id)}
+              >
+                Release to recipient
+              </Button>
+            </Card>
+          )) : <Card>No mutually confirmed meetup payments are awaiting release.</Card>}
+        </div>
+      </div>
+
+      <div>
+        <h2 className="mb-3 text-lg font-bold">Open disputes</h2>
+        <div className="space-y-3">
+          {items.length ? items.map((item) => (
+            <Card key={item.id} className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="font-semibold">{item.payerName} → {item.recipientName}</p>
+                <p className="text-sm text-ink-500">
+                  {formatNaira(item.amountNaira)}{item.reason ? ` · ${item.reason}` : ''}
+                </p>
+                <p className="text-xs text-ink-500">
+                  {item.venue ?? 'No confirmed venue'}
+                  {item.scheduledAt ? ` · ${new Date(item.scheduledAt).toLocaleString()}` : ''}
+                </p>
+                <p className="text-xs text-ink-500">
+                  Participant confirmations: payer {item.payerConfirmedAt ? 'confirmed' : 'not confirmed'} · recipient{' '}
+                  {item.recipientConfirmedAt ? 'confirmed' : 'not confirmed'}
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={resolvingKey === `${item.id}:refund`}
+                  disabled={resolvingKey !== null}
+                  onClick={() => void resolve(item.id, 'refund')}
+                >
+                  Refund payer
+                </Button>
+                <Button
+                  size="sm"
+                  variant="accent"
+                  loading={resolvingKey === `${item.id}:release`}
+                  disabled={resolvingKey !== null}
+                  onClick={() => void resolve(item.id, 'release')}
+                >
+                  Release to recipient
+                </Button>
+              </div>
+            </Card>
+          )) : <Card>No open disputes.</Card>}
+        </div>
+      </div>
+    </section>
+  )
 }
 
 export function AdminAccountsPage() {
