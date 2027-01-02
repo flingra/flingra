@@ -1732,17 +1732,19 @@ const LIVE: Stat[] = [
 const OVERVIEW_METRICS: {
   key: string
   label: string
+  icon: LucideIcon
   format?: (value: number) => string
   roles?: string[]
 }[] = [
-  { key: 'registeredMembers', label: 'Total members' },
-  { key: 'activeAccounts', label: 'Active accounts' },
-  { key: 'activeMembersLast30Days', label: 'Active in last 30 days' },
-  { key: 'newMembersLast30Days', label: 'New members · 30 days' },
-  { key: 'activeVipMembers', label: 'Active VIP members' },
+  { key: 'registeredMembers', label: 'Total members', icon: Users },
+  { key: 'activeAccounts', label: 'Active accounts', icon: UserRound },
+  { key: 'activeMembersLast30Days', label: 'Active in last 30 days', icon: Eye },
+  { key: 'newMembersLast30Days', label: 'New members · 30 days', icon: ClipboardCheck },
+  { key: 'activeVipMembers', label: 'Active VIP members', icon: Gift },
   {
     key: 'walletFundingLast30DaysKobo',
     label: 'Wallet funding · 30 days',
+    icon: Wallet,
     format: (kobo) => formatNaira(kobo / 100),
     roles: SUPER,
   },
@@ -1778,31 +1780,44 @@ export function AdminDashboardPage() {
     ...attentionStats.map((stat) => dashboardCount(summary, stat.key) ?? 0),
   )
   const activityMetrics = [
-    { key: 'postsLast30Days', label: 'Posts · last 30 days' },
-    { key: 'activeStatuses', label: 'Active statuses' },
-    ...LIVE.map(({ key, label }) => ({ key, label })),
+    { key: 'postsLast30Days', label: 'Posts · last 30 days', icon: Newspaper },
+    { key: 'activeStatuses', label: 'Active statuses', icon: Radio },
+    ...LIVE.map(({ key, label, icon }) => ({ key, label, icon })),
   ].filter((metric) => summary === null || dashboardCount(summary, metric.key) !== undefined)
   const signupTrend = summary?.memberSignupsByDay ?? []
   const signupPeak = Math.max(0, ...signupTrend.map((day) => day.count))
   const signupTotal = signupTrend.reduce((total, day) => total + day.count, 0)
 
   return (
-    <section className="space-y-8">
+    <section className="space-y-7">
       <PageHeader title="Platform overview" description="Membership, growth, engagement, and operational work across Flingra." />
       {banner}
+
       {overviewMetrics.length > 0 && (
         <section aria-labelledby="admin-membership-heading" className="space-y-3">
-          <h2 id="admin-membership-heading" className="text-lg font-semibold text-ink-900">Membership</h2>
-          <div className="grid grid-cols-2 border-y border-ink-200 sm:grid-cols-3 xl:grid-cols-6">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <h2 id="admin-membership-heading" className="text-lg font-semibold text-ink-900">Membership</h2>
+              <p className="mt-1 text-sm text-ink-500">A snapshot of your community.</p>
+            </div>
+            <p className="text-xs text-ink-400">Last 30 days</p>
+          </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-6">
             {overviewMetrics.map((metric) => {
+              const Icon = metric.icon
               const value = dashboardCount(summary, metric.key)
               return (
-                <div key={metric.key} className="border-l border-ink-100 px-4 py-4 first:border-l-0">
-                  <p className="text-2xl font-semibold tabular-nums text-ink-900">
+                <article key={metric.key} className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-medium leading-5 text-ink-500">{metric.label}</p>
+                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sky-50 text-primary-700">
+                      <Icon className="size-4" aria-hidden="true" />
+                    </span>
+                  </div>
+                  <p className="mt-4 text-2xl font-semibold tabular-nums tracking-tight text-ink-900">
                     {value === undefined ? '—' : metric.format?.(value) ?? value.toLocaleString()}
                   </p>
-                  <p className="mt-1 text-xs leading-5 text-ink-500">{metric.label}</p>
-                </div>
+                </article>
               )
             })}
           </div>
@@ -1812,101 +1827,122 @@ export function AdminDashboardPage() {
         </section>
       )}
 
-      {signupTrend.length > 0 && (
-        <section aria-labelledby="admin-signups-heading" className="space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2 id="admin-signups-heading" className="text-lg font-semibold text-ink-900">Member growth</h2>
-              <p className="mt-1 text-sm text-ink-500">New account registrations per day · last 30 days.</p>
-            </div>
-            <p className="text-sm font-medium tabular-nums text-ink-700">
-              {signupTotal.toLocaleString()} signups
-              {signupPeak > 0 && <span className="ml-2 text-ink-400">· peak {signupPeak}/day</span>}
-            </p>
-          </div>
-          <div
-            className="flex h-36 items-end gap-1 border-b border-ink-200 px-1"
-            role="img"
-            aria-label={`Daily member signups for the last 30 days, ${signupTotal} total`}
+      <div className="grid gap-4 xl:grid-cols-3">
+        {signupTrend.length > 0 && (
+          <section
+            aria-labelledby="admin-signups-heading"
+            className={`rounded-2xl border border-sky-100 bg-white p-5 shadow-sm sm:p-6 ${
+              activityMetrics.length > 0 ? 'xl:col-span-2' : 'xl:col-span-3'
+            }`}
           >
-            {signupTrend.map((day) => (
-              <div
-                key={day.date}
-                className="flex h-full min-w-0 flex-1 items-end"
-                title={`${new Date(`${day.date}T00:00:00`).toLocaleDateString()}: ${day.count} signups`}
-              >
-                <span
-                  className="w-full rounded-t-sm bg-primary-500/80"
-                  style={{ height: signupPeak === 0 ? '0%' : `${Math.max((day.count / signupPeak) * 100, day.count > 0 ? 3 : 0)}%` }}
-                />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 id="admin-signups-heading" className="text-lg font-semibold text-ink-900">Member growth</h2>
+                <p className="mt-1 text-sm text-ink-500">New account registrations per day · last 30 days.</p>
               </div>
-            ))}
-          </div>
-          {signupTrend.length > 0 && (
-            <div className="flex justify-between text-xs text-ink-400">
+              <div className="rounded-xl bg-sky-50 px-3 py-2 text-right">
+                <p className="text-lg font-semibold tabular-nums text-primary-800">{signupTotal.toLocaleString()}</p>
+                <p className="text-xs text-primary-700">signups · peak {signupPeak}/day</p>
+              </div>
+            </div>
+            <div
+              className="mt-6 flex h-44 items-end gap-1 border-b border-sky-100 bg-[linear-gradient(to_bottom,transparent_24%,#e0f2fe_25%,transparent_26%,transparent_49%,#e0f2fe_50%,transparent_51%,transparent_74%,#e0f2fe_75%,transparent_76%)] px-1 sm:h-52"
+              role="img"
+              aria-label={`Daily member signups for the last 30 days, ${signupTotal} total`}
+            >
+              {signupTrend.map((day) => (
+                <div
+                  key={day.date}
+                  className="flex h-full min-w-0 flex-1 items-end"
+                  title={`${new Date(`${day.date}T00:00:00`).toLocaleDateString()}: ${day.count} signups`}
+                >
+                  <span
+                    className="w-full rounded-t-sm bg-gradient-to-t from-primary-700 to-sky-400 transition-[height] hover:brightness-110"
+                    style={{ height: signupPeak === 0 ? '0%' : `${Math.max((day.count / signupPeak) * 100, day.count > 0 ? 3 : 0)}%` }}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 flex justify-between text-xs text-ink-400">
               <span>{new Date(`${signupTrend[0].date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
               <span>{new Date(`${signupTrend[signupTrend.length - 1].date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</span>
             </div>
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
-      {activityMetrics.length > 0 && (
-        <section aria-labelledby="admin-activity-heading" className="space-y-3">
-          <h2 id="admin-activity-heading" className="text-lg font-semibold text-ink-900">Engagement & live activity</h2>
-          <div className="grid grid-cols-2 border-y border-ink-200 sm:grid-cols-4">
-            {activityMetrics.map((metric) => {
-              const value = dashboardCount(summary, metric.key)
-              return (
-                <div key={metric.key} className="border-l border-ink-100 px-4 py-4 first:border-l-0">
-                  <p className="text-2xl font-semibold tabular-nums text-ink-900">
-                    {value === undefined ? '—' : value.toLocaleString()}
-                  </p>
-                  <p className="mt-1 text-xs leading-5 text-ink-500">{metric.label}</p>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
+        {activityMetrics.length > 0 && (
+          <section
+            aria-labelledby="admin-activity-heading"
+            className={`rounded-2xl bg-gradient-to-br from-slate-950 via-blue-950 to-primary-800 p-5 text-white shadow-sm sm:p-6 ${
+              signupTrend.length > 0 ? '' : 'xl:col-span-3'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="admin-activity-heading" className="text-lg font-semibold">Engagement & live activity</h2>
+                <p className="mt-1 text-sm text-blue-100/75">Recent activity across the platform.</p>
+              </div>
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-white/10 text-sky-200">
+                <Radio className="size-4" aria-hidden="true" />
+              </span>
+            </div>
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              {activityMetrics.map((metric) => {
+                const Icon = metric.icon
+                const value = dashboardCount(summary, metric.key)
+                return (
+                  <article key={metric.key} className="rounded-xl border border-white/10 bg-white/[0.08] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <Icon className="size-4 text-sky-200" aria-hidden="true" />
+                      <p className="text-xl font-semibold tabular-nums">{value === undefined ? '—' : value.toLocaleString()}</p>
+                    </div>
+                    <p className="mt-2 text-xs leading-4 text-blue-100/80">{metric.label}</p>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        )}
+      </div>
 
       <section aria-labelledby="admin-queues-heading" className="space-y-4">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h2 id="admin-queues-heading" className="text-lg font-semibold text-ink-900">Needs attention</h2>
             <p className="mt-1 text-sm text-ink-500">Work waiting in each operational queue.</p>
           </div>
-          <span className="text-sm text-ink-500">
+          <span className="rounded-full border border-sky-100 bg-white px-3 py-1.5 text-xs font-medium text-ink-600">
             {totalAttention === undefined ? '—' : totalAttention.toLocaleString()} open items · {attentionStats.length} queues
           </span>
         </div>
-        <div className="divide-y divide-ink-100 border-y border-ink-100">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {attentionStats.map((stat) => {
             const Icon = stat.icon
             const value = dashboardCount(summary, stat.key)
+            const hasItems = (value ?? 0) > 0
             const content = (
               <>
-                <span className="flex min-w-0 items-center gap-3">
-                  <Icon className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
-                  <span className="truncate font-medium text-ink-800">{stat.label}</span>
-                </span>
-                <span className="flex items-center gap-4">
-                  <span
-                    className="hidden h-1.5 w-28 overflow-hidden rounded-full bg-ink-100 sm:block"
-                    role="progressbar"
-                    aria-label={`${stat.label} relative queue size`}
-                    aria-valuemin={0}
-                    aria-valuemax={largestQueue}
-                    aria-valuenow={value ?? 0}
-                  >
-                    <span
-                      className="block h-full rounded-full bg-primary-500"
-                      style={{ width: `${((value ?? 0) / largestQueue) * 100}%` }}
-                    />
+                <div className="flex items-start justify-between gap-3">
+                  <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${hasItems ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700'}`}>
+                    <Icon className="size-5" aria-hidden="true" />
                   </span>
-                  <span className="w-10 text-right font-semibold tabular-nums text-ink-900">
+                  <span className={`min-w-9 rounded-full px-2.5 py-1 text-center text-sm font-semibold tabular-nums ${hasItems ? 'bg-amber-50 text-amber-800' : 'bg-emerald-50 text-emerald-700'}`}>
                     {value === undefined ? '—' : value.toLocaleString()}
                   </span>
+                </div>
+                <p className="mt-4 text-sm font-medium leading-5 text-ink-800">{stat.label}</p>
+                <span
+                  className="mt-3 block h-1.5 overflow-hidden rounded-full bg-ink-100"
+                  role="progressbar"
+                  aria-label={`${stat.label} relative queue size`}
+                  aria-valuemin={0}
+                  aria-valuemax={largestQueue}
+                  aria-valuenow={value ?? 0}
+                >
+                  <span
+                    className={`block h-full rounded-full ${hasItems ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                    style={{ width: `${((value ?? 0) / largestQueue) * 100}%` }}
+                  />
                 </span>
               </>
             )
@@ -1915,12 +1951,12 @@ export function AdminDashboardPage() {
               <Link
                 key={stat.key}
                 to={href}
-                className="flex min-h-14 items-center justify-between gap-4 px-2 outline-none transition-colors hover:bg-ink-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+                className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm outline-none transition-all hover:-translate-y-0.5 hover:border-primary-200 hover:shadow-md focus-visible:ring-2 focus-visible:ring-primary-500"
               >
                 {content}
               </Link>
             ) : (
-              <div key={stat.key} className="flex min-h-14 items-center justify-between gap-4 px-2">
+              <div key={stat.key} className="rounded-2xl border border-sky-100 bg-white p-4 shadow-sm">
                 {content}
               </div>
             )
