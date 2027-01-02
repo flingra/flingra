@@ -475,7 +475,7 @@ export function ChatPage() {
               type="button"
               onClick={() => navigate('/messages')}
               aria-label="Back to messages"
-              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-600 transition-colors hover:bg-ink-100 lg:hidden"
+              className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-600 transition-colors hover:bg-ink-100"
             >
               <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
