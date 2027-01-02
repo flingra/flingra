@@ -14,6 +14,11 @@ export function TermsPage() {
           member.
         </p>
         <p>
+          Flingra is not responsible for verifying or confirming information users provide. Profile and
+          health-related information is self-reported, is not independently verified, and should not be
+          relied on as medical advice or proof of identity, health, or intent.
+        </p>
+        <p>
           Flingra may suspend or remove accounts that violate these terms, including behaviour reported
           through the in-app reporting tools. See the{' '}
           <a href="/safety" className="font-semibold text-primary-600 hover:underline">

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
-  ArrowLeftRight, ChevronRight, ClipboardCheck, Coins, CreditCard, Eye, FileText, Gift, HeartHandshake,
+  ArrowLeftRight, BadgePercent, ChevronRight, ClipboardCheck, Coins, CreditCard, Eye, FileText, Gift, HeartHandshake,
   History, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, Newspaper, Radio, ScrollText,
   ShieldAlert, ShieldCheck, UserRound, Users, Wallet, X, type LucideIcon,
 } from 'lucide-react'
@@ -53,6 +53,7 @@ const NAV: NavGroup[] = [
       { to: '/admin/wallet-top-up-issues', label: 'Top-up issues', icon: CreditCard, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/wallet-adjustments', label: 'Wallet adjustments', icon: ArrowLeftRight, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/coin-pricing', label: 'Coin pricing', icon: Coins, roles: SUPER, permission: 'finance_manage' },
+      { to: '/admin/payout-deductions', label: 'Payout deductions', icon: BadgePercent, roles: SUPER, permission: 'finance_manage' },
       { to: '/admin/subscriptions', label: 'Subscriptions', icon: CreditCard, roles: SUPER, permission: 'subscriptions' },
       { to: '/admin/gifts', label: 'Gift catalog', icon: Gift, roles: SUPER, permission: 'gift_catalog' },
     ],

@@ -5,3 +5,20 @@
  A disclaimer stating that Flingra is not responsible for verifying information provided by users.
 
  The amount paid to women may not be exactly ₦4,000. Flingra may deduct applicable VAT, transfer fees, app fees, and other charges.
+
+ Frontend delivered
+ - Added a women-only health and boundaries modal in chat. Answers are optional, are not saved unless the user explicitly shares them, and are sent only to that chat as a normal message after consent. The modal says the information is self-reported, unverified, and not medical advice.
+ - Added the unverified-user-information disclaimer to Safety guidance and Terms.
+ - Added held-payment meetup coordination UI. Either participant can propose a future date/time and public venue; the other participant must agree. The female recipient gets an arrival check-in that uses the existing emergency-contact check-in flow.
+ - The arrival alert identifies the male participant by profile name and includes the agreed venue. If the woman permits browser location at the time she checks in, it also sends her one-time current location. No male live device location is collected or shared.
+ - Added an admin-only Payout deductions page with VAT, transfer fee, app fee, and other charges. Each is disabled by default and supports either a percentage or fixed naira amount. Deduction details do not appear on female-member screens.
+
+ Backend work still required (not implemented in this frontend-only change)
+ - Add persistent meetup schedule data associated with meetup payments. Extend meetup payment responses with `schedule: null | { id, status: "proposed" | "confirmed", proposedById, scheduledAt, venue }`.
+ - Implement `POST /chat/meetup-payments/{paymentId}/schedule-proposals` with `{ scheduledAt, venue }`. Only allow scheduling for held payments, require a future time and public venue, and authorize only the payment participants.
+ - Implement `POST /chat/meetup-payments/{paymentId}/schedule-proposals/{scheduleId}/accept`. Only the other participant may accept; confirm the slot only after mutual agreement. Define how either participant replaces or cancels a proposed/confirmed slot, handle stale/conflicting updates, and emit realtime notifications.
+ - Add an appointment-linked, idempotent safety check-in so repeated clicks/reloads cannot send duplicate arrival alerts. Keep the existing emergency-contact ownership checks, safe HTTPS location validation, audit logging, rate limits, delivery status, and explicit handling when there are no contacts or SMS delivery fails.
+ - Add the admin payout-deduction settings endpoint expected by the UI: `GET /admin/payout-deductions` and `PUT /admin/payout-deductions`, returning `{ charges: [{ id, enabled, mode, value }] }` where `id` is `vat | transfer_fee | app_fee | other` and `mode` is `percentage | fixed`. Restrict both routes to finance managers, validate bounds server-side, audit changes, and persist the settings.
+ - Apply configured deductions server-side to the actual recipient payout, with correct rounding and a defined cap/failure policy. Do not trust frontend fee calculations. Do not expose the individual fee configuration or breakdown in female-member APIs/screens; make sure member-facing payout amounts and ledger entries consistently reflect the net amount actually paid.
+ - Add backend tests for meetup schedule ownership, hold-state requirements, mutual acceptance, expiry/replacement, and duplicate arrival check-ins; add finance authorization, deduction validation/rounding, disabled-zero defaults, and payout ledger/net-amount tests.
+ - Health answers are intentionally not stored as a separate health profile by this frontend. If future backend persistence or sharing controls are added, make storage and access private by default, require per-recipient affirmative sharing, avoid sending health details to admins/analytics, and review retention, deletion, and applicable privacy/legal requirements.
