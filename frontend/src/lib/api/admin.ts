@@ -65,6 +65,22 @@ export interface MeetupDisputeItem {
   openedBy: string
   createdAt: string
   updatedAt: string
+  payerConfirmedAt: string | null
+  recipientConfirmedAt: string | null
+  scheduledAt: string | null
+  venue: string | null
+}
+
+export interface MeetupEscrowReleaseItem {
+  id: string
+  payerName: string
+  recipientName: string
+  amountNaira: number
+  createdAt: string
+  payerConfirmedAt: string
+  recipientConfirmedAt: string
+  scheduledAt: string
+  venue: string
 }
 
 export type PayoutDeductionId = 'vat' | 'transfer_fee' | 'app_fee' | 'other'
@@ -451,6 +467,16 @@ export const adminApi = {
     const response = await adminRequest<{ items: MeetupDisputeItem[] }>('/admin/meetup-payments/disputes')
     return response.items
   },
+  meetupPaymentsReadyForRelease: async () => {
+    const response = await adminRequest<{ items: MeetupEscrowReleaseItem[] }>('/admin/meetup-payments/ready-for-release')
+    return response.items
+  },
+  releaseConfirmedMeetup: (id: string, reason: string) =>
+    adminRequest(`/admin/meetup-payments/${encodeURIComponent(id)}/release`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason }),
+    }),
   resolveMeetupDispute: (id: string, resolution: 'release' | 'refund', reason: string) =>
     adminRequest(`/admin/meetup-payments/${id}/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ resolution, reason }) }),
   users: (search = '') => adminRequest<{ items: AdminUser[]; nextOffset: number | null }>(`/admin/users${search ? `?search=${encodeURIComponent(search)}` : ''}`),

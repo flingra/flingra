@@ -1,48 +1,105 @@
- A modal for basic health-related questions
+# Women-focused feature handoff
 
- safety feature implementation and testing
+This note records the current product behavior, backend contracts, launch blockers, and decisions that still need an owner. Do not infer new payment, location-sharing, or health-data behavior from UI copy alone.
 
- A disclaimer stating that Flingra is not responsible for verifying information provided by users.
+## Status at a glance
 
- The amount paid to women may not be exactly ₦4,000. Flingra may deduct applicable VAT, transfer fees, app fees, and other charges.
+- Meetup scheduling, emergency-contact arrival check-in, two-party completion confirmation, admin-controlled escrow release, and dispute resolution are implemented.
+- Admin-managed payout deductions and paid photo posts are implemented.
+- The health-and-boundaries modal and non-verification disclaimer are implemented in the frontend. The modal does not create a separate health profile.
+- The women’s ₦4,000 call-offers page is frontend-only. Offer configuration, call qualification, reward accounting, and reward payouts are not implemented. Keep both offers labeled upcoming/inactive until backend and operational requirements are ready.
 
- Frontend delivered
- - Added a women-only health and boundaries modal in chat. Answers are optional, are not saved unless the user explicitly shares them, and are sent only to that chat as a normal message after consent. The modal says the information is self-reported, unverified, and not medical advice.
- - Added the unverified-user-information disclaimer to Safety guidance and Terms.
- - Added held-payment meetup coordination UI. Either participant can propose a future date/time and public venue; the other participant must agree. The female recipient gets an arrival check-in that uses the existing emergency-contact check-in flow.
- - The arrival alert identifies the male participant by profile name and includes the agreed venue. If the woman permits browser location at the time she checks in, it also sends her one-time current location. No male live device location is collected or shared.
- - Added an admin-only Payout deductions page with VAT, transfer fee, app fee, and other charges. Each is disabled by default and supports either a percentage or fixed naira amount. Deduction details do not appear on female-member screens.
+## 1. Meetup payment escrow and safety
 
- Backend delivered
- - Added persistent meetup schedules linked to held payments. Meetup responses include the active proposed/confirmed schedule in UTC.
- - Added schedule proposal, mutual acceptance, cancellation, and replacement. Only payment participants can manage a schedule; stale or elapsed proposals cannot be accepted, and changes emit audited realtime events.
- - Added an appointment-linked idempotent arrival check-in. It sends one alert for a confirmed meetup, preserves HTTPS location validation and delivery status, and applies the same five-per-hour rate limit as regular safety check-ins.
- - Added finance-manager-only payout-deduction GET/PUT APIs with persistent disabled-zero defaults, server-side bounds, and audit events.
- - Payout deductions are calculated server-side and rounded to kobo. Member payout responses show the net transfer; payout ledger entries reconcile to the gross wallet debit, and failed transfers refund the full gross amount. A net amount below ₦100 is rejected.
- - Added backend tests for schedule ownership/state transitions, replacement, cancellation, elapsed slots, check-in idempotency, finance authorization, deduction validation and rounding, payout idempotency, and gross refunds.
- - Health answers are intentionally not stored as a separate health profile by this frontend. If future backend persistence or sharing controls are added, make storage and access private by default, require per-recipient affirmative sharing, avoid sending health details to admins/analytics, and review retention, deletion, and applicable privacy/legal requirements.
-Photo post sales
-Frontend delivered
- - Added a paid-photo-post option to the existing create-post flow. Women can set one whole-naira price per public photo post, within the admin-provided minimum and maximum. At least one image is allowed for a paid post; free photo-post rules remain unchanged.
- - One purchase unlocks all photos in the post permanently. Added a locked post card and purchase confirmation in profile discovery, with wallet balance/transaction refresh after purchase.
- - Added an admin Photo-post pricing page under Finance. Finance managers can configure the creator price floor and ceiling; the frontend rejects invalid ranges and prices outside the returned limits.
- - Added frontend contracts for `GET /posts/photo-pricing`, `GET /admin/photo-post-pricing`, `PUT /admin/photo-post-pricing`, paid `POST /posts` via `priceNaira`, and `POST /posts/{postId}/unlock`.
+### Agreed behavior and existing implementation
 
-Backend delivered
- - Added migration `000047_paid_photo_posts.sql` for stored post prices, finance-managed minimum/maximum pricing, and permanent buyer/post unlock entitlements. The migration adapts account, post, and admin ID collations to the existing database schema.
- - Implemented `GET /posts/photo-pricing`, plus finance-manager-only `GET` and `PUT /admin/photo-post-pricing`. Prices are whole-naira integers bounded from ₦1 to ₦1,000,000; admin changes are audited and the initial range is ₦1–₦1,000,000.
- - Paid post creation is restricted to women and public photo-only posts with at least one owned photo. Prices are checked against the current server-side range; free-post behavior remains unchanged.
- - Post responses include `locked`, `unlocked`, `priceNaira`, and `photoCount`. Locked viewers receive no original media URLs. The media endpoint also checks the permanent entitlement and denies direct media access when locked or when either member has blocked the other.
- - Implemented idempotent `POST /posts/{postId}/unlock`: the buyer is debited once, the creator receives the sale through the wallet ledger, and the entitlement permanently unlocks the post. Payout deductions continue to apply through the existing payout flow.
- - Added tests for database collation adaptation and migration retries, finance access and price validation, locked-media privacy, direct-media authorization, permanent access, and wallet transfer/idempotency.
+- A payer’s proposed amount is reserved from their wallet. Decline, cancellation, or expiry returns the reservation once. Recipient acceptance changes the payment to `held`; held funds stay in Flingra’s platform ledger.
+- Either payment participant can propose a future date/time and public venue. The other participant must accept. Schedule timestamps are represented in UTC; clients display them in local time.
+- Only payment participants can manage a schedule. An elapsed proposal cannot be accepted. A schedule cannot be changed after an arrival check-in attempt or after either participant has confirmed completion.
+- Either participant can confirm completion only when the payment is held, the schedule is mutually confirmed, and its scheduled time has passed. Confirmation is idempotent and does not itself transfer money.
+- Only a `super_admin` can release a mutually confirmed payment through the admin release queue. The release operation checks both confirmation timestamps, transitions the payment once, credits the recipient once, records the admin reason, and emits audit/realtime events. No participant-facing release action is allowed.
+- Either participant may open a dispute while the payment is held. A super admin resolves a dispute by releasing to the recipient or refunding the payer. A no-show or lack of response does not trigger an automatic release or refund; absent a decision, the funds remain held.
+- The female recipient’s arrival check-in is independent of payment confirmation. It is idempotent per confirmed schedule and uses the existing emergency-contact delivery and rate-limit behavior. If browser location is granted, the check-in may include the female user’s one-time location. It identifies the male participant by profile name and includes the agreed venue; it does not collect or transmit the male participant’s live device location.
+- Relevant schema: migration `000048_meetup_completion_confirmations.sql` adds the payer/recipient completion timestamps and release-queue index. These timestamps are included in privacy export.
 
-Women's call rewards page
-Frontend delivered
- - Added a women-only Offers page linked from the Wallet screen. It lists the two upcoming call rewards: ₦4,000 gross for each group of four inbound calls of at least 15 continuous minutes in one calendar day, and ₦4,000 gross for each inbound call of at least 30 continuous minutes. Calls of 30 minutes or longer count toward both offers; a single call earns the 30-minute reward once, even if it lasts two hours.
- - Both cards show ₦4,000 as the gross reward and prominently explain that actual payout can be lower after applicable platform charges. The page labels offers as upcoming and says tracking is inactive until launch.
+### Implemented API surface
 
-Backend/product work still required (not implemented in this frontend-only change)
- - Define and publish offer start/end times, status, qualifying call rules, account/identity eligibility, and the calendar-day timezone used to group calls. Keep the offers inactive until those terms and the payout path are ready.
- - Implement backend offer configuration and APIs so admins can create/update/activate upcoming offers and eligible women can see current terms and dates. Do not mark an offer active until the qualification and payout path are ready.
- - Track qualifying inbound connected-call duration server-side. Pay ₦4,000 gross for every completed group of four inbound calls of at least 15 continuous minutes in the same offer-timezone calendar day, and ₦4,000 gross for each inbound call of at least 30 continuous minutes. A 30-minute call counts toward both offers and can trigger both rewards; count a long call only once for the 30-minute offer regardless of duration. For example, 16 qualifying 15-minute calls earn ₦16,000 gross from the four-call offer; ten qualifying 30-minute calls earn ₦48,000 gross total (₦40,000 from the per-call offer and ₦8,000 from two completed four-call groups); one two-hour call earns ₦4,000 from the 30-minute offer and counts as one call toward a four-call group.
- - Prevent duplicate reward claims, record gross rewards in the wallet ledger, apply configured deductions only in the payout calculation, and return a clear reward/payout status to the member. Add tests for exact duration boundaries, same-day grouping and day rollover, reward stacking, long-call single-reward behavior, repeated calls, retries, offer expiry, duplicate claims, and net payout calculations.
+- User schedule: `POST /chat/meetup-payments/{paymentId}/schedule-proposals`, `POST /chat/meetup-payments/{paymentId}/schedule-proposals/{scheduleId}/accept`, and `POST /chat/meetup-payments/{paymentId}/schedule-proposals/{scheduleId}/cancel`.
+- User completion/dispute: `POST /chat/meetup-payments/{paymentId}/completion-confirmation` and `POST /chat/meetup-payments/{paymentId}/disputes`.
+- User arrival alert: `POST /chat/meetup-payments/{paymentId}/arrival-check-ins`.
+- Admin queue and actions: `GET /admin/meetup-payments/ready-for-release`, `GET /admin/meetup-payments/disputes`, `POST /admin/meetup-payments/{paymentId}/release`, and `POST /admin/meetup-payments/{paymentId}/resolve`.
+- Admin release and dispute actions require the existing admin CSRF protection. Current authorization is restricted to `super_admin`.
+
+### Product decisions still needed
+
+- Define the no-response/no-show deadline and escalation process. Currently there is no timeout, automatic refund/release, or dispute SLA, so funds can remain held indefinitely. Decide when either party may open a no-show dispute, what evidence admins review, and the expected admin response time.
+- Confirm that `super_admin` is the intended role for both ordinary escrow release and dispute resolution, or name the narrower finance/support role that should have those permissions.
+- Confirm the location requirement: the original request mentioned sending the male user’s location to the emergency contact. Current behavior sends his profile identity and agreed venue, plus the female user’s optional one-time location. Do not add male live-location collection/sharing without an explicit consent, privacy, and safety decision.
+- Decide whether a woman must have at least one emergency contact before scheduling a paid meetup. Arrival check-in currently fails with `NO_CONTACTS` if no emergency contact exists.
+
+## 2. Health questions, disclaimer, and user safety
+
+- The frontend modal contains optional HIV status, most recent STI screening, safer-sex preference, and other health considerations. Nothing is sent until the woman explicitly consents and submits it.
+- If submitted, the answers are sent as a normal chat message to that conversation. They are not written to a separate health-profile table by this feature; existing chat storage, access, export, and retention rules apply.
+- Safety guidance and Terms include a disclaimer that user-provided information is self-reported and not verified by Flingra. Health information is not medical advice.
+- Backend work is not required for separate health-profile storage or sharing under the current design. If product later requests persistence, add explicit per-recipient consent, least-privilege access, retention/deletion rules, privacy-export coverage, and exclusions from analytics/admin views before implementation.
+- Before launch, have legal/privacy owners approve the health questions, disclaimer wording, consent language, and chat retention treatment for the applicable jurisdictions.
+
+## 3. Admin-managed payout deductions
+
+### Existing behavior
+
+- Finance managers configure VAT, transfer fee, app fee, and other charges using either a percentage or fixed naira amount. Persistent defaults are disabled with zero values; no charge should be assumed active until configured.
+- The admin API is `GET /admin/payout-deductions` and `PUT /admin/payout-deductions`. Changes and views are audit logged.
+- Deductions are calculated server-side, rounded to kobo, and applied when a member requests a bank payout. The member sees the net payout amount, not the individual fee breakdown. The wallet debit/ledger reconciles to the gross amount; a failed transfer refunds the gross amount. A net payout below ₦100 is rejected.
+- Reward and photo-sale wallet credits are gross credits; payout deductions apply when money is transferred out, not as an undisclosed reduction to the advertised ₦4,000 offer.
+
+### Finance decisions needed before production configuration
+
+- Finance/legal must supply the actual charge values and validate the tax treatment. Confirm whether each percentage is calculated against the original gross amount or the remaining amount after earlier deductions, and confirm the order/caps if deductions can stack.
+- Confirm who owns configuration changes and the review/approval process. Do not enable sample/default rates in production without approved values.
+
+## 4. Paid photo posts
+
+### Existing behavior
+
+- Only women can create paid posts. They must be public photo-only posts with at least one owned photo. The admin-configured minimum/maximum bounds are checked by the backend; free-post behavior remains unchanged.
+- Finance-managed pricing APIs: `GET /posts/photo-pricing`, `GET /admin/photo-post-pricing`, and `PUT /admin/photo-post-pricing`. Current initial range is ₦1–₦1,000,000 per post.
+- Purchase API: `POST /posts/{postId}/unlock`. One idempotent purchase permanently unlocks every photo in that post. Locked responses omit original media URLs, and direct media access checks both entitlement and block status.
+- Current accounting debits the buyer and credits the creator the full post price; payout deductions apply later when the creator requests a bank payout. Migration `000047_paid_photo_posts.sql` contains the pricing and unlock schema.
+
+### Product decisions needed
+
+- Confirm that the creator should receive 100% of the listed price as wallet credit. There is currently no platform commission on a photo-post sale.
+- Define buyer refund/chargeback handling and what happens to existing unlocks if a post is removed for moderation or the creator deletes it.
+
+## 5. Women’s call-reward offers
+
+### Frontend promise already shown
+
+- Offer A: ₦4,000 gross for every complete group of four qualifying inbound calls, each lasting at least 15 continuous minutes, within one calendar day.
+- Offer B: ₦4,000 gross for each qualifying inbound call lasting at least 30 continuous minutes.
+- A call of 30 minutes or more counts once toward Offer B and once toward the Offer A call count. If it completes a group of four, both rewards stack. A two-hour call earns Offer B once and counts as one call toward Offer A.
+- Examples: 16 qualifying 15-minute calls in one day earn ₦16,000 gross from Offer A. Ten qualifying 30-minute calls earn ₦48,000 gross total (₦40,000 from Offer B and ₦8,000 from two completed Offer A groups). The page shows ₦4,000 gross and explains that actual bank payout may be lower after configured deductions.
+- Offers remain marked upcoming; call tracking is not active.
+
+### Backend work required before activation
+
+- Add admin offer configuration and member read APIs for offer title, terms, start/end timestamps, status, eligibility, timezone, gross reward, and current progress. Keep activation separate from draft creation.
+- Qualify calls from authoritative backend call-session records, not client-reported durations. Count inbound, connected calls only; use continuous connected duration and inclusive thresholds of 900 and 1,800 seconds.
+- Group Offer A by the configured offer timezone’s calendar day. A 30-minute call contributes one count, not two; a two-hour call still earns only one Offer B reward. Day remainder does not carry into the next calendar day.
+- Make reward processing idempotent across retries and duplicate call events. Store a unique source-call/reward reference, create a gross wallet-ledger credit for each earned reward, and expose earned/pending/paid status to the member. Apply payout deductions only in the bank-payout calculation.
+- Keep offers inactive until eligibility, terms, dates, timezone, call qualification, and the payout/ledger path are configured and tested.
+- Test exact duration boundaries, incoming/outgoing calls, disconnected/retried calls, same-day grouping, timezone/day rollover, stacked awards, 16-call and ten-call examples, long-call single-reward behavior, offer expiry, duplicate events, and payout deductions.
+
+### Decisions needed before implementation/activation
+
+- Set offer start/end timestamps, eligible account/identity states, and the timezone used to define a day.
+- Confirm treatment of calls that begin before offer start or end after offer expiry, reconnects, refunded/failed billing, and calls where the other user is not eligible.
+- Confirm whether uncompleted groups expire at midnight (current page implies yes) and how the member can challenge a missing/incorrect call reward.
+- Supply finance-approved reward budget, funding/reconciliation owner, and payout timing.
+
+## Test/verification status
+
+- The latest full backend suite passed: 256 tests. Frontend lint and production build passed. The build reports existing large-chunk warnings.
+- Backend engineers should rerun the meetup/payment and migration tests after backend edits, then run the full backend suite before release.

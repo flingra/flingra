@@ -33,7 +33,7 @@ const NAV: NavGroup[] = [
       { to: '/admin/safety-reports', label: 'Safety reports', icon: FileText, roles: SAFETY, permission: 'safety_reports' },
       { to: '/admin/content', label: 'Content', icon: Newspaper, roles: SAFETY, permission: 'content_moderation' },
       { to: '/admin/live-streams', label: 'Live streams', icon: Radio, roles: SAFETY, permission: 'live_stream_moderation' },
-      { to: '/admin/meetup-disputes', label: 'Meetup disputes', icon: HeartHandshake, roles: SUPER, permission: 'meetup_disputes' },
+      { to: '/admin/meetup-disputes', label: 'Meetup escrow & disputes', icon: HeartHandshake, roles: SUPER, permission: 'meetup_disputes' },
     ],
   },
   {

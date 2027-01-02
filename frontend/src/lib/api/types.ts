@@ -283,8 +283,8 @@ export interface PayoutRequest {
 /**
  * A payment a male member proposes toward meeting a female member in person.
  * Funds are reserved from the payer when proposed. Acceptance moves the reservation
- * into escrow; decline, cancellation, or expiry returns the reservation to the payer.
- * While held, either side can release it once the meetup happened, or the payer can ask for a refund.
+ * into Flingra-held funds; decline, cancellation, or expiry returns the reservation to the payer.
+ * Both participants confirm meetup completion before an admin releases the funds.
  * The server derives payer and recipient identity from the signed-in account.
  */
 export interface MeetupPayment {
@@ -298,6 +298,8 @@ export interface MeetupPayment {
   createdAt: string
   resolvedAt?: string
   expiresAt?: string | null
+  payerConfirmedAt?: string | null
+  recipientConfirmedAt?: string | null
   schedule?: MeetupSchedule | null
 }
 
