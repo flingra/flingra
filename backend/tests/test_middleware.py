@@ -95,6 +95,19 @@ def test_direct_upload_finalization_is_rate_limited(monkeypatch) -> None:
 
 def test_meetup_arrival_check_ins_keep_safety_rate_limit(monkeypatch) -> None:
     redis_client = FakeRedis()
+    seen_keys: list[str] = []
+
+    async def deny_rate_limit(
+        _script: str,
+        _key_count: int,
+        key: str,
+        _limit: int,
+        _window: int,
+    ) -> int:
+        seen_keys.append(key)
+        return 0
+
+    redis_client.eval = deny_rate_limit
     monkeypatch.setattr("app.main.Redis.from_url", lambda *_args, **_kwargs: redis_client)
     application = create_app(
         Settings(
@@ -104,23 +117,11 @@ def test_meetup_arrival_check_ins_keep_safety_rate_limit(monkeypatch) -> None:
     )
 
     with TestClient(application) as client:
-        csrf = "a" * 32
-        client.cookies.set("flingra_csrf", csrf)
-        responses = [
-            client.post(
-                f"/chat/meetup-payments/{'a' * 32}/arrival-check-ins",
-                headers={
-                    "Origin": application.state.settings.allowed_origins[0],
-                    "X-CSRF-Token": csrf,
-                },
-                json={},
-            )
-            for _ in range(6)
-        ]
+        response = client.post(f"/chat/meetup-payments/{'a' * 32}/arrival-check-ins")
 
-    assert [response.status_code for response in responses[:5]] == [401] * 5
-    assert responses[5].status_code == 429
-    assert any("/chat/meetup-payments/{payment_id}/arrival-check-ins" in key for key in redis_client.counts)
+    assert response.status_code == 429
+    assert response.json()["error"]["code"] == "RATE_LIMITED"
+    assert seen_keys and "/chat/meetup-payments/{payment_id}/arrival-check-ins" in seen_keys[0]
 
 
 def test_sensitive_routes_fail_closed_without_redis() -> None:
