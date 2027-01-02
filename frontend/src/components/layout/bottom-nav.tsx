@@ -10,7 +10,7 @@ const NAV_ITEMS = [
   { to: '/status', icon: Circle, label: 'Status', match: ['/status'] },
   { to: '/live', icon: MonitorPlay, label: 'Live', match: ['/live'] },
   { to: '/messages', icon: MessageCircle, label: 'Messages', match: ['/messages'] },
-  { to: '/wallet', icon: Wallet, label: 'Wallet', match: ['/wallet', '/gifts', '/referrals', '/payout', '/credits'] },
+  { to: '/wallet', icon: Wallet, label: 'Wallet', match: ['/wallet', '/gifts', '/referrals', '/payout', '/offers', '/credits'] },
 ]
 
 export function BottomNav() {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronRight, Coins, Gift, Share2, Wallet as WalletIcon, Landmark, HeartHandshake, RefreshCw } from 'lucide-react'
+import { ChevronRight, Coins, Gift, PhoneCall, Share2, Wallet as WalletIcon, Landmark, HeartHandshake, RefreshCw } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -58,9 +58,10 @@ const TRANSACTION_LABELS: Record<WalletTransactionType, string> = {
 
 const LINKS = [
   { to: '/gifts/shop', icon: Gift, label: 'Gift shop', description: 'Buy gifts and view your collection' },
-  { to: '/gifts/redeem', icon: WalletIcon, label: 'Redeem gifts', description: 'Trade received gifts for cash' },
+  { to: '/gifts/redeem', icon: WalletIcon, label: 'Redeem gifts', description: 'Trade received gifts for cash', womenOnly: true },
   { to: '/referrals', icon: Share2, label: 'Referrals', description: 'Invite friends, track referrals' },
-  { to: '/payout', icon: Landmark, label: 'Payout', description: 'Withdraw to your bank account' },
+  { to: '/payout', icon: Landmark, label: 'Payout', description: 'Withdraw to your bank account', womenOnly: true },
+  { to: '/offers', icon: PhoneCall, label: 'Call rewards & offers', description: 'See upcoming rewards for women', womenOnly: true },
 ]
 
 export function WalletPage() {
@@ -395,7 +396,7 @@ export function WalletPage() {
             </span>
             <ChevronRight className="size-4 shrink-0 text-ink-300" aria-hidden="true" />
           </Link>
-          {LINKS.filter(({ to }) => ownProfile?.canCreateContent || (to !== '/gifts/redeem' && to !== '/payout')).map(({ to, icon: Icon, label }) => (
+          {LINKS.filter(({ womenOnly }) => !womenOnly || ownProfile?.canCreateContent).map(({ to, icon: Icon, label }) => (
             <Link
               key={to}
               to={to}
