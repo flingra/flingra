@@ -141,12 +141,21 @@ export interface Post {
   id: string
   authorId: string
   photos: string[]
+  locked?: boolean
+  unlocked?: boolean
+  priceNaira?: number | null
+  photoCount?: number
   video?: string
   caption?: string
   createdAt: string
   visibility: 'public' | 'private'
   likeCount: number
   likedByMe: boolean
+}
+
+export interface PhotoPostPricing {
+  minPriceNaira: number
+  maxPriceNaira: number
 }
 
 export interface Status {

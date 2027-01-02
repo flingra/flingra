@@ -24,14 +24,14 @@ import { Input } from '@/components/ui/input'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ErrorState } from '@/components/ui/state-message'
 import { getDiscoverableProfile, getOwnProfile } from '@/lib/api/profiles'
-import { likePost, listProfilePosts } from '@/lib/api/posts'
+import { likePost, listProfilePosts, unlockPhotoPost } from '@/lib/api/posts'
 import { resolveMediaUrl } from '@/lib/api/client'
 import { blockMember } from '@/lib/api/safety'
 import { createInterestRequest, getOrCreateThread, listThreads, proposePaymentInChat } from '@/lib/api/chat'
 import { listUnlockedVideos, unlockVideo } from '@/lib/api/wallet'
 import { getCallCreditBalance, startCall } from '@/lib/api/calls'
 import { canInteract } from '@/lib/api/subscription'
-import { ApiError, type ProfileVideo } from '@/lib/api/types'
+import { ApiError, type Post, type ProfileVideo } from '@/lib/api/types'
 import { useToast } from '@/components/ui/toast'
 import { cn, formatNaira } from '@/lib/utils'
 import { ReportDialog } from '@/features/safety/components/report-dialog'
@@ -56,6 +56,8 @@ export function ProfileDetailPage() {
   const [likingPostId, setLikingPostId] = useState<string | null>(null)
   const [unlockTarget, setUnlockTarget] = useState<ProfileVideo | null>(null)
   const [unlocking, setUnlocking] = useState(false)
+  const [unlockPostTarget, setUnlockPostTarget] = useState<Post | null>(null)
+  const [unlockingPost, setUnlockingPost] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [sendingPayment, setSendingPayment] = useState(false)
@@ -142,6 +144,29 @@ export function ProfileDetailPage() {
       })
     } finally {
       setUnlocking(false)
+    }
+  }
+
+  async function handleUnlockPhotoPost() {
+    if (!unlockPostTarget?.priceNaira) return
+    setUnlockingPost(true)
+    try {
+      await unlockPhotoPost(unlockPostTarget.id)
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['profile-posts', profileId] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-balance'] }),
+        queryClient.invalidateQueries({ queryKey: ['wallet-transactions'] }),
+      ])
+      setUnlockPostTarget(null)
+      showToast({ title: 'Photo post unlocked', description: 'You now have permanent access to all photos in this post.', variant: 'success' })
+    } catch (error) {
+      showToast({
+        title: 'Could not unlock this photo post',
+        description: error instanceof ApiError ? error.message : 'Try again.',
+        variant: 'error',
+      })
+    } finally {
+      setUnlockingPost(false)
     }
   }
 
@@ -463,7 +488,26 @@ export function ProfileDetailPage() {
               {profilePosts.map((post) => (
                 <article key={post.id} className="overflow-hidden rounded-2xl border border-ink-100 bg-white">
                   <div className="relative aspect-square bg-ink-100">
-                    {post.video ? (
+                    {post.locked && !post.unlocked ? (
+                      <div className="flex size-full flex-col items-center justify-center gap-2 bg-ink-900 px-4 text-center text-white">
+                        <Lock className="size-7 text-white/80" aria-hidden="true" />
+                        <p className="font-semibold">Paid photo post</p>
+                        {post.photoCount !== undefined && (
+                          <p className="text-xs text-white/75">{post.photoCount} {post.photoCount === 1 ? 'photo' : 'photos'}</p>
+                        )}
+                        {post.priceNaira && (
+                          <p className="text-sm font-bold tabular-nums">{formatNaira(post.priceNaira)}</p>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="accent"
+                          disabled={!post.priceNaira || unlockingPost}
+                          onClick={() => setUnlockPostTarget(post)}
+                        >
+                          Unlock all photos
+                        </Button>
+                      </div>
+                    ) : post.video ? (
                       <>
                         {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
                         <video
@@ -535,6 +579,32 @@ export function ProfileDetailPage() {
             Cancel
           </Button>
           <Button className="flex-1" loading={unlocking} onClick={handleUnlockVideo}>
+            Pay &amp; unlock
+          </Button>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={unlockPostTarget !== null}
+        onClose={() => !unlockingPost && setUnlockPostTarget(null)}
+        title="Unlock this photo post?"
+        description={`Pay ${formatNaira(unlockPostTarget?.priceNaira ?? 0)} from your wallet once for permanent access to all photos in this post.`}
+      >
+        <div className="flex gap-3">
+          <Button
+            variant="secondary"
+            className="flex-1"
+            disabled={unlockingPost}
+            onClick={() => setUnlockPostTarget(null)}
+          >
+            Cancel
+          </Button>
+          <Button
+            className="flex-1"
+            loading={unlockingPost}
+            disabled={!unlockPostTarget?.priceNaira}
+            onClick={() => void handleUnlockPhotoPost()}
+          >
             Pay &amp; unlock
           </Button>
         </div>

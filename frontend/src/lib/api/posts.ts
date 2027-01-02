@@ -1,11 +1,12 @@
 import { apiRequest, ensureCsrfHeaders } from './client'
-import { type Post } from './types'
+import { type PhotoPostPricing, type Post } from './types'
 
 export interface CreatePostInput {
   photos: string[]
   video?: string
   caption?: string
   visibility?: 'public' | 'private'
+  priceNaira?: number
 }
 
 export async function createPost(input: CreatePostInput): Promise<Post> {
@@ -17,7 +18,19 @@ export async function createPost(input: CreatePostInput): Promise<Post> {
       video: input.video ?? null,
       caption: input.caption,
       visibility: input.visibility ?? 'public',
+      priceNaira: input.priceNaira,
     }),
+  })
+}
+
+export async function getPhotoPostPricing(): Promise<PhotoPostPricing> {
+  return apiRequest<PhotoPostPricing>('/posts/photo-pricing')
+}
+
+export async function unlockPhotoPost(postId: string): Promise<Post> {
+  return apiRequest<Post>(`/posts/${encodeURIComponent(postId)}/unlock`, {
+    method: 'POST',
+    headers: await ensureCsrfHeaders(),
   })
 }
 

@@ -59,6 +59,10 @@ const AdminPayoutDeductionsPage = lazyPage(
   () => import('@/features/admin/pages/admin-payout-deductions-page'),
   'AdminPayoutDeductionsPage',
 )
+const AdminPhotoPricingPage = lazyPage(
+  () => import('@/features/admin/pages/admin-photo-pricing-page'),
+  'AdminPhotoPricingPage',
+)
 const AdminAuditEventsPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminAuditEventsPage')
 const AdminContentPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminContentPage')
 const AdminDashboardPage = lazyPage(() => import('@/features/admin/admin-operations-pages'), 'AdminDashboardPage')
@@ -323,6 +327,7 @@ export function AppRouter() {
           <Route path="admin/audit" element={<AdminAuditPage />} />
           <Route path="admin/coin-pricing" element={<AdminCoinPricingPage />} />
           <Route path="admin/payout-deductions" element={<AdminPayoutDeductionsPage />} />
+          <Route path="admin/photo-pricing" element={<AdminPhotoPricingPage />} />
           <Route path="admin/safety-reviews" element={<AdminSafetyReviewsPage />} />
           <Route path="admin/safety-reports" element={<AdminSafetyReportsPage />} />
           <Route path="admin/meetup-disputes" element={<AdminMeetupDisputesPage />} />
