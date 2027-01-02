@@ -1080,8 +1080,12 @@ export function AdminPayoutsPage() {
         </form>
       </Panel>
       <Async loading={loading} count={payouts.length} failed={!!error} empty={<EmptyState icon={Wallet} title="No payouts match this filter" description="Try a different status." />}>
-        <Panel flush title={`${payouts.length} ${payouts.length === 1 ? 'payout' : 'payouts'}`}>
-          <Table head={['Amount', 'Status', 'Member', 'Reference', 'Created']}>
+        <Panel
+          flush
+          title={`${payouts.length} ${payouts.length === 1 ? 'payout' : 'payouts'}`}
+          description="Paystack payment references are available here for reconciliation; you do not need to look them up in Paystack."
+        >
+          <Table head={['Amount', 'Status', 'Member', 'Paystack payment reference', 'Created']}>
             {payouts.map((payout) => (
               <tr key={payout.payoutId} className="hover:bg-ink-50">
                 <Td className="font-medium tabular-nums text-ink-900">{formatNaira(payout.amountKobo / 100)}</Td>
@@ -1091,8 +1095,11 @@ export function AdminPayoutsPage() {
                   <p className="font-mono text-xs text-ink-400">{payout.accountId}</p>
                 </Td>
                 <Td>
-                  <p className="font-mono text-xs text-ink-600">{payout.reference}</p>
-                  {payout.transferCode && <p className="font-mono text-xs text-ink-400">Transfer {payout.transferCode}</p>}
+                  <div className="flex items-start gap-2">
+                    <p className="break-all font-mono text-xs text-ink-600">{payout.reference}</p>
+                    <CopyButton value={payout.reference} />
+                  </div>
+                  {payout.transferCode && <p className="mt-1 break-all font-mono text-xs text-ink-400">Paystack transfer code: {payout.transferCode}</p>}
                 </Td>
                 <Td className="text-ink-600">{formatDate(payout.createdAt)}</Td>
               </tr>
